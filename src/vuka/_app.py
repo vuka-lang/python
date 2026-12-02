@@ -70,6 +70,9 @@ def load_app(
 
     ``css``, the built stylesheet's path (``_css.Stylesheet.output``), is
     the manifest's ``css``: the engine links it from every page.
+
+    A ``public/`` folder beside ``pages_dir`` is the manifest's ``assets``
+    (see :func:`public_dir`).
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -132,7 +135,7 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, assets=public_dir(pages_dir)),
         layouts=layouts,
         guards=guards,
         chains=chains,
@@ -147,10 +150,12 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    assets: Path | str | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, the endpoints and the stylesheet, when there are any."""
+    layouts, the endpoints, the stylesheet and the static assets folder,
+    when there are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -172,4 +177,21 @@ def manifest_of(
         m["endpoints"] = endpoints
     if css is not None:
         m["css"] = str(css)
+    if assets is not None:
+        m["assets"] = str(assets)
     return m
+
+
+def public_dir(pages_dir: Path) -> Path | None:
+    """The app's static files: ``public/`` beside ``pages_dir``, when it is
+    a folder, as an absolute path (the engine may run elsewhere).
+
+    The engine serves its files at the root as a Go app's static mount
+    serves its own — ``public/logo.svg`` at ``/logo.svg``, revalidated by its
+    ETag, or cached for good when its name carries a content hash; page
+    routes and endpoints win over a file at their path. It opens each file
+    as it is asked for, so the dev loop watches nothing there: a changed or
+    added file is served as it now is, with no rebuild.
+    """
+    d = Path(pages_dir).parent / "public"
+    return d.resolve() if d.is_dir() else None
