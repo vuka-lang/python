@@ -100,14 +100,27 @@ class Context:
     call: str = "mount"
     event: str | None = None
     dev: bool = False
+    _files: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def uploads(self, name: str) -> list[Any]:
+        """The completed files of the upload field ``name`` on an event call
+        (``vuka.UploadedFile``, each ``.read()``, ``.open()``, ``.chunks()``);
+        ``[]`` when it holds none. A file read in an event that succeeds is
+        consumed: the next event no longer has it."""
+        return list(self._files.get(name, ()))
 
     @property
     def user(self) -> Any:
         raise AttributeError("vuka.Context.user is reserved: identity arrives with the auth milestone")
 
 
-def context_of(call: str, params: Mapping[str, Any], event: str | None = None, *, dev: bool = False) -> Context:
-    """The Context of one engine call, from what its params carry."""
+def context_of(
+    call: str, params: Mapping[str, Any], event: str | None = None, *, dev: bool = False, read: Any = None
+) -> Context:
+    """The Context of one engine call, from what its params carry; ``read``
+    is the engine's read_upload, which an event's files read with."""
+    from ._uploads import files_of
+
     session, url, path = params.get("session"), params.get("url"), params.get("params")
     return Context(
         session=session if isinstance(session, str) else None,
@@ -116,6 +129,7 @@ def context_of(call: str, params: Mapping[str, Any], event: str | None = None, *
         call=call,
         event=event,
         dev=dev,
+        _files=files_of(params, read) if call == "event" else {},
     )
 
 

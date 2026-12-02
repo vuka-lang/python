@@ -351,6 +351,80 @@ handlers). A GET
 endpoint can't take a page's route. Services are injected into pages'
 handlers only, not into endpoint functions, in this version.
 
+## Uploads
+
+An upload field takes files a visitor sends. The engine keeps them, not
+your code: it streams each file to its own store as it arrives, shows
+its progress in the page, refuses what the field doesn't take, and hands
+your event handler the finished files to read.
+
+```html
+<script lang="python">
+import vuka
+
+@vuka.live("/profile")
+class Profile(vuka.Live):
+    avatar: vuka.Upload = vuka.Upload(accept="image/*", max_size="2MB")
+    attachments: vuka.Upload = vuka.Upload(max_entries=3)
+    saved: list = []
+
+    def save(self, form: dict, ctx: vuka.Context):
+        for f in ctx.uploads("avatar"):
+            storage.put(f.name, f.type, f.open())     # a binary stream
+        for f in ctx.uploads("attachments"):
+            self.saved = self.saved + [f"{f.name} ({f.size} bytes)"]
+            archive.write(f.name, f.read())           # the whole file
+</script>
+
+<form onSubmit={save}>
+  <input type="file" upload={avatar}/>
+  <ul>
+    for _, e := range avatar.entries {
+      <li>{e.name} {e.progress}%</li>
+    }
+  </ul>
+  if avatar.error {
+    <p class="error">{avatar.error}</p>
+  }
+  <input type="file" upload={attachments}/>
+  <button>Save</button>
+</form>
+```
+
+- **The field.** `avatar: vuka.Upload` takes any file of up to 10 MB,
+  one at a time; `vuka.Upload(accept=…, max_size=…, max_entries=…)` as
+  its default configures it. `accept` lists what it takes, as the HTML
+  attribute does (`"image/*"`, `".pdf"`, `"application/pdf"`), matched
+  against the file's name, declared type and first bytes; `max_size` is
+  bytes or text like `"5MB"`; `max_entries` is how many files it holds
+  (with one, a new file replaces the one held). An upload field is never
+  part of the page's state: your code doesn't set it.
+- **The control.** `<input type="file" upload={avatar}/>` renders the
+  field's file input (with a static `class` if you give one). The
+  browser sends a chosen file at once, over HTTP, before the form is
+  submitted.
+- **What the page reads.** `avatar.entries` lists the field's files,
+  each with `name`, `size`, `type`, `progress` (0–100) and `done`;
+  `avatar.busy` is whether one is going up; `avatar.error` why the last
+  one was refused — `max` (too large), `accept` (not a type it takes),
+  `entries` (the field is full) or `failed` — until a file is taken. A
+  refused file never reaches your code.
+- **Reading the files.** In an event handler `ctx.uploads("avatar")` is
+  the field's finished files, `vuka.UploadedFile`s with `name`, `size`,
+  `type`, `read()` (bytes), `open()` (a binary stream) and `chunks()`.
+  The bytes come from the engine in chunks of at most 1 MiB, as you read
+  them. A file can be read only while the event it was given to runs.
+- **Once.** When an event that read a file succeeds, the file is gone:
+  the next event doesn't see it, and the page's entries drop it. A
+  handler that raises keeps every file, so the visitor can try again;
+  an event that reads nothing keeps them too. Files a page never
+  consumed go when the page closes; the engine's store removes any left
+  behind after 24 hours.
+
+`ctx.uploads()` reads over the engine's connection, so call it on the
+worker thread; in an `async def` handler a read blocks the event loop
+while its chunk arrives.
+
 ## Layouts and guards
 
 **Layouts** live in `layouts/` beside `pages/`: markup alone (no
@@ -785,6 +859,7 @@ gets the protocol's `stop`.
 | `submit(fields, handler=None)` | a form submit (`{"name": value}` or a list of values); without `handler`, the page's one form with a submit binding |
 | `event(handler, *args, event="click", form=None)` | any event; `handler` is the method's name, or a whole `"c1:add"` target |
 | `patch(url)` | another URL of the page's route, the page kept (its `update`) |
+| `upload(field, data, *, name=None, content_type=…)` | a file sent to an upload field, as a browser's form sends it: `data` is bytes or a path; returns the engine's answer with its `status` (`{"status": 200, "ref", "name", "size"}`, or `{"status": 413, "error": "max"}`) |
 | `expect(text, timeout=5)`, `expect_not(text, …)` | wait until `text` is (or isn't) in the page, as patches arrive |
 | `html`, `messages`, `instance` | the page's current HTML, every message the engine sent, its live instance id |
 

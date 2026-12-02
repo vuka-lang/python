@@ -23,7 +23,7 @@ from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import UrlBinding
+from ._fields import Upload, UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
 LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
@@ -85,8 +85,12 @@ class FieldSpec:
     url: str | None
     default: Any
     optional: bool
+    #: an upload field's configuration (kind "upload"); None for state
+    upload: Upload | None = None
 
     def manifest(self) -> dict[str, Any]:
+        if self.upload is not None:
+            return self.upload.manifest()
         out: dict[str, Any] = {"kind": self.kind}
         if self.url is not None:
             out["url"] = self.url
@@ -139,6 +143,8 @@ class ComponentSpec:
         inst._vuka_resubscribe = resubscribe
         state = state or {}
         for f in self.fields.values():
+            if f.upload is not None:
+                continue  # the engine's: read in an event with ctx.uploads(name)
             if f.name in state:
                 value = load_value(f.kind, state[f.name])
             else:
@@ -148,7 +154,11 @@ class ComponentSpec:
 
     def dump(self, inst: Live) -> dict[str, Any]:
         """The instance's fields as the state object, checked against kinds."""
-        return {f.name: dump_value(self.name, f, getattr(inst, f.name, None)) for f in self.fields.values()}
+        return {
+            f.name: dump_value(self.name, f, getattr(inst, f.name, None))
+            for f in self.fields.values()
+            if f.upload is None
+        }
 
     def topics(self, inst: Live) -> list[str]:
         """The decorator's topics expanded from the instance, then ``self.subscribe``'s."""
@@ -405,6 +415,9 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
         if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar:
             continue
         base, url, optional = _unwrap(tp)
+        if base is Upload:
+            out[fname] = _upload_field(cls, fname, url)
+            continue
         kind = kind_of(base)
         if url is not None and kind == "any":
             raise VukaError(
@@ -420,6 +433,20 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
             optional=optional,
         )
     return out
+
+
+def _upload_field(cls: type, fname: str, url: UrlBinding | None) -> FieldSpec:
+    if url is not None:
+        raise VukaError(f"{cls.__name__}.{fname}: an upload field binds from no URL parameter")
+    cfg = vars(cls).get(fname, None)
+    if cfg is None:
+        cfg = Upload()
+    if not isinstance(cfg, Upload):
+        raise VukaError(
+            f"{cls.__name__}.{fname}: a vuka.Upload field's default configures it, vuka.Upload(accept=…, max_size=…), "
+            f"not {cfg!r}"
+        )
+    return FieldSpec(name=fname, kind="upload", url=None, default=cfg, optional=False, upload=cfg)
 
 
 def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:

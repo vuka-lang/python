@@ -40,6 +40,8 @@ class App:
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if any(f.upload is not None for c in self.components.values() for f in c.fields.values()):
+            out.append("uploads")
         return out
 
 

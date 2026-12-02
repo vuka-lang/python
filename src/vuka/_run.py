@@ -440,6 +440,7 @@ class Supervisor:
             error_message=self._error_message,
             workers=self.workers,
         ).start()
+        self.worker.conn = self.conn
         try:
             # guards and layouts are declared only by an app using them, so an
             # app without either works with an engine predating them
