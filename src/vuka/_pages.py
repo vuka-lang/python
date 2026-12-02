@@ -20,7 +20,7 @@ import types
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import _live
+from . import _di, _live
 from ._errors import VukaError
 
 SUFFIX = ".vuka.html"
@@ -127,6 +127,7 @@ def load(path: Path, pages_dir: Path) -> Page:
     header = split(source, display)
 
     modname = "vuka_pages." + ".".join(_ident(part) for part in rel.with_name(rel.name[: -len(SUFFIX)]).parts)
+    _di.registry.forget({modname})  # its providers register again as the header runs
     module = types.ModuleType(modname)
     module.__file__ = str(path)
     sys.modules[modname] = module
