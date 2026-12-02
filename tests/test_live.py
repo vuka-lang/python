@@ -70,7 +70,28 @@ def test_events_exclude_private_and_lifecycle():
             pass
 
     assert list(spec_of(X).events) == ["go"]
-    assert spec_of(X).has_mount and spec_of(X).has_info
+    assert spec_of(X).has_mount and spec_of(X).has_info and not spec_of(X).has_update
+
+
+def test_update_is_a_lifecycle_hook():
+    @vuka.live("/u/{id}")
+    class U(vuka.Live):
+        id: vuka.Url[int] = 0
+
+        def update(self):
+            pass
+
+        def go(self):
+            pass
+
+    assert list(spec_of(U).events) == ["go"] and spec_of(U).has_update
+
+    with pytest.raises(VukaError, match=r"U2.update has the wrong parameters: it is called as update\(self\)"):
+
+        @vuka.live("/u2")
+        class U2(vuka.Live):
+            def update(self, url):
+                pass
 
 
 def test_absent_key_is_not_in_the_manifest():

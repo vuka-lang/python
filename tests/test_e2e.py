@@ -187,6 +187,18 @@ def test_python_app_end_to_end(app):
     assert '<p class="count">0</p>' in _html(m), m
     log("click reset -> count 0")
 
+    # a patch to another URL of the route keeps the page (the update call):
+    # the count survives, step is bound from the new query; x, which no
+    # field keeps, would remount the page under protocol v0
+    m = c.reply(c.event("add", args=[3]))
+    assert '<p class="count">3</p>' in _html(m), m
+    c.ref += 1
+    c.send({"type": "navigate", "ref": c.ref, "url": "/?step=10&x=1", "patch": True})
+    m = c.reply(c.ref)
+    assert m["type"] == "patch" and not m.get("error"), m
+    assert '<p class="count">3</p>' in _html(m) and "+10</button>" in _html(m), m
+    log("patch /?step=10&x=1 -> count kept at 3, +10 button")
+
     # the feed: one page posts, both pages re-render from the publish
     a, b = Live(base, "/feed"), Live(base, "/feed")
     assert "Nothing yet." in a.html or "tick" in a.html

@@ -106,6 +106,7 @@ class Page(vuka.Live):
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
 
     def mount(self): ...           # optional: after the fields are bound
+    def update(self): ...          # optional: the URL changed, the page kept
     def info(self, topic, data): ...   # optional: a broadcast arrived
     def add(self, n: int): ...     # an event: a public method
 
@@ -129,8 +130,8 @@ parameter is a 404 and a bad query parameter a 422, both from the engine
 without calling Python.
 
 **Events** are the class's public methods — every method not starting
-with `_`, except the lifecycle names `mount`, `info`, `key`, `subscribe`
-and `unmount`. The markup binds them by name: `onClick={add(1)}`,
+with `_`, except the lifecycle names `mount`, `update`, `info`, `key`,
+`subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
 `onClick={reset}`, `<form onSubmit={save}>`. Arguments are converted to
 the parameters' annotations (`int`, `float`, `str`, `bool`, `list[T]`,
 `dict[str, T]`, a dataclass); a form's submit arrives as one object of
@@ -142,9 +143,22 @@ the page keeps its state.
 from their defaults and the URL. It may call `self.subscribe(topic, …)`
 to subscribe to computed topics.
 
+**`update(self)`** runs when the browser moves to another URL of the
+page's route (`/rooms/a` → `/rooms/b`, or another query): the page is
+kept, its state as it was with the `Url` fields bound again from the new
+URL, and `update` adjusts the rest. Without it the state passes through
+as bound. (An engine predating the update call mounts the page afresh
+instead.)
+
 **`subscribe=`** declares the page's topics: a string, or a tuple of
 them, each possibly a template over the page's fields
-(`subscribe="room:{room}"`), checked at startup and expanded at mount.
+(`subscribe="room:{room}"`), checked at startup. Templates are expanded at
+mount and again after every call: when the expansion changes — a URL
+update moving `room`, a handler assigning it — the page resubscribes, its
+old topics left. Topics a call names with `self.subscribe` (in `mount`,
+`update`, an event or `info`) join the templates'; a page resubscribing
+keeps only those the call names, so name computed topics again in
+`update` or the handler that changes them.
 
 **`info(self, topic, data)`** runs when a subscribed topic gets a
 `vuka.publish`; the page then re-renders. A class without `info` ignores
@@ -252,7 +266,7 @@ process restarts (edit the script to restart it). `--dev` stays in
 
 ### How calls run
 
-The host holds nothing between calls: each `mount`, event or `info` builds
+The host holds nothing between calls: each `mount`, `update`, event or `info` builds
 a fresh instance from the state the engine sends, runs your method, and
 sends the fields back as the new state. In v0 the calls run **one at a
 time on a single worker thread**, in the order they arrive, so page code
@@ -268,9 +282,9 @@ in development (`VUKA_DEV=1`) and `internal error` otherwise.
 - **No computed broadcast key.** A `key(self)` method is a startup error:
   the v0 manifest carries a constant key (or a state path), so use
   `@vuka.live(key="…")`.
-- **Subscriptions are made at mount.** `subscribe=` templates are
-  expanded once, when the page mounts; changing a field later doesn't
-  resubscribe (a URL change of the same route remounts, which does).
+- **An older engine** (one whose `ready` reply lists no caps) takes
+  neither the update call nor resubscribing: a URL change of the same
+  route remounts the page, subscriptions are those of its mount, and
   `self.subscribe` outside `mount` is ignored with a warning.
 - **No browser signals yet.** `vuka.State[T]` waits for milestone 2
   engine support (the manifest's "signal" kind); using it, or importing

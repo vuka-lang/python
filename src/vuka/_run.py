@@ -29,7 +29,7 @@ from ._ir import CliCompiler
 from ._live import to_json
 from ._protocol import Connection
 from ._watch import INTERVAL
-from ._worker import Worker
+from ._worker import CAPS, Worker
 
 ENGINE_ENV = "VUKA_ENGINE_BIN"
 VUKA_ENV = "VUKA_BIN"
@@ -394,7 +394,7 @@ class Supervisor:
             error_message=self._error_message,
         ).start()
         try:
-            res = self.conn.call("ready", {"manifest": self.app.manifest}, timeout=READY_TIMEOUT)
+            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": list(CAPS)}, timeout=READY_TIMEOUT)
         except RemoteError as e:
             raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
         except Exception as e:  # noqa: BLE001
@@ -402,6 +402,9 @@ class Supervisor:
         addr = res.get("addr") if isinstance(res, dict) else None
         if not isinstance(addr, str) or ":" not in addr:
             raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
+        # an engine predating caps lists none: replies then carry no topics
+        caps = res.get("caps")
+        self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
         if self.addr and self.addr.rsplit(":", 1)[-1] == "0":
             # a free port, once bound, is the app's: a restarted engine binds it again
             self.addr = self.pinned = addr

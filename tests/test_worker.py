@@ -88,3 +88,100 @@ def test_coded_errors(worker, method, params, code, msg):
     with pytest.raises(HandlerError) as e:
         worker.handle(method, params)
     assert e.value.code == code and msg in e.value.message
+
+
+# -- update and resubscribing (vuka-lang/web#156) ----------------------------
+
+
+def room_worker(resubscribe=True):
+    import vuka
+
+    @vuka.live("/rooms/{room}", subscribe=("room:{room}", "all"))
+    class Room(vuka.Live):
+        room: vuka.Url[str] = "lobby"
+        seen: str = ""
+        n: int = 0
+
+        def update(self):
+            self.seen = "updated " + self.room
+
+        def move(self, to: str):
+            self.room = to
+
+        def bump(self):
+            self.n += 1
+
+        def watch(self, topic: str):
+            self.subscribe(topic)
+
+        def info(self, topic, data):
+            self.n += data
+
+    @vuka.live("/plain/{id}", subscribe="plain")
+    class Plain(vuka.Live):
+        id: vuka.Url[int] = 0
+        n: int = 0
+
+    return Worker({"Room": Room.__vuka__, "Plain": Plain.__vuka__}, resubscribe=resubscribe)
+
+
+def test_update_runs_the_hook_and_resubscribes():
+    w = room_worker()
+    r = w.handle(
+        "update",
+        {
+            "component": "Room",
+            "session": "s",
+            "state": {"room": "b", "seen": "", "n": 3},
+            "url": "/rooms/b",
+            "params": {"room": "b"},
+        },
+    )
+    # the engine bound room from the new URL: the page's topics are always
+    # sent (it can't tell which room the engine had it on)
+    assert r == {"state": {"room": "b", "seen": "updated b", "n": 3}, "subscribe": ["room:b", "all"]}
+
+
+def test_update_without_a_hook_passes_the_state_through():
+    w = room_worker()
+    r = w.handle(
+        "update",
+        {"component": "Plain", "session": "s", "state": {"id": 7, "n": 2}, "url": "/plain/7", "params": {"id": "7"}},
+    )
+    assert r == {"state": {"id": 7, "n": 2}, "subscribe": ["plain"]}
+
+
+def test_results_resubscribe_when_the_topics_change():
+    w = room_worker()
+    st = {"room": "a", "seen": "", "n": 0}
+    # a state change that leaves the topics alone: no subscribe
+    assert w.handle("event", {"component": "Room", "state": st, "event": "bump", "args": []}) == {
+        "state": {"room": "a", "seen": "", "n": 1}
+    }
+    assert w.handle("info", {"component": "Room", "state": st, "topic": "all", "data": 2}) == {
+        "state": {"room": "a", "seen": "", "n": 2}
+    }
+    # one moving a templated field: the topics whole
+    r = w.handle("event", {"component": "Room", "state": st, "event": "move", "args": ["z"]})
+    assert r == {"state": {"room": "z", "seen": "", "n": 0}, "subscribe": ["room:z", "all"]}
+    # self.subscribe in a handler: the templates' topics and the call's
+    r = w.handle("event", {"component": "Room", "state": st, "event": "watch", "args": ["extra"]})
+    assert r["subscribe"] == ["room:a", "all", "extra"]
+
+
+def test_an_engine_without_resubscribe_gets_no_topics(capsys):
+    w = room_worker(resubscribe=False)
+    st = {"room": "a", "seen": "", "n": 0}
+    r = w.handle("event", {"component": "Room", "state": st, "event": "move", "args": ["z"]})
+    assert r == {"state": {"room": "z", "seen": "", "n": 0}}
+    r = w.handle("event", {"component": "Room", "state": st, "event": "watch", "args": ["extra"]})
+    assert "subscribe" not in r
+    assert "outside mount is ignored" in capsys.readouterr().err
+    r = w.handle("update", {"component": "Room", "state": st, "url": "/rooms/a", "params": {"room": "a"}})
+    assert r == {"state": {"room": "a", "seen": "updated a", "n": 0}}
+
+
+def test_ready_declares_the_caps():
+    from vuka._worker import CAPS
+
+    assert CAPS == ("update", "resubscribe")
