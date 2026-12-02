@@ -6,14 +6,31 @@ import pytest
 import vuka
 from conftest import EXAMPLE
 from vuka import VukaError
-from vuka._run import _binary
+from vuka._run import BUNDLED, _binary
+
+
+def _exe(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def no_bundled(monkeypatch, tmp_path):
+    """The lookup tests see no bundled binaries, as from a source checkout; returns the bundle dir."""
+    d = tmp_path / "bundled"
+    monkeypatch.setattr("vuka._run.BUNDLED", d)
+    return d
 
 
 def test_missing_binary_says_what_was_tried(monkeypatch, tmp_path):
     monkeypatch.delenv("VUKA_ENGINE_BIN", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("GOBIN", str(tmp_path))
-    with pytest.raises(VukaError, match=r"vuka-engine not found on PATH or in .*point VUKA_ENGINE_BIN at the binary"):
+    with pytest.raises(
+        VukaError, match=r"vuka-engine not found in this install, on PATH or in .*point VUKA_ENGINE_BIN at the binary"
+    ):
         _binary("VUKA_ENGINE_BIN", None, "vuka-engine")
 
 
@@ -51,6 +68,32 @@ def test_env_var_wins_over_path(monkeypatch, tmp_path):
     assert _binary("VUKA_ENGINE_BIN", None, "vuka-engine") == str(chosen)
 
 
+def test_bundled_wins_over_path_and_go_bin(monkeypatch, tmp_path, no_bundled):
+    monkeypatch.delenv("VUKA_ENGINE_BIN", raising=False)
+    bundled = _exe(no_bundled / "vuka-engine")
+    _exe(tmp_path / "path" / "vuka-engine")
+    _exe(tmp_path / "gobin" / "vuka-engine")
+    monkeypatch.setenv("PATH", str(tmp_path / "path"))
+    monkeypatch.setenv("GOBIN", str(tmp_path / "gobin"))
+    assert _binary("VUKA_ENGINE_BIN", None, "vuka-engine") == str(bundled)
+
+
+def test_env_var_wins_over_bundled(monkeypatch, tmp_path, no_bundled):
+    _exe(no_bundled / "vuka")
+    chosen = _exe(tmp_path / "mine" / "vuka")
+    monkeypatch.setenv("VUKA_BIN", str(chosen))
+    assert _binary("VUKA_BIN", None, "vuka") == str(chosen)
+
+
+def test_bundled_not_executable_falls_through(monkeypatch, tmp_path, no_bundled):
+    monkeypatch.delenv("VUKA_BIN", raising=False)
+    no_bundled.mkdir()
+    (no_bundled / "vuka").write_text("")
+    on_path = _exe(tmp_path / "path" / "vuka")
+    monkeypatch.setenv("PATH", str(tmp_path / "path"))
+    assert _binary("VUKA_BIN", None, "vuka") == str(on_path)
+
+
 def test_binary_not_executable(monkeypatch, tmp_path):
     f = tmp_path / "vuka"
     f.write_text("")
@@ -68,11 +111,15 @@ def test_publish_without_an_engine():
         vuka.publish("feed", object())
 
 
+@pytest.mark.skipif(
+    (BUNDLED / "vuka-engine").exists() or (BUNDLED / "vuka-engine.exe").exists(),
+    reason="this install bundles the binaries",
+)
 def test_run_without_binaries_exits_1(tmp_path):
     env = {"PATH": "/usr/bin:/bin", "GOBIN": str(tmp_path)}
     r = subprocess.run([sys.executable, str(EXAMPLE / "app.py")], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1
-    assert "vuka: vuka-engine not found on PATH or in" in r.stderr
+    assert "vuka: vuka-engine not found in this install, on PATH or in" in r.stderr
     assert "point VUKA_ENGINE_BIN at the binary" in r.stderr
     assert "Traceback" not in r.stderr
 

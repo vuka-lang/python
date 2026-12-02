@@ -8,3 +8,4 @@ dist/
 .pytest_cache/
 .coverage
 htmlcov/
+src/vuka/_bin/

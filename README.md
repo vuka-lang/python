@@ -49,20 +49,35 @@ engine, the engine calls `add(1)` in your process with the page's current
 state, and patches the page with the new count. The design is the host
 engine RFC, vuka-lang/vuka `docs/design/host-engine.md`.
 
-> **v0.** The SDK needs two binaries for now: the engine
-> (`vuka-engine`, from vuka-lang/web) and the compiler (`vuka`, from
-> vuka-lang/vuka, with the `ir` command). `go install` both and the SDK
-> finds them by itself — on `PATH`, else in `$GOBIN` / `$GOPATH/bin` /
-> `~/go/bin`:
->
-> ```console
-> $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
-> $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
-> ```
->
-> `VUKA_ENGINE_BIN` and `VUKA_BIN` override the lookup. The wheels will
-> bundle both in a later milestone, after which `pip install vuka` is the
-> whole setup.
+## Installation
+
+The SDK runs two Go binaries: the engine (`vuka-engine`, from
+vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
+`ir` command). The platform wheels bundle both, so installing the wheel is
+the whole setup:
+
+```console
+$ pip install vuka                              # once published to PyPI
+$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+```
+
+There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
+and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
+installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
+SDK reaches the engine over a unix socket, which CPython doesn't offer on
+Windows.
+
+Without a platform wheel (a source checkout, `pip install -e .`, another
+platform), `go install` both binaries; the SDK finds them on `PATH`, else
+in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+
+```console
+$ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
+$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
+```
+
+Each binary is looked up in this order: `VUKA_ENGINE_BIN` / `VUKA_BIN`,
+then the wheel's own copy, then `PATH`, then the Go bin dirs.
 
 ## Pages
 
@@ -154,8 +169,8 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
 | development (errors in responses, verbose engine logs) | `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
-| the engine binary | `VUKA_ENGINE_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
-| the compiler binary | `VUKA_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 
 Startup is the compile step: every header runs (each `@vuka.live`
 validating its class), every markup compiles, and the markup is checked
@@ -211,7 +226,6 @@ feed (`/feed`) that every open feed page shares: posting publishes to the
 thread (`ticker.py`) publishes to the same topic every few seconds.
 
 ```console
-$ export VUKA_ENGINE_BIN=/path/to/vuka-engine VUKA_BIN=/path/to/vuka
 $ cd examples/counter && python app.py
 vuka: serving counter on http://localhost:8080 (2 pages)
 ```
@@ -227,10 +241,61 @@ $ pytest
 
 The unit tests need no Go binaries: the manifest test compiles against
 checked-in IR (`tests/fixtures/ir`), and the supervision tests run a
-Python stand-in for the engine. With `VUKA_ENGINE_BIN` and `VUKA_BIN` set,
-`tests/test_e2e.py` starts the example with `python app.py`, loads and
-joins its pages over HTTP and the live socket, clicks, posts to the feed,
-and stops it with SIGINT.
+Python stand-in for the engine. `tests/test_e2e.py` starts the example with
+`python app.py`, loads and joins its pages over HTTP and the live socket,
+clicks, posts to the feed, and stops it with SIGINT; it runs when
+`VUKA_ENGINE_BIN` and `VUKA_BIN` are set or when the installed package is a
+platform wheel, and is skipped otherwise.
+
+## Building the wheels
+
+```console
+$ pip install build
+$ python scripts/build_wheels.py                  # the host's platform
+$ python scripts/build_wheels.py darwin/amd64 linux/arm64 windows/amd64
+$ python scripts/build_wheels.py all
+```
+
+For each GOOS/GOARCH target the script `go build`s both binaries
+(`CGO_ENABLED=0`, so they are static) into `src/vuka/_bin/` (gitignored),
+builds the wheel with `python -m build --wheel`, checks its tag and
+contents, and empties `src/vuka/_bin/` again. Wheels land in `dist/`.
+
+**Tagging.** The wheel is tagged by a hatchling build hook
+(`hatch_build.py`): when `src/vuka/_bin/` holds binaries it marks the
+wheel non-pure and tags it `py3-none-<platform>` from
+`VUKA_WHEEL_PLATFORM`, which the script sets per target
+(`macosx_12_0_arm64`, `macosx_12_0_x86_64`,
+`manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64`, the
+aarch64 equivalent, `win_amd64`). Without binaries the wheel is the pure
+`py3-none-any` one. The sdist never carries binaries.
+
+**Pinning.** The binaries' versions are pinned in `scripts/gopins/go.mod`,
+a module that only holds the two as `tool` dependencies (with its
+`go.sum`); the script builds them from there, so every wheel of a commit
+carries the same engine and compiler, built against one shared set of
+dependencies. To move the pins:
+
+```console
+$ cd scripts/gopins
+$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@main   # or @vX.Y.Z
+$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@main
+$ go mod tidy
+```
+
+The `go` line of that go.mod is the Go version CI builds with.
+
+**CI.** `.github/workflows/wheels.yml` (manual dispatch, `v*` tags, and
+pull requests touching the build) builds one wheel per platform, installs
+it into a fresh venv on a runner of that platform, and runs the test suite
+against it with no binary overrides — so the end-to-end test runs on the
+bundled binaries, and the job fails if it is skipped. The macOS x86_64
+wheel is cross-compiled on the arm64 runner and tested with an x64 Python
+under Rosetta; the Windows wheel gets the smoke check
+(`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
+artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
+commented trusted-publishing job to enable once a PyPI trusted publisher
+is set up for it.
 
 ## License
 
