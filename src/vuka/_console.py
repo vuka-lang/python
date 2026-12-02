@@ -307,7 +307,7 @@ class Console:
                 try:
                     return compile_ir(markup, filename, display, **kw)
                 finally:
-                    if not kw.get("layout"):  # a layout compiles beside the pages, uncounted
+                    if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
                         st.count += 1
                     self.tick()
 

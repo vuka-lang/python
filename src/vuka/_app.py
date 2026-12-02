@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _di, _endpoints, _guard, _ir, _layouts, _pages
+from . import _di, _endpoints, _guard, _ir, _layouts, _pages, _templates
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -32,6 +32,8 @@ class App:
     guards: dict[str, _guard.GuardSpec] = field(default_factory=dict)
     #: each page's layout chain, by route
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: the template components under components/
+    templates: _templates.Templates = field(default_factory=_templates.Templates)
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards and layouts, when it uses them."""
@@ -83,12 +85,18 @@ def load_app(
     for path, gone in kept.items():
         if path not in {f.resolve() for f in files}:
             _endpoints.forget(gone.module.__name__)
+    templates = _templates.load_templates(
+        _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
+    )
+    comp_kw = {"components": templates.dir} if templates.decls else {}
+    # a kept page calling a component whose declaration changed compiles again
+    stale = _templates.affected(previous.templates, templates) if previous is not None else set()
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
     for f in files:
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
-        reused = page is not None
+        reused = page is not None and not (stale & set(_templates.calls(page.spec.ir)))
         if page is None:
             if f.resolve() in kept:
                 _endpoints.forget(kept[f.resolve()].module.__name__)
@@ -105,8 +113,9 @@ def load_app(
                 f"{page.display}:{spec.source_line}: the route {spec.route} is also {routes[spec.route].display}'s"
             )
         if not reused:
-            spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
+            spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **comp_kw)
             _ir.check(spec, spec.ir, page.display, page.header.markup)
+        _templates.check(spec, spec.ir, templates, page.display, page.header.markup)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
@@ -132,11 +141,12 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, templates=templates.manifest()),
         layouts=layouts,
         guards=guards,
         chains=chains,
         graph=graph,
+        templates=templates,
     )
 
 
@@ -147,6 +157,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    templates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -170,6 +181,8 @@ def manifest_of(
         m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
     if endpoints := _endpoints.manifest():
         m["endpoints"] = endpoints
+    if templates:
+        m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
     return m
