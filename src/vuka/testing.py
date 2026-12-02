@@ -1,0 +1,622 @@
+"""Test an app's pages against the real engine.
+
+``start`` loads the app and serves it as ``vuka.run()`` does — the same
+compile step, the same engine binary — on a free local port, for the
+length of a test::
+
+    import vuka.testing
+
+    def test_counter():
+        with vuka.testing.start("examples/counter") as app:
+            page = app.get("/")
+            assert page.status == 200
+            assert page.find("p.count").text == "0"
+
+            live = app.join("/")
+            live.click("add", 1)
+            assert live.find("p.count").text == "1"
+
+            app.publish("feed", {"id": 1, "text": "hi"})
+
+``app.get`` renders a page over HTTP; ``app.join`` opens the page's live
+socket, as the browser's runtime does, and keeps the page's HTML current
+as patches arrive. Joining needs the ``websockets`` package
+(``pip install 'vuka[testing]'``); everything else is the standard library.
+
+The page's Python runs in the test's own process, on the worker thread
+``vuka.run()`` uses, so a test can reach into it: module globals, mocks
+and anything else patched in the test are what the handlers see. The
+engine is a child process, stopped when the app closes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Self
+
+from . import _di, _markup, _run
+from ._app import load_app
+from ._errors import RemoteError, VukaError
+from ._ir import CliCompiler
+from ._live import to_json
+from ._markup import Element
+from ._protocol import Connection
+from ._worker import CAPS, Worker
+
+__all__ = [
+    "Element",
+    "EventError",
+    "LivePage",
+    "Page",
+    "TestApp",
+    "available",
+    "start",
+]
+
+#: How long a wait for the engine or a page takes before it fails, in seconds.
+TIMEOUT = 10.0
+
+#: The page's live token, in the HTML its HTTP render returns.
+TOKEN = re.compile(r'data-vk-token="([^"]+)"')
+#: A live instance's id.
+INSTANCE = re.compile(r'data-vk-id="(c\d+)"')
+
+
+class EventError(AssertionError):
+    """The engine answered an event with an error: the handler raised, an argument didn't convert, or no such event.
+
+    ``message`` is the text the page got; ``reply`` the whole message.
+    """
+
+    def __init__(self, target: str, message: str, reply: dict[str, Any]):
+        super().__init__(f"{target}: {message}")
+        self.target = target
+        self.message = message
+        self.reply = reply
+
+
+# --- binaries -------------------------------------------------------------------
+
+
+def _binaries() -> tuple[str, str]:
+    """The engine and the compiler, found as ``vuka.run()`` finds them."""
+    return (
+        _run._binary(_run.ENGINE_ENV, None, "vuka-engine"),
+        _run._binary(_run.VUKA_ENV, None, "vuka"),
+    )
+
+
+def available() -> bool:
+    """Whether the engine and the compiler are installed, so :func:`start` can run."""
+    try:
+        _binaries()
+    except VukaError:
+        return False
+    return True
+
+
+def __getattr__(name: str) -> Any:
+    # requires_engine is a pytest mark, built on first use: pytest isn't a
+    # dependency of the package, only of the tests that use it
+    if name == "requires_engine":
+        import pytest
+
+        try:
+            _binaries()
+            reason = ""
+        except VukaError as e:
+            reason = f"vuka.testing needs the engine: {e}"
+        return pytest.mark.skipif(bool(reason), reason=reason or "the engine is installed")
+    raise AttributeError(f"module 'vuka.testing' has no attribute {name!r}")
+
+
+# --- the live socket's messages -------------------------------------------------
+
+
+def join_message(ref: int = 1) -> dict[str, Any]:
+    """The first message on a live socket: the page asks for its render."""
+    return {"type": "join", "ref": ref}
+
+
+def event_message(
+    ref: int,
+    target: str,
+    event: str = "click",
+    args: list[Any] | None = None,
+    form: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """An event, as the runtime sends a click or a submit: ``target`` is ``"<instance>:<handler>"``.
+
+    A form's fields are lists of strings, as a browser form's are; a
+    single value is wrapped.
+    """
+    m: dict[str, Any] = {"type": "event", "ref": ref, "target": target, "event": event}
+    if args is not None:
+        m["args"] = list(args)
+    if form is not None:
+        m["form"] = {k: [str(x) for x in v] if isinstance(v, (list, tuple)) else [str(v)] for k, v in form.items()}
+    return m
+
+
+def navigate_message(ref: int, url: str, patch: bool = True) -> dict[str, Any]:
+    """A move to ``url``; ``patch`` keeps the page when ``url`` is another URL of its route."""
+    return {"type": "navigate", "ref": ref, "url": url, "patch": patch}
+
+
+def message_html(m: dict[str, Any]) -> str:
+    """All the markup a server message carries: a render's HTML and every update's."""
+    return m.get("html", "") + "".join(u.get("html", "") for u in m.get("updates") or [])
+
+
+# --- pages ------------------------------------------------------------------------
+
+
+class _Document:
+    html: str
+
+    @property
+    def text(self) -> str:
+        """The page's text: tags dropped (script, style and title with their content), whitespace collapsed."""
+        return _markup.text_of(self.html)
+
+    def find_all(self, selector: str) -> list[Element]:
+        """The elements matching ``selector``: a tag, ``#id``, ``.class``, ``[attr]``, ``[attr=value]``,
+        compounds of them (``button.step``) and descendants (``main p.count``)."""
+        return _markup.select(self.html, selector)
+
+    def find(self, selector: str) -> Element | None:
+        """The first element matching ``selector`` (see :meth:`find_all`), else None."""
+        found = self.find_all(selector)
+        return found[0] if found else None
+
+    def contains(self, text: str) -> bool:
+        """Whether ``text`` is in the page's markup or in its text."""
+        return text in self.html or text in self.text
+
+    def __contains__(self, text: object) -> bool:
+        return isinstance(text, str) and self.contains(text)
+
+
+class Page(_Document):
+    """A page rendered over HTTP: its status, headers and HTML."""
+
+    def __init__(self, url: str, status: int, headers: Mapping[str, str], html: str):
+        self.url = url
+        self.status = status
+        self.headers = dict(headers)
+        self.html = html
+
+    def __repr__(self) -> str:
+        return f"<Page {self.url} {self.status}>"
+
+
+class LivePage(_Document):
+    """A page joined over its live socket, as a browser keeps it.
+
+    :attr:`html` is the page's HTML as the browser would show it: the
+    join's render, every patch applied since — the replies to this page's
+    events and the patches broadcasts send it. An event method returns
+    once the engine answered it, its patch applied; a broadcast's patch
+    arrives when it arrives, so wait for it with :meth:`expect`.
+    """
+
+    def __init__(self, app: TestApp, path: str, *, timeout: float = TIMEOUT):
+        connect = _websockets()
+        self.app = app
+        self.path = path
+        first = app.get(path)
+        if first.status != 200:
+            raise AssertionError(f"GET {path}: {first.status}\n{first.html}")
+        tok = TOKEN.search(first.html)
+        if tok is None:
+            raise AssertionError(f"GET {path}: the page has no live token (is it a live page?)")
+        self._cond = threading.Condition()
+        self._replies: dict[int, dict[str, Any]] = {}
+        self._failure: BaseException | None = None
+        self._closed = False
+        self._ref = 1
+        #: every message the engine sent the page, in order
+        self.messages: list[dict[str, Any]] = []
+        base = app.url("")
+        self._ws = connect(
+            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1), origin=base, open_timeout=timeout
+        ).__enter__()  # closed by close()
+        self._send(join_message(1))
+        first_msg = json.loads(self._ws.recv(timeout=timeout))
+        self.messages.append(first_msg)
+        if first_msg.get("type") != "render":
+            self._ws.close()
+            raise AssertionError(f"join {path}: {first_msg.get('error') or first_msg}")
+        self.html: str = first_msg["html"]
+        found = INSTANCE.search(self.html)
+        #: the page's live instance: an event's target is "<instance>:<handler>"
+        self.instance: str = found.group(1) if found else "c0"
+        self._reader = threading.Thread(target=self._read, name=f"vuka-testing-live {path}", daemon=True)
+        self._reader.start()
+
+    def __repr__(self) -> str:
+        return f"<LivePage {self.path} {self.instance}>"
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- the socket
+
+    def _send(self, m: dict[str, Any]) -> None:
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            self._ws.send(json.dumps(m))
+        except ConnectionClosed as e:
+            raise AssertionError(f"{self.path}: the live socket closed ({e})") from None
+
+    def _read(self) -> None:
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            while True:
+                m = json.loads(self._ws.recv())
+                with self._cond:
+                    self.messages.append(m)
+                    if m.get("updates"):
+                        self.html = _markup.apply_updates(self.html, m["updates"])
+                    ref = m.get("ref") or 0
+                    if ref:
+                        self._replies[ref] = m
+                    self._cond.notify_all()
+        except ConnectionClosed as e:
+            failure: BaseException = e
+        except BaseException as e:  # noqa: BLE001 — surfaced on the test's next wait
+            failure = e
+        with self._cond:
+            self._closed = True
+            if not isinstance(failure, ConnectionClosed) or self._failure is None:
+                self._failure = failure
+            self._cond.notify_all()
+
+    def _next_ref(self) -> int:
+        with self._cond:
+            self._ref += 1
+            return self._ref
+
+    def _wait_reply(self, ref: int, what: str, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while ref not in self._replies:
+                if self._closed:
+                    raise AssertionError(f"{what}: the live socket closed ({self._failure})")
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise AssertionError(f"{what}: no reply in {timeout}s")
+                self._cond.wait(left)
+            return self._replies.pop(ref)
+
+    # -- events
+
+    def event(
+        self,
+        handler: str,
+        *args: Any,
+        event: str = "click",
+        form: Mapping[str, Any] | None = None,
+        timeout: float = TIMEOUT,
+    ) -> dict[str, Any]:
+        """Send an event to ``handler`` and wait for the engine's reply, its patch applied.
+
+        ``handler`` is the method's name (``"add"``), sent to the page's
+        instance, or a whole target (``"c1:add"``). A reply carrying an
+        error raises :class:`EventError`. Returns the reply message.
+        """
+        target = handler if ":" in handler else f"{self.instance}:{handler}"
+        ref = self._next_ref()
+        self._send(event_message(ref, target, event, list(args) if args else None, form))
+        reply = self._wait_reply(ref, f"{event} {target}", timeout)
+        if reply.get("type") == "error" or reply.get("error"):
+            raise EventError(target, str(reply.get("error", "")), reply)
+        return reply
+
+    def click(self, handler: str, *args: Any, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``."""
+        return self.event(handler, *args, event="click", timeout=timeout)
+
+    def submit(
+        self, fields: Mapping[str, Any], handler: str | None = None, *, timeout: float = TIMEOUT
+    ) -> dict[str, Any]:
+        """Submit a form with ``fields`` (name → value, or a list of values).
+
+        ``handler`` names the form's submit handler; without it, the page
+        must have exactly one form with a submit binding, and that form is
+        the one submitted.
+        """
+        if handler is None:
+            forms = [f.attr("data-vk-on-submit") for f in self.find_all("form[data-vk-on-submit]")]
+            if len(forms) != 1:
+                raise AssertionError(
+                    f"submit: the page has {len(forms)} forms with a submit handler"
+                    + (f" ({', '.join(str(f) for f in forms)})" if forms else "")
+                    + "; name the handler"
+                )
+            handler = str(forms[0])
+        return self.event(handler, event="submit", form=fields, timeout=timeout)
+
+    def patch(self, url: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """Move the page to another URL of its route (another query, another path parameter), keeping it."""
+        ref = self._next_ref()
+        self._send(navigate_message(ref, url, patch=True))
+        reply = self._wait_reply(ref, f"patch {url}", timeout)
+        if reply.get("type") == "error" or reply.get("error"):
+            raise EventError(url, str(reply.get("error", "")), reply)
+        return reply
+
+    # -- waiting
+
+    def expect(self, text: str, *, timeout: float = 5.0) -> LivePage:
+        """Wait until ``text`` is in the page (its markup or its text), as patches arrive; fail after ``timeout``."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while not self.contains(text):
+                left = deadline - time.monotonic()
+                if self._closed or left <= 0:
+                    why = f"the live socket closed ({self._failure})" if self._closed else f"not there after {timeout}s"
+                    raise AssertionError(f"expect {text!r} on {self.path}: {why}; the page's text: {self.text!r}")
+                self._cond.wait(left)
+        return self
+
+    def expect_not(self, text: str, *, timeout: float = 5.0) -> LivePage:
+        """Wait until ``text`` is gone from the page; fail after ``timeout``."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self.contains(text):
+                left = deadline - time.monotonic()
+                if self._closed or left <= 0:
+                    raise AssertionError(f"expect_not {text!r} on {self.path}: still there; the page: {self.text!r}")
+                self._cond.wait(left)
+        return self
+
+    def close(self) -> None:
+        """Close the live socket: the engine unmounts the page."""
+        self._ws.close()
+        self._reader.join(timeout=5)
+
+
+def _websockets() -> Any:
+    try:
+        from websockets.sync.client import connect
+    except ImportError:
+        raise VukaError(
+            "vuka.testing: joining a live page needs the websockets package: pip install 'vuka[testing]'"
+        ) from None
+    return connect
+
+
+# --- the app ---------------------------------------------------------------------
+
+
+class TestApp:
+    """An app served by the real engine on a free local port: see :func:`start`."""
+
+    __test__ = False  # not a pytest test class, whatever its name
+
+    def __init__(
+        self,
+        app: str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        dev: bool = False,
+        env: Mapping[str, str] | None = None,
+    ):
+        self.pages_dir, self.app_dir = _locate(Path(app))
+        self.name = name or self.app_dir.name or "app"
+        self.dev = dev
+        self.env = dict(env or {})
+        self.base = ""
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._conn: Connection | None = None
+        self._tmp: Path | None = None
+        self._listener: socket.socket | None = None
+        self._lives: list[LivePage] = []
+        self._added_path = False
+        self._previous_conn: Connection | None = None
+        self._container: _di.Container | None = None
+
+    def __repr__(self) -> str:
+        return f"<TestApp {self.name} {self.base or '(not started)'}>"
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- lifecycle
+
+    def start(self) -> TestApp:
+        engine, vuka_bin = _binaries()
+        if str(self.app_dir) not in sys.path:
+            # the pages import the app's own modules, as they do when its script runs
+            sys.path.insert(0, str(self.app_dir))
+            self._added_path = True
+        try:
+            app = load_app(self.pages_dir, CliCompiler(vuka_bin), self.name)
+            self._tmp = Path(tempfile.mkdtemp(prefix="vkt"))
+            sock_path = self._tmp / "host.sock"
+            if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
+                shutil.rmtree(self._tmp, ignore_errors=True)
+                self._tmp = Path(tempfile.mkdtemp(prefix="vkt", dir="/tmp"))
+                sock_path = self._tmp / "host.sock"
+            manifest = self._tmp / "manifest.json"
+            manifest.write_text(json.dumps(app.manifest), encoding="utf-8")
+            self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._listener.bind(str(sock_path))
+            self._listener.listen(1)
+            self._listener.settimeout(0.2)
+
+            args = [engine, "--host-sock", str(sock_path), "--manifest", str(manifest), "--addr", "127.0.0.1:0"]
+            if self.dev:
+                args.append("--dev")
+            self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
+            sock = self._accept()
+            # the app's services, as vuka.run builds them: eager singletons now, torn down at close
+            worker = Worker(app.components, container=_run._container(app), dev=self.dev, guards=app.guards)
+            self._container = worker.container
+            self._container.start()
+            self._conn = Connection(
+                sock,
+                worker.handle,
+                immediate={"unmount": lambda _p: {}},
+                # a test wants to read what a handler raised: the page gets its text, as in development
+                error_message=lambda e: f"{type(e).__name__}: {e}",
+            ).start()
+            try:
+                res = self._conn.call(
+                    "ready", {"manifest": app.manifest, "caps": list(CAPS) + app.caps()}, timeout=_run.READY_TIMEOUT
+                )
+            except RemoteError as e:
+                raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
+            caps = res.get("caps") if isinstance(res, dict) else None
+            worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            addr = res.get("addr") if isinstance(res, dict) else None
+            if not isinstance(addr, str) or ":" not in addr:
+                raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
+            self.base = "http://" + addr
+            # vuka.publish from the page's code (or the test) reaches this app
+            self._previous_conn = _run._live_conn
+            _run._set_conn(self._conn)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def _accept(self) -> socket.socket:
+        assert self._listener is not None and self._proc is not None
+        deadline = time.monotonic() + _run.CONNECT_TIMEOUT
+        while True:
+            try:
+                sock, _ = self._listener.accept()
+                sock.settimeout(None)
+                return sock
+            except TimeoutError:
+                pass
+            if self._proc.poll() is not None:
+                raise VukaError(f"the engine exited ({self._proc.returncode}) before connecting to the host socket")
+            if time.monotonic() > deadline:
+                raise VukaError(f"the engine didn't connect to the host socket in {_run.CONNECT_TIMEOUT:.0f}s")
+
+    def close(self) -> None:
+        """Close the live pages, stop the engine (the protocol's ``stop``), and clean up."""
+        for live in self._lives:
+            with contextlib.suppress(Exception):
+                live.close()
+        self._lives.clear()
+        if self._conn is not None and _run._live_conn is self._conn:
+            prev = self._previous_conn
+            _run._set_conn(prev if prev is not None and not prev.closed.is_set() else None)
+        if self._proc is not None or self._conn is not None:
+            _run._stop_engine(self._proc, self._conn)
+        self._proc = self._conn = None
+        if self._container is not None:
+            self._container.close()
+            self._container = None
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+        if self._tmp is not None:
+            shutil.rmtree(self._tmp, ignore_errors=True)
+            self._tmp = None
+        if self._added_path:
+            try:
+                sys.path.remove(str(self.app_dir))
+            except ValueError:
+                pass
+            self._added_path = False
+
+    # -- requests
+
+    def url(self, path: str) -> str:
+        """``path`` on the app's address."""
+        if not self.base:
+            raise VukaError("vuka.testing: the app isn't started")
+        return self.base + path
+
+    def get(self, path: str, *, headers: Mapping[str, str] | None = None, timeout: float = TIMEOUT) -> Page:
+        """``GET path``: the page's HTTP render. Any status returns (a 404 is a Page with status 404)."""
+        req = urllib.request.Request(self.url(path), headers=dict(headers or {}))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return Page(path, r.status, dict(r.headers.items()), r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace") if e.fp is not None else ""
+            return Page(path, e.code, dict(e.headers.items()), body)
+
+    def join(self, path: str, *, timeout: float = TIMEOUT) -> LivePage:
+        """Render ``path`` and join its live socket: a page the test drives with events."""
+        live = LivePage(self, path, timeout=timeout)
+        self._lives.append(live)
+        return live
+
+    def publish(self, topic: str, data: Any = None, *, timeout: float = TIMEOUT) -> None:
+        """Broadcast ``data`` on ``topic`` to the app's subscribed pages, as ``vuka.publish`` does.
+
+        Returns once the engine took the broadcast; the pages' patches
+        follow, so wait for them with :meth:`LivePage.expect`.
+        """
+        if not isinstance(topic, str) or not topic:
+            raise TypeError(f"publish: a topic is a non-empty string, not {topic!r}")
+        if self._conn is None:
+            raise VukaError("vuka.testing: the app isn't started")
+        self._conn.call("publish", {"topic": topic, "data": to_json(data, "publish data")}, timeout=timeout)
+
+
+def _locate(path: Path) -> tuple[Path, Path]:
+    """The pages folder and the app's folder for ``path``: an app folder holding ``pages/``, or the pages folder."""
+    path = path.resolve()
+    if (path / "pages").is_dir():
+        return path / "pages", path
+    if path.is_dir():
+        return path, path.parent
+    raise VukaError(f"vuka.testing: {path}: no such folder (an app folder with pages/, or a pages folder)")
+
+
+def start(
+    app: str | os.PathLike[str] = ".",
+    *,
+    name: str | None = None,
+    dev: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> TestApp:
+    """Load the app and serve it with the real engine on a free local port.
+
+    ``app`` is the app's folder (the one holding ``pages/``) or its pages
+    folder. Startup is ``vuka.run()``'s: every header runs, every markup
+    compiles and is checked against its class — a problem raises
+    :class:`vuka.VukaError` naming the file and line. ``name`` is the app's
+    name (default: the folder's), ``dev`` gives the engine ``--dev``, and
+    ``env`` adds variables to the engine's environment.
+
+    The binaries are found as ``vuka.run()`` finds them (``VUKA_ENGINE_BIN``
+    / ``VUKA_BIN``, the wheel's, ``PATH``, the Go bin dirs); without them
+    it raises :class:`vuka.VukaError` — mark such tests with
+    :data:`requires_engine` to skip them instead.
+
+    The returned app is started; close it with :meth:`TestApp.close`, or
+    use it as a context manager. A handler that raises fails its event
+    with the exception's type and text (what development shows a page).
+    """
+    return TestApp(app, name=name, dev=dev, env=env).start()

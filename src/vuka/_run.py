@@ -22,11 +22,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import _di
 from ._app import App, load_app
 from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
+from ._pool import DEFAULT_WORKERS, resolve_workers
 from ._protocol import Connection
 from ._watch import INTERVAL
 from ._worker import CAPS, Worker
@@ -72,9 +74,11 @@ def publish(topic: str, data: Any = None, *, timeout: float = 10.0) -> None:
     Each subscribed page's ``info(self, topic, data)`` runs and the page
     re-renders. Callable from anywhere: a handler, a thread, a timer. It
     waits up to ``timeout`` seconds for the engine to be serving (so a
-    thread started before ``vuka.run()`` works). From an event handler the
-    publish is sent without waiting for the engine's reply, since the
-    engine may need this same worker to answer the broadcast's ``info``.
+    thread started before ``vuka.run()`` works). From a handler (any
+    worker thread) the publish is sent without waiting for the engine's
+    reply: the broadcast's ``info`` for the publishing page's own session
+    is ordered behind the running call, and the other workers may all be
+    waiting the same way, so waiting could deadlock with any pool size.
     """
     if not isinstance(topic, str) or not topic:
         raise TypeError(f"vuka.publish: a topic is a non-empty string, not {topic!r}")
@@ -164,6 +168,7 @@ def run(
     addr: str | None = None,
     dev: bool | None = None,
     name: str | None = None,
+    workers: int | None = None,
 ) -> None:
     """Serve the app: every page under ``pages/`` (beside the script), live.
 
@@ -172,7 +177,10 @@ def run(
     engine's development behaviours and the dev loop, which rebuilds the
     app as its files change (``--dev`` on the command line, or
     ``$VUKA_DEV``); ``name`` is the app's name, the page title (default:
-    the script's folder name). Startup problems print with their file and
+    the script's folder name); ``workers`` is how many threads run the
+    page calls (``$VUKA_WORKERS``, default ``min(8, cpu count)``): calls of
+    one session run one at a time in arrival order, calls of different
+    sessions side by side. Startup problems print with their file and
     line and exit with status 1 (in development the app waits for a fix
     instead); Ctrl-C stops the engine and returns.
     """
@@ -189,6 +197,7 @@ def run(
             os.environ[LIVE_KEY_ENV] = secrets.token_hex(32)  # the engines inherit it
     name = name or base.name or "app"
     try:
+        n_workers = resolve_workers(workers)
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
         vuka_bin = _binary(VUKA_ENV, None, "vuka")
     except VukaError as e:
@@ -214,7 +223,7 @@ def run(
             _reexec()
         assert r.app is not None
         app = r.app
-    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop)
+    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers)
     code = sup.run()
     if code == REEXEC:
         if sup.pinned:
@@ -251,13 +260,25 @@ class Supervisor:
     swaps a rebuilt app in (see :meth:`_swap`).
     """
 
-    def __init__(self, app: App, engine: str, *, addr: str | None, dev: bool, loop: DevLoop | None = None):
+    def __init__(
+        self,
+        app: App,
+        engine: str,
+        *,
+        addr: str | None,
+        dev: bool,
+        loop: DevLoop | None = None,
+        workers: int = DEFAULT_WORKERS,
+    ):
         self.app = app
         self.engine = engine
         self.addr = addr
         self.dev = dev
         self.loop = loop
-        self.worker = Worker(app.components, guards=getattr(app, "guards", None))
+        self.workers = workers
+        self.worker = Worker(
+            app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None)
+        )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
@@ -272,6 +293,15 @@ class Supervisor:
         return f"{type(e).__name__}: {e}" if self.dev else "internal error"
 
     def run(self) -> int:
+        """Serve until stopped; the services are torn down on the way out,
+        whatever the way (stop, a fatal error, the dev loop's restart)."""
+        try:
+            self.worker.container.start()
+            return self._serve()
+        finally:
+            self.worker.container.close()
+
+    def _serve(self) -> int:
         tmp = Path(tempfile.mkdtemp(prefix="vk"))
         sock_path = tmp / "host.sock"
         if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
@@ -392,6 +422,7 @@ class Supervisor:
             self.worker.handle,
             immediate={"unmount": lambda _p: {}},  # fire-and-forget: answered off the worker
             error_message=self._error_message,
+            workers=self.workers,
         ).start()
         try:
             # guards and layouts are declared only by an app using them, so an
@@ -439,10 +470,14 @@ class Supervisor:
                 self.loop.console.error(f"vuka: {e}")
                 return
         else:
-            # the same manifest: the engine keeps serving, the worker takes the new classes
+            # the same manifest: the engine keeps serving, the worker takes the new
+            # classes (one assignment: a call running now finishes with the class it
+            # looked up, every later one looks up the new)
             self.app = r.app
-            self.worker.components = r.app.components
+            container = _container(r.app, previous=self.worker.container)
+            self.worker.components, self.worker.container = r.app.components, container
             self.worker.guards = getattr(r.app, "guards", {})
+            container.start()
         self.loop.reloaded(r)
 
     def _swap(self, r: Rebuild, listener: socket.socket, sock_path: Path) -> None:
@@ -471,7 +506,13 @@ class Supervisor:
             sock.close()
             raise
         self.app = r.app
-        self.worker = Worker(r.app.components, guards=getattr(r.app, "guards", None))
+        self.worker = Worker(
+            r.app.components,
+            container=_container(r.app, previous=self.worker.container),
+            dev=self.dev,
+            guards=getattr(r.app, "guards", None),
+        )
+        self.worker.container.start()
         self._ready(sock)
 
     def _stop(self) -> None:
@@ -486,6 +527,12 @@ class Supervisor:
             self.conn.close()
         if self.proc is not None:
             _kill_proc(self.proc)
+
+
+def _container(app: App, previous: _di.Container | None = None) -> _di.Container:
+    """The app's services; a rebuilt app's container keeps the values its
+    providers still build the same way and tears the others down."""
+    return _di.Container(getattr(app, "graph", None) or _di.Graph.build(app.components), previous=previous)
 
 
 class _SwapFailed(Exception):

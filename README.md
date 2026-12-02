@@ -115,6 +115,9 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.run()                         # serve the app
+
+@vuka.provide                      # a service, injected by annotation (see Services)
+def billing(db: Database) -> Billing: ...
 ```
 
 **Fields.** A plain annotated field is server state: it is in the state
@@ -177,7 +180,154 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 `timeout`, 10s) for the engine to be serving, so a thread started before
 `vuka.run()` works.
 
-### Layouts and guards
+## Services
+
+Pages get their services (a database pool, an API client, a billing
+service) by dependency injection: a **provider** is a function whose return
+annotation names the type it provides, and a handler asks for one by
+annotating a parameter with that type.
+
+```python
+# services.py
+import os
+
+import vuka
+
+
+@vuka.provide
+def database() -> Database:
+    return Database.connect(os.environ["DATABASE_URL"])
+
+
+@vuka.provide                      # providers depend on providers, by annotation
+def billing(db: Database) -> Billing:
+    return Billing(db)
+```
+
+```python
+@vuka.live("/invoices")
+class Invoices(vuka.Live):
+    def mount(self, ctx: vuka.Context, billing: Billing): ...
+    def pay(self, id: int, billing: Billing): ...   # id from the page, billing injected
+```
+
+**The rule:** a parameter of `mount`, `update`, `info` or an event whose
+annotation is a provided type or `vuka.Context` is injected; every other
+parameter is the page's argument, mapped in order and converted as before
+(`info(self, topic, data)` keeps its two). Injected parameters can go
+anywhere in the signature, keyword-only ones included. A dataclass is
+injected when a provider gives it, else it is a page argument (a form). A
+provider's parameters are all dependencies.
+
+**Scopes:**
+
+| scope | one value per | may depend on | teardown (`yield` providers) |
+|---|---|---|---|
+| `"singleton"` (default) | process, built on first use | singletons | at shutdown, last built first |
+| `"worker"` | worker thread | singletons, worker values | at shutdown, last built first |
+| `"call"` | `mount` / event / `info` / `update` call | anything, `vuka.Context` | when the call ends, last built first |
+
+`@vuka.provide(eager=True)` builds a singleton at startup even if nothing
+asks for it (a pool that should fail fast, a warm cache). A provider that
+`yield`s its value gets its teardown: the code after `yield` runs at the
+end of its scope; a call that raises throws its exception in at the
+`yield`, so `try: yield session; session.commit() except: session.rollback();
+raise` works. Annotate a generator provider with the value's type or
+`Iterator[T]`.
+
+**Singletons are shared by every worker thread**, so a singleton must be
+safe to use from several threads at once (a connection pool is; a single
+connection usually isn't — make that `scope="worker"` or `scope="call"`).
+Construction itself is safe: each singleton is built once, under its own
+lock.
+
+**`vuka.Context`** describes the call being served: `session` (the live
+session id), `url` and `params` (the page's URL and path parameters, as the
+engine sent them for the call; absent ones are `None` / empty), `call`
+(`"mount"`, `"event"`, `"info"` or `"update"`), `event` (the event's name on
+an event call) and `dev`. `user` is reserved for auth. Handlers and
+call-scoped providers may take it.
+
+**Startup checks** — part of the compile step, each with its `file:line`
+and a did-you-mean: a handler or provider parameter annotated with a type
+no provider gives (cited at the page's line), a dependency cycle (named as
+the chain), two providers of one type, a provider without a return
+annotation or with `*args`, a longer-lived provider depending on a
+shorter-lived one, and `vuka.Context` in a singleton or worker provider.
+
+**`vuka.override(Type, value_or_factory)`** replaces a provided type in
+tests, as a context manager or a decorator:
+
+```python
+with vuka.override(Billing, FakeBilling()):
+    ...
+
+@vuka.override(Billing, FakeBilling)          # a factory: called per resolution
+def test_pay(): ...
+```
+
+It is looked up before the container, so it wins over a singleton already
+built (which comes back when the override ends), it reaches the worker
+threads, and overrides nest, the innermost winning. A singleton built from
+an overridden type is built afresh per call while the override lasts, so a
+fake never sticks. Overriding a type no provider gives is an error.
+
+**In the dev loop** providers register again as their modules run again.
+A page edit keeps the services built from unchanged providers (the
+database pool survives); a module edit re-imports the project's modules,
+so the services they provide are torn down (last built first) and built
+afresh by the new code on first use. A rebuild whose graph doesn't check
+out prints the error and keeps the last good build. A call already running
+when a rebuild swaps in may still be using a service that is being torn
+down (development only: a production process never swaps).
+
+## Endpoints
+
+Plain request/response routes beside the pages — a JSON API, a CSV
+export, a webhook — are module functions decorated with `@vuka.get`,
+`@vuka.post`, `@vuka.put`, `@vuka.patch` or `@vuka.delete`, in any module
+the app imports or in a page's header:
+
+```python
+import vuka
+
+@vuka.get("/api/items/{id}")
+def item(id: int, full: bool = False):
+    return {"id": id, "full": full}
+
+@vuka.post("/api/items")
+def create(body: NewItem):            # a dataclass: the JSON body, checked
+    return vuka.Response(201, {"id": 9}, {"Location": "/api/items/9"})
+```
+
+Arguments come from the request by parameter: a path parameter by its
+name (its annotation, `str`, `int`, `float` or `bool`, is its kind — a
+value that doesn't convert is a 404, the function not called); a
+parameter annotated `vuka.Request` the request itself (`method`, `url`,
+`params`, `query`, `headers`, `body`, `kind`); a parameter named `body`,
+or annotated with a dataclass, the request's body (a JSON value, a `str`
+for text, `bytes` for anything else; a `bytes` annotation takes any);
+any other parameter a query parameter (`list[...]` takes every value).
+A value that doesn't convert, or a required one missing, answers 422.
+
+The return value is the response: a `vuka.Response(status, body,
+headers)`, else `None` (204), `bytes` (application/octet-stream), `str`
+(text/plain) or a JSON value (application/json). An exception is a 500
+(its text only in development).
+
+Limits of this version: bodies are capped at 1 MiB each way (a larger
+request is a 413 before the function runs; a larger response is an
+error) and nothing streams; the request headers a function sees are
+Accept, Accept-Language, Content-Type, the If-* conditionals, Referer,
+User-Agent and X-Requested-With (no cookies or Authorization); a
+response may set Cache-Control, Content-Disposition, Content-Language,
+Content-Type, ETag, Expires, Last-Modified, Location, Retry-After and
+Vary. A browser's cross-site POST/PUT/PATCH/DELETE is refused (403);
+scripts and servers pass. Functions are plain, not `async`. A GET
+endpoint can't take a page's route. Services are injected into pages'
+handlers only, not into endpoint functions, in this version.
+
+## Layouts and guards
 
 **Layouts** live in `layouts/` beside `pages/`: markup alone (no
 `<script lang="python">`), with `{children}` where the page renders —
@@ -242,13 +392,14 @@ An app using layouts or guards declares the `layouts` and `guards` caps in
 
 ## Running
 
-`vuka.run(pages="pages", *, addr=None, dev=None, name=None)`:
+`vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
 
 | setting | environment | default |
 |---|---|---|
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
 | development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
+| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS` | `min(8, os.cpu_count())` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 
@@ -334,14 +485,44 @@ process restarts (edit the script to restart it). `--dev` stays in
 
 The host holds nothing between calls: each `mount`, `update`, event or `info` builds
 a fresh instance from the state the engine sends, runs your method, and
-sends the fields back as the new state. In v0 the calls run **one at a
-time on a single worker thread**, in the order they arrive, so page code
-needs no locks. Since handlers are stateless, a later version can run them
-on a pool of threads or processes behind the same protocol.
+sends the fields back as the new state. The calls run on a pool of
+worker threads (next section). Services built per thread (`scope="worker"`)
+and shared singletons fit that pool (see Services).
 
 When a handler raises, the event fails and the page keeps its previous
 state. The traceback goes to stderr; the page sees the exception's text
 in development (`VUKA_DEV=1`) and `internal error` otherwise.
+
+### Workers
+
+Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
+`VUKA_WORKERS`; default `min(8, os.cpu_count())`).
+
+- **Ordering.** Calls of one session — one live page — never run at the
+  same time and run in the order they arrived, so an event always sees the
+  state the previous call left. Calls of different sessions run side by
+  side. A page's `mount` is its session's first call.
+- **Workers wake when calls stall.** One worker takes every call while
+  calls finish promptly; when calls are queued and none has finished for
+  0.5ms (the running ones are waiting on a database, an HTTP call, a
+  lock), another worker is woken, up to `workers`. Handlers that wait on
+  I/O overlap; handlers that only compute stay on one thread, where they
+  run fastest under the GIL.
+- **When to raise it**: handlers that wait on I/O, under concurrent load —
+  `workers` is how many such calls can be waiting at once before the rest
+  queue. `workers=1` runs every call on one thread in arrival order.
+- **Shared state needs a lock now.** Two pages' handlers may run at the
+  same time, so module-level state they both change (a global list, a
+  counter, a client that isn't thread-safe) needs a `threading.Lock`, or
+  `workers=1`. The page's own fields are per call and need nothing.
+- **The GIL**: threads overlap I/O, not Python computation. CPU-bound
+  handlers run in parallel only on a free-threaded Python (3.13t and
+  later); a pool of processes, for CPU-heavy apps on a GIL build, is a
+  later step.
+- `vuka.publish` from a handler is sent without waiting for the engine's
+  reply (the publishing page's own `info` is ordered behind the running
+  call), so it can't deadlock whatever the pool's size; from any other
+  thread it waits for the reply.
 
 ## v0 limits
 
@@ -368,7 +549,8 @@ in development (`VUKA_DEV=1`) and `internal error` otherwise.
 [`examples/counter`](examples/counter) is a counter (`/`) and a broadcast
 feed (`/feed`) that every open feed page shares: posting publishes to the
 `feed` topic and every subscribed page's `info` adds the post. A ticker
-thread (`ticker.py`) publishes to the same topic every few seconds.
+thread (`ticker.py`) publishes to the same topic every few seconds. `api.py` adds two endpoints: `GET /api/hello/{name}?times=2` and
+`POST /api/feed` (`{"text": "…"}`), a webhook that posts to the feed.
 
 ```console
 $ cd examples/counter && python app.py
@@ -404,6 +586,122 @@ and a live navigation.
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
 serving), fixes it and edits a module it imports.
+`tests/test_testing.py` tests `vuka.testing` with itself against the
+example and pages written for the test; it runs when the binaries are found
+as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
+otherwise. `tests/test_markup.py` covers its HTML helpers and live-socket
+messages without the binaries.
+
+## Testing
+
+`vuka.testing` tests an app's pages against the real engine: it loads the
+app as `vuka.run()` does (the same compile step, the same binaries, found
+the same way) and serves it on a free local port for the length of a
+test. `app.get` renders a page over HTTP; `app.join` opens its live
+socket as the browser's runtime does, sends events, and keeps the page's
+HTML current from the engine's patches.
+
+```console
+$ pip install 'vuka[testing]'   # websockets, for joining live pages
+```
+
+```python
+# tests/test_pages.py
+from pathlib import Path
+
+import pytest
+
+import vuka.testing
+
+APP = Path(__file__).resolve().parent.parent   # the folder holding pages/
+
+pytestmark = vuka.testing.requires_engine     # skip when the binaries aren't installed
+
+
+@pytest.fixture(scope="module")
+def app():
+    with vuka.testing.start(APP) as a:
+        yield a
+
+
+def test_first_render(app):
+    page = app.get("/?step=7")
+    assert page.status == 200
+    assert page.find("p.count").text == "0"
+    assert page.find("button.step").text == "+7"
+
+
+def test_click(app):
+    live = app.join("/")
+    live.click("add", 1)                       # waits for the reply; its patch is applied
+    assert live.find("p.count").text == "1"
+    with pytest.raises(vuka.testing.EventError, match="isn't a int"):
+        live.click("add", "many")
+
+
+def test_feed(app):
+    a, b = app.join("/feed"), app.join("/feed")
+    a.submit({"text": "hello"})                # the page's one form with a submit handler
+    b.expect("<li>hello</li>")                 # a broadcast's patch: wait for it
+    app.publish("feed", {"id": 1, "text": "from the test"})
+    b.expect("from the test")
+```
+
+**`vuka.testing.start(app=".", *, name=None, dev=False, env=None)`** →
+`TestApp`, started. `app` is the app's folder (the one holding `pages/`)
+or the pages folder; a startup problem raises `vuka.VukaError` with its
+`file:line`, as `vuka.run()` prints it. `dev=True` gives the engine
+`--dev`; `env` adds variables to the engine's environment. Use it as a
+context manager, or call `close()`: the live pages close and the engine
+gets the protocol's `stop`.
+
+| `TestApp` | |
+|---|---|
+| `get(path, *, headers=None)` | the HTTP render: a `Page` with `status`, `headers`, `html`; any status returns |
+| `join(path)` | a `LivePage`: the page rendered, its live socket joined |
+| `publish(topic, data)` | a broadcast, as `vuka.publish`; returns once the engine took it |
+| `url(path)`, `base` | the app's address |
+
+| `LivePage` | |
+|---|---|
+| `click(handler, *args)` | a click on an element bound to `handler(args…)`; waits for the reply |
+| `submit(fields, handler=None)` | a form submit (`{"name": value}` or a list of values); without `handler`, the page's one form with a submit binding |
+| `event(handler, *args, event="click", form=None)` | any event; `handler` is the method's name, or a whole `"c1:add"` target |
+| `patch(url)` | another URL of the page's route, the page kept (its `update`) |
+| `expect(text, timeout=5)`, `expect_not(text, …)` | wait until `text` is (or isn't) in the page, as patches arrive |
+| `html`, `messages`, `instance` | the page's current HTML, every message the engine sent, its live instance id |
+
+An event whose reply carries an error — the handler raised, an argument
+didn't convert, no such handler — raises `vuka.testing.EventError`
+(an `AssertionError`) with the text the page got; the page keeps its
+state. A raising handler's error is its exception's type and text, as in
+development. An event method returns once its reply arrived and was
+applied; a broadcast reaches the page whenever the engine sends it, so
+wait for it with `expect`.
+
+`Page` and `LivePage` read their HTML with a few stdlib helpers, not a
+DOM: `find(selector)` / `find_all(selector)` (a tag, `#id`, `.class`,
+`[attr]`, `[attr=value]`, compounds such as `button.step`, and
+descendants such as `main p.count`) return `Element`s with `tag`,
+`attrs`, `attr(name)`, `classes`, `html`, `inner_html` and `text`;
+`page.text` is the page's text (tags dropped, whitespace collapsed); and
+`"x" in page` looks in both the markup and the text.
+
+**The page's Python runs in the test's process.** The harness supervises
+the engine binary, as `vuka.run()` does, and answers the engine's calls
+on a worker thread of the test's own process — the same worker
+`vuka.run()` uses. So the test and the handlers share modules: what a
+test patches or sets in a module (a fake, a stub, a counter) is what the
+handlers see, and what the handlers write the test can read. `vuka.publish`
+called from a handler or a thread reaches the most recently started test
+app. Each `TestApp` has its own engine and port; they can run side by
+side, but keep one per test module (a module-scoped fixture) unless a
+test needs a fresh one: startup compiles every page.
+
+`vuka.testing.requires_engine` is a pytest mark skipping a test (or, as
+`pytestmark`, a module) when the engine or the compiler isn't installed;
+`vuka.testing.available()` is the same check as a bool. Without the mark
+`start` raises `vuka.VukaError` saying what's missing.
 
 ## Building the wheels
 

@@ -13,22 +13,57 @@ through the vuka engine::
         def add(self, n: int):
             self.count += n
 
+Services come from providers, injected by parameter annotation::
+
+    @vuka.provide
+    def billing(db: Database) -> Billing: ...
+
+    @vuka.live("/invoices")
+    class Invoices(vuka.Live):
+        def pay(self, id: int, billing: Billing): ...  # id from the page, billing injected
+
 The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
-:func:`run`; :func:`guard` with :class:`Redirect` and :class:`Refuse` for
-guarded pages; ``layouts/`` beside ``pages/`` for the markup around them.
+:func:`run`, :func:`provide`, :class:`Context`, :class:`override`. Plain
+request/response endpoints beside the pages: :func:`get`, :func:`post`,
+:func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
+:func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
+``layouts/`` beside ``pages/`` for the markup around them.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ._di import Context, override, provide
+from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
 from ._fields import Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
 from ._run import publish, run
 
-__all__ = ["Live", "Redirect", "Refuse", "Url", "VukaError", "guard", "live", "publish", "run"]
+__all__ = [
+    "Context",
+    "Live",
+    "Redirect",
+    "Refuse",
+    "Request",
+    "Response",
+    "Url",
+    "VukaError",
+    "delete",
+    "get",
+    "guard",
+    "live",
+    "override",
+    "patch",
+    "post",
+    "provide",
+    "publish",
+    "put",
+    "route",
+    "run",
+]
 
 __version__ = "0.1.0"
 

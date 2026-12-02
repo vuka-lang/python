@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _guard, _ir, _layouts, _pages
+from . import _di, _endpoints, _guard, _ir, _layouts, _pages
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -24,6 +24,8 @@ class App:
     pages: list[_pages.Page]
     components: dict[str, ComponentSpec]
     manifest: dict[str, Any]
+    #: the providers, checked against every page's handlers
+    graph: _di.Graph | None = None
     #: the layouts under layouts/, by name
     layouts: dict[str, _layouts.Layout] = field(default_factory=dict)
     #: the guards the pages name, by name
@@ -53,7 +55,8 @@ def load_app(
 
     This is the startup compile step: each header runs (its decorator
     validating the class), each markup compiles to IR, and the IR is
-    cross-checked against the class. Any problem is a :class:`VukaError`
+    cross-checked against the class. Then the providers (``@vuka.provide``)
+    are checked as a graph, with every handler's injected parameters. Any problem is a :class:`VukaError`
     naming the file and line.
 
     With ``previous`` (the dev loop's rebuild), a page of ``previous`` whose
@@ -73,6 +76,9 @@ def load_app(
 
     kept = {p.path: p for p in previous.pages} if previous is not None else {}
     fresh = {Path(c).resolve() for c in changed}
+    for path, gone in kept.items():
+        if path not in {f.resolve() for f in files}:
+            _endpoints.forget(gone.module.__name__)
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
@@ -80,6 +86,8 @@ def load_app(
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
         reused = page is not None
         if page is None:
+            if f.resolve() in kept:
+                _endpoints.forget(kept[f.resolve()].module.__name__)
             page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
@@ -114,6 +122,8 @@ def load_app(
         for g in spec.guards:
             guards[g] = _guard.registry[g]
 
+    _endpoints.check_routes(routes)
+    graph = _di.Graph.build(components)
     return App(
         name=name,
         pages=pages,
@@ -122,6 +132,7 @@ def load_app(
         layouts=layouts,
         guards=guards,
         chains=chains,
+        graph=graph,
     )
 
 
@@ -151,4 +162,6 @@ def manifest_of(
     }
     if layouts:
         m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
+    if endpoints := _endpoints.manifest():
+        m["endpoints"] = endpoints
     return m

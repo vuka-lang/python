@@ -1,5 +1,6 @@
 import os
 
+import api  # noqa: F401 — its endpoints register on import
 import ticker
 import vuka
 
