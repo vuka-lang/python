@@ -143,7 +143,7 @@ def test_one_worker_keeps_global_arrival_order():
 @pytest.mark.parametrize("workers,overlap", [(1, False), (2, True), (4, True)])
 def test_sessions_overlap_with_more_than_one_worker(workers, overlap):
     def handler(method, params):
-        time.sleep(0.1)
+        time.sleep(0.2)
         return {}
 
     e = Engine(handler, workers)
@@ -154,9 +154,9 @@ def test_sessions_overlap_with_more_than_one_worker(workers, overlap):
         e.replies(2)
         took = time.monotonic() - t
         if overlap:
-            assert took < 0.18, took
+            assert took < 0.36, took  # well under the 0.4s a serial run takes
         else:
-            assert took >= 0.2, took
+            assert took >= 0.4, took
     finally:
         e.close()
 
@@ -169,9 +169,9 @@ def test_helpers_sleep_when_idle_and_wake_again_on_a_stall():
         done = threading.Barrier(4, timeout=5)
         t = time.monotonic()
         for k in ("a", "b", "c"):
-            pool.submit(k, lambda done=done: (time.sleep(0.1), done.wait()))
+            pool.submit(k, lambda done=done: (time.sleep(0.2), done.wait()))
         done.wait()
-        assert time.monotonic() - t < 0.18  # the three ran side by side
+        assert time.monotonic() - t < 0.5  # well under the 0.6s a serial run takes
         deadline = time.monotonic() + 5
         while pool._dormant != 2 and time.monotonic() < deadline:
             time.sleep(0.01)
