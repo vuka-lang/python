@@ -274,7 +274,9 @@ A page edit keeps the services built from unchanged providers (the
 database pool survives); a module edit re-imports the project's modules,
 so the services they provide are torn down (last built first) and built
 afresh by the new code on first use. A rebuild whose graph doesn't check
-out prints the error and keeps the last good build.
+out prints the error and keeps the last good build. A call already running
+when a rebuild swaps in may still be using a service that is being torn
+down (development only: a production process never swaps).
 
 ## Running
 
