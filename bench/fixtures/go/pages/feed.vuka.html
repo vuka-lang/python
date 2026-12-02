@@ -1,0 +1,66 @@
+<script lang="go">
+package pages
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2"
+
+	"github.com/vuka-lang/python/bench/fixtures/go/feed"
+)
+
+// PostForm is the feed's form; Say is its submit (a page method named
+// Post would answer HTTP POST).
+type PostForm struct {
+	Text string
+}
+
+// Feed is the Python fixture's Feed: subscribed to "feed", the last 20
+// posts newest first, and one broadcast key for every feed page (the
+// Python page's key="").
+type Feed struct {
+	ui.Live
+	items []feed.Item
+}
+
+@ui.Mount
+func (p *Feed) mount(ctx context.Context) error {
+	p.Subscribe(feed.Topic)
+	return nil
+}
+
+func (p *Feed) BroadcastKey() string { return "feed" }
+
+func (p *Feed) Update(it feed.Item) {
+	p.items = append([]feed.Item{it}, p.items[:min(len(p.items), 19)]...)
+}
+
+func (p *Feed) Say(ctx context.Context, f PostForm) error {
+	text := strings.TrimSpace(f.Text)
+	if text == "" {
+		return nil
+	}
+	return web.Broadcast(ctx, feed.Topic, feed.Item{ID: time.Now().UnixNano(), Text: text})
+}
+</script>
+
+<section class="feed">
+  <h1>Feed</h1>
+  <form onSubmit={Say}>
+    <input name="text" placeholder="say something" autocomplete="off"/>
+    <button>post</button>
+  </form>
+  if len(items) > 0 {
+    <ul>
+      for _, it := range items {
+        <li key={it.ID}>{it.Text}</li>
+      }
+    </ul>
+  } else {
+    <p class="empty">Nothing yet.</p>
+  }
+  <p><a href="/">the counter</a></p>
+</section>

@@ -1,0 +1,225 @@
+# The same page, served by Go and by Python
+
+One fixture — a counter page (events) and a feed page subscribed to a topic
+(broadcasts) — served three ways and measured with one driver:
+
+| target | what serves it | what runs the handlers |
+|---|---|---|
+| `go` | a vuka-lang/web app (`fixtures/go`): the pages as `.vuka.html` with Go headers | Go, in the app's process |
+| `engine-stub` | `vuka-engine`, from the Python fixture's manifest | `driver/stubhost`: a Go host answering mount/event/info inline, one call at a time. A host that costs (almost) nothing |
+| `python` | `vuka-engine`, started by the SDK (`python app.py`) | the v0 Python worker |
+
+`go` against `engine-stub` is what the host engine costs over a native page:
+the protocol round trip, and the host calls an operation makes. `engine-stub`
+against `python` is what the Python host costs: the same engine, the same
+manifest (the stub reads the one `fixtures/python/manifest.py` prints, which
+is what `vuka.run()` sends), only the process answering the calls differs.
+
+## The fixture
+
+`fixtures/python/pages` is `examples/counter/pages`, copied unchanged;
+`fixtures/go/pages` is the same markup with Go headers:
+
+| page | state | events / topic |
+|---|---|---|
+| `/` Counter | `count`, `step` bound from `?step=` (default 5) | `add(n)`, `reset` |
+| `/feed` Feed | `items`: the last 20 posts, newest first | subscribed to `feed`; one broadcast key for every feed page (`key=""` in Python, `BroadcastKey() "feed"` in Go), so a broadcast renders once per page state on all three targets |
+
+The rendered markup is the same apart from the document head (the Go app
+links its stylesheet and titles the page; 852 bytes against 802). The Go
+feed's submit is `Say`, not `Post` (a page method named `Post` answers HTTP
+POST); the bench doesn't use the form.
+
+Each fixture serves `POST /publish?seq=N` on a second port, which publishes
+`{"id": N, "text": "~SN~"}` on `feed` and answers once the publish call
+returned (`app.Broadcast`, `vuka.publish`, the stub's `publish` request).
+The driver finds `~SN~` in the frames a feed page receives.
+
+## What is measured
+
+`driver run` speaks to a fixture as the browser's runtime does: GET the page,
+take its `data-vk-token`, dial `/_vuka/live`, join (`{"type":"join","v":2}`),
+send events and match replies by `ref`. Nothing in it is random: client *i*
+of *n* starts at *i/n* of the period, rates and durations are fixed, rows run
+in a fixed order.
+
+| row | what one measurement is |
+|---|---|
+| `event n=N @R/s` | N counter pages, each clicking +1 R times a second (open loop: a click goes at its time whether or not the last was answered, so falling behind shows as latency). Click → the reply with its ref, which carries the patch. 2s warm-up, 8s measured |
+| `fanout m=M` | M feed pages; 30 publishes one at a time, each waited for on every page, 50ms apart. Publish request → the first page and the last page showing it; p50 and max over the 30 |
+| `pubrate m=M` | the same pages; 500 publishes back to back (each request waits for the publish call). `pubs_s` is 500 over the time from the first request to the last page showing the last post; `accepted_s` how fast the publish calls returned; `frames_per_sub` the frames each page received (below 500: the engine merged broadcasts) |
+| `http c=32` | 32 connections GETting `/?step=5` for 5s after 1s of warm-up: requests a second, latency p50/p99. Last in each run: every GET parks a session until its join times out |
+
+`m=1000` runs on `go` only: `vuka-engine` keeps web's default cap of 100 live
+sockets per client address and has no flag to lift it, and the driver has
+one address.
+
+## Method
+
+- Every target, 5 runs, targets interleaved within a run (go, engine-stub,
+  python, go, …) so the machine's load drifts across all three alike; each
+  run starts a fresh server. The table is the median of the 5 runs; "spread"
+  is the range of the middle three runs over the median, for the row's first
+  measure (RENDER_BENCH.md's definition).
+- `GOMAXPROCS=4` for the Go fixture and for `vuka-engine` (both host
+  targets), and `GOMAXPROCS=4` for the driver. The Python worker is one
+  thread.
+- Binaries from merged mains: `vuka-engine` and `vuka` `go install`ed
+  `@main`; the Go fixture requires `web@main`/`ui@main` and is built by that
+  `vuka`. Versions are in `results/2026-12-02-m1pro.meta.txt`.
+- Loopback only; the driver, the server and other processes share the CPU.
+
+### Machine
+
+Apple M1 Pro (8 performance + 2 efficiency cores), 16 GB, macOS (Darwin
+27.2.0), Go 1.27.3, Python 3.12.6; engine and fixture at web `1aa97d1`
+(v2.26.1-0.20261202093555), ui v2.26.1-0.20261202091318. The machine was
+shared with other agents' test suites: load average 9–20 on 10 cores during
+every run. RENDER_BENCH re-ran rows until their spread was under 10%; on this
+machine that was not reachable for several rows, and their spreads are
+printed as measured. Read differences under ~20% as noise.
+
+## Numbers
+
+Median of 5 runs (`results/2026-12-02-m1pro.jsonl`). Latencies in ms.
+
+### Events: click → patch
+
+| row | go p50 / p99 | engine-stub p50 / p99 | python p50 / p99 | spread (go · stub · py) |
+|---|---:|---:|---:|---:|
+| n=50 @10/s (500 ev/s) | 0.23 / 1.98 | 0.29 / 9.59 | 0.37 / 4.20 | 15% · 7% · 7% |
+| n=100 @20/s (2,000 ev/s) | 0.15 / 0.97 | 0.19 / 2.54 | 0.22 / 1.90 | 7% · 15% · 3% |
+| n=100 @100/s (10,000 ev/s) | 0.08 / 1.63 | 0.16 / 4.02 | 0.16 / 3.43 | 16% · 32% · 18% |
+
+Every click was answered on every target (0 errors, 0 lost).
+
+### Broadcast fan-out: one publish, time to the last page
+
+| row | go | engine-stub | python | spread (go · stub · py) |
+|---|---:|---:|---:|---:|
+| m=10: to last p50 / max | 0.56 / 3.50 | 0.98 / 3.27 | 1.62 / 6.07 | 18% · 12% · 13% |
+| m=10: to first p50 | 0.49 | 0.73 | 1.24 | |
+| m=100: to last p50 / max | 1.62 / 8.48 | 4.60 / 12.7 | 6.56 / 17.8 | 9% · 20% · 6% |
+| m=100: to first p50 | 0.49 | 0.79 | 1.30 | |
+| m=1000: to last p50 / max | 10.6 / 25.2 | — | — | 6% |
+
+### Publishes a second, every page keeping up
+
+| row | go | engine-stub | python | spread (go · stub · py) |
+|---|---:|---:|---:|---:|
+| m=10 | 6,007 | 2,166 | 1,102 | 1% · 17% · 16% |
+| m=100 | 1,044 | 270 | 192 | 13% · 44% · 3% |
+| m=1000 | 228 | — | — | 35% |
+| m=100: publish calls accepted /s | 1,054 | 1,394 | 866 | |
+| m=100: frames per page (of 530) | 170 | 6.2 | 6.2 | |
+
+### HTTP render of the counter page, c=32
+
+| | go | engine-stub | python |
+|---|---:|---:|---:|
+| requests/s | 50,505 | 35,529 | 19,958 |
+| p50 / p99 | 0.43 / 3.45 | 0.73 / 3.52 | 1.47 / 4.61 |
+| spread | 13% | 13% | 6% |
+
+### Where the Python host's time goes
+
+The Python fixture times its worker's calls (`app.py` wraps
+`Worker.handle`: building the instance, the handler, dumping the state; not
+the protocol's framing, JSON or socket). Per run, median
+(`results/2026-12-02-m1pro.hostcalls.txt`):
+
+| call | calls | worker time | per call |
+|---|---:|---:|---:|
+| mount | ~124,000 (one per GET and per join) | 0.55 s | 4.4 µs |
+| event | 125,000 | 1.11 s | 8.9 µs |
+| info | 58,300 | 1.02 s | 17.5 µs |
+
+58,300 info calls per run is exactly Σ subscribers × publishes
+(10 × 530 + 100 × 530): one host call per subscribed session per publish,
+on both host targets, although the render is shared.
+
+## What matched and what didn't
+
+**Matched: event round trips.** At 500, 2,000 and 10,000 events a second
+the click → patch p50 is within 0.15 ms across all three targets
+(0.08–0.37 ms) and every p99 is single-digit ms; no target fell behind. The
+engine's half of an event (session, render, diff, the socket) costs what a
+Go page's does, and one round trip to a host, Go or Python, adds tenths of a
+millisecond at these rates. The bench does not find where the single Python
+worker saturates on events: in a smoke run at a load of ~13 the 10,000/s row
+reached p50 5 ms / p99 194 ms on `python` only, in the counted runs it did
+not; it is close.
+
+**Matched in shape: frames.** Both host targets merge back-to-back
+broadcasts into the same frames (6.2 frames per page for 530 publishes) and
+send the same 802-byte page; the engine's delivery is the same whichever
+host answers.
+
+**Didn't: broadcast fan-out, and it isn't Python.** The gap opens between
+`go` and `engine-stub` — a host that does no work: to the last of 100 pages
+1.6 ms against 4.6 ms, 1,044 publishes a second against 270. A broadcast
+costs a host page one `info` call per subscribed session (vuka-lang/web#159),
+so with 100 pages a publish is 100 protocol round trips, serialized through
+one host connection, where the Go page runs 100 in-process `Update`s and
+shares one render. Python adds to that (6.6 ms, 192/s: 17.5 µs of worker
+time per info call plus the protocol), but the larger share is the per-session
+call itself. #159 — one info call per broadcast group, its state applied to
+every member — is the fix this bench exists to measure; with it the m=100
+rows should approach the m=10 rows' host cost.
+
+**Didn't: HTTP render.** Every GET mounts, and a host page's mount is a host
+call: `engine-stub` serves 70% of `go`'s requests, `python` 40%. The Python
+worker spent ~9% of the wall time in handlers (4.4 µs a mount at ~20,000/s);
+the rest of the gap to `engine-stub` is the v0 host's plumbing — one worker
+thread taking every call in arrival order, JSON and framing in Python, the
+GIL (vuka-lang/python#8: a pool, with per-session ordering). "Only handler
+execution differs" is not what this measures: the handlers are a small part
+of the Python host's cost; the single-threaded protocol loop is most of it.
+
+## Caveats
+
+- **The Python worker is single-threaded v0** (vuka-lang/python#8): every
+  mount, event and info of every session runs on one thread in arrival
+  order. The HTTP and pubrate rows are bounded by it; the event rows are
+  not, yet.
+- **Broadcasts cost one info call per session** (vuka-lang/web#159), on
+  both host targets: the fan-out and pubrate rows measure that, not the
+  engine's shared render.
+- The engine caps live sockets at 100 per client address, so the host
+  targets stop at m=100 and n=100.
+- The `http` row measures a page whose first render mounts. A page whose GET
+  needed no host call would show the engine's render alone; the fixture has
+  none (every live page mounts), so `engine-stub` is the closest measure of
+  the engine's own render: 70% of the Go app's.
+- Shared machine, loopback, driver on the same cores: absolute numbers are
+  this machine's on this day; compare columns within a row.
+
+## Running it
+
+```sh
+cd bench
+make bench                     # 5 runs of every target, then the table
+make bench RUNS=1 TARGETS=python
+make table                     # the table of the latest results
+```
+
+`run.sh` installs `vuka-engine` and `vuka` `@main` into `build/gobin` unless
+`VUKA_ENGINE_BIN` and `VUKA_BIN` are set, builds the Go fixture (`vuka
+build`), the driver and the stub host, prints the manifest with the repo's
+venv (`../.venv/bin/python`, or `PYTHON`; `pip install -e .` first), then runs.
+Its settings are at its top: `RUNS`, `SERVER_PROCS`, `DRIVER_PROCS`, `PORT`
+(18310; +1 for the publish endpoint), `MAX_LOAD` (wait for the load average
+to fall below it before each run), `DRIVER_ARGS` (`./build/driver run -h`:
+durations, publish counts, concurrency). Results land in `out/`: the rows
+(`results-*.jsonl`), the versions (`meta-*.txt`), each server's log and the
+Python host's call counts (`hostcalls-*.txt`).
+
+A quick check that the harness works, ~2 minutes:
+
+```sh
+RUNS=1 DRIVER_ARGS="-http-for 2s -event-for 3s -event-warmup 1s -fanout-publishes 10 -pubrate-publishes 200" ./run.sh
+```
+
+The Go modules under `bench/` (`fixtures/go`, `driver`) are their own; update
+them with `GOWORK=off GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off go get
+github.com/vuka-lang/web/v2@main`.
