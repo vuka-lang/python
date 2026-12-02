@@ -81,8 +81,8 @@ class FakeEngine:
         return self.next
 
 
-@pytest.fixture
-def pair():
+@pytest.fixture(params=[1, 4], ids=["workers=1", "workers=4"])
+def pair(request):
     host_sock, engine_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     worker = Worker(load_app(EXAMPLE / "pages", fixture_compiler, "counter").components)
     conn = Connection(
@@ -90,6 +90,7 @@ def pair():
         worker.handle,
         immediate={"unmount": lambda p: {}},
         error_message=lambda e: f"{type(e).__name__}: {e}",
+        workers=request.param,
     ).start()
     engine = FakeEngine(engine_sock)
     yield conn, engine
@@ -182,7 +183,7 @@ def test_protocol_violation_closes(pair):
 
 
 def test_handlers_run_one_at_a_time():
-    """v0's model: one worker thread, requests run in arrival order."""
+    """One worker (Connection's default): requests run one at a time, in arrival order."""
     host_sock, engine_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     active, peak, order = [0], [0], []
     lock = threading.Lock()
