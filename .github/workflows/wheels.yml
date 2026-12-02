@@ -26,10 +26,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, target: darwin/arm64, os: macos-14, arch: arm64, check: pytest }
+          - { name: macos-arm64, target: darwin/arm64, os: macos-15, arch: arm64, check: pytest }
           # cross-compiled on the arm64 runner (GOARCH=amd64), tested with an
           # x64 Python under Rosetta
-          - { name: macos-x86_64, target: darwin/amd64, os: macos-14, arch: x64, check: pytest }
+          - { name: macos-x86_64, target: darwin/amd64, os: macos-15, arch: x64, check: pytest }
           - { name: linux-x86_64, target: linux/amd64, os: ubuntu-24.04, arch: x64, check: pytest }
           - { name: linux-arm64, target: linux/arm64, os: ubuntu-24.04-arm, arch: arm64, check: pytest }
           # the SDK talks to the engine over a unix socket, which CPython
