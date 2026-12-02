@@ -12,13 +12,16 @@ the one the engine sent, the call named topics with ``self.subscribe``,
 or, for ``update``, always when the page has templates (the engine bound
 the new URL into the state before the call, so the topics the page had
 are not the sent state's).
+
+Every handler runs through :meth:`Worker._call`, the injection seam: the
+container (``vuka._di``) maps the wire arguments and injects the rest.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from . import _endpoints
+from . import _di, _endpoints
 from ._errors import HandlerError, did_you_mean
 from ._live import ComponentSpec
 
@@ -27,10 +30,21 @@ CAPS = ("update", "resubscribe", "endpoints")
 
 
 class Worker:
-    def __init__(self, components: dict[str, ComponentSpec], *, resubscribe: bool = True):
+    def __init__(
+        self,
+        components: dict[str, ComponentSpec],
+        *,
+        resubscribe: bool = True,
+        container: _di.Container | None = None,
+        dev: bool = False,
+    ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
         self.resubscribe = resubscribe
+        #: the services handlers are injected with
+        self.container = container if container is not None else _di.Container(_di.Graph.build(components))
+        #: vuka.Context.dev
+        self.dev = dev
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -69,7 +83,7 @@ class Worker:
         spec = self._spec(params)
         inst = spec.new(self._state(params), "mount")
         if spec.has_mount:
-            inst.mount()
+            self._call(spec, inst, spec.method("mount"), "mount", params)
         return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
 
     def event(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -81,8 +95,9 @@ class Worker:
         if not isinstance(args, list):
             raise HandlerError("bad_params", "args must be a list")
         state = self._state(params)
+        func = spec.event(event)
         inst = self._new(spec, state, "event")
-        spec.call_event(inst, event, args)
+        self._call(spec, inst, func, "event", params, args, event)
         return self._result(spec, inst, state)
 
     def info(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +106,7 @@ class Worker:
         if not spec.has_info:
             return {"state": state}
         inst = self._new(spec, state, "info")
-        inst.info(params.get("topic"), params.get("data"))
+        self._call(spec, inst, spec.method("info"), "info", params, [params.get("topic"), params.get("data")])
         return self._result(spec, inst, state)
 
     def update(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -101,8 +116,21 @@ class Worker:
         spec = self._spec(params)
         inst = self._new(spec, self._state(params), "update")
         if spec.has_update:
-            inst.update()
+            self._call(spec, inst, spec.method("update"), "update", params)
         return self._result(spec, inst, None)
+
+    def _call(
+        self,
+        spec: ComponentSpec,
+        inst: Any,
+        func: Any,
+        call: str,
+        params: dict[str, Any],
+        args: Any = (),
+        event: str | None = None,
+    ) -> None:
+        """Run a handler: wire ``args`` in order, services and the call's Context injected."""
+        self.container.call(spec, inst, func, _di.context_of(call, params, event, dev=self.dev), args)
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)

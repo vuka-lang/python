@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
+from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import UrlBinding
 
@@ -163,12 +164,16 @@ class ComponentSpec:
             out.append(topic)
         return out
 
-    def call_event(self, inst: Live, event: str, args: list[Any]) -> None:
+    def event(self, event: str) -> Any:
+        """The event's method; an unknown event raises ``unknown_event``."""
         ev = self.events.get(event)
         if ev is None:
             raise HandlerError("unknown_event", f"{self.name} has no event {event!r}{did_you_mean(event, self.events)}")
-        bound = bind_args(self.name, ev, args)
-        ev.func(inst, *bound)
+        return ev.func
+
+    def method(self, name: str) -> Any:
+        """A lifecycle hook's function (``mount``, ``update``, ``info``)."""
+        return _find_attr(self.cls, name)
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -299,10 +304,21 @@ def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> Non
         raise VukaError(f"{cls_name}.{meth} must be a plain method: {shape}")
     if inspect.iscoroutinefunction(func):
         raise VukaError(f"{cls_name}.{meth} is async; v0 handlers are plain functions: {shape}")
-    params = list(inspect.signature(func).parameters.values())[1:]
+    # parameters that may be injected are checked once the providers are
+    # known (vuka._di.Graph); here only the wire arguments count
+    try:
+        hints = typing.get_type_hints(func, include_extras=True)
+    except Exception:  # noqa: BLE001 — checked again, with its error, at startup
+        hints = {}
+    params = [
+        p for p in list(inspect.signature(func).parameters.values())[1:] if not _di.maybe_injected(hints.get(p.name))
+    ]
     required = [p for p in params if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     if len(required) > n or (len(params) < n and not any(p.kind == p.VAR_POSITIONAL for p in params)):
-        raise VukaError(f"{cls_name}.{meth} has the wrong parameters: it is called as {shape}")
+        raise VukaError(
+            f"{cls_name}.{meth} has the wrong parameters: it is called as {shape}, "
+            "plus any provided services and vuka.Context"
+        )
 
 
 def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
@@ -386,7 +402,7 @@ def _params_of(cls: type, func: Any) -> list[ParamSpec]:
     out = []
     for p in params:
         if p.kind in (p.KEYWORD_ONLY, p.VAR_KEYWORD):
-            if p.kind == p.KEYWORD_ONLY and p.default is p.empty:
+            if p.kind == p.KEYWORD_ONLY and p.default is p.empty and not _di.maybe_injected(hints.get(p.name)):
                 raise VukaError(
                     f"{cls.__name__}.{func.__name__}: keyword-only parameter {p.name!r} has no default; "
                     "a page sends positional arguments"

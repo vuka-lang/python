@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _endpoints, _ir, _pages
+from . import _di, _endpoints, _ir, _pages
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -24,6 +24,8 @@ class App:
     pages: list[_pages.Page]
     components: dict[str, ComponentSpec]
     manifest: dict[str, Any]
+    #: the providers, checked against every page's handlers
+    graph: _di.Graph | None = None
 
 
 def load_app(
@@ -38,7 +40,8 @@ def load_app(
 
     This is the startup compile step: each header runs (its decorator
     validating the class), each markup compiles to IR, and the IR is
-    cross-checked against the class. Any problem is a :class:`VukaError`
+    cross-checked against the class. Then the providers (``@vuka.provide``)
+    are checked as a graph, with every handler's injected parameters. Any problem is a :class:`VukaError`
     naming the file and line.
 
     With ``previous`` (the dev loop's rebuild), a page of ``previous`` whose
@@ -86,7 +89,8 @@ def load_app(
         pages.append(page)
 
     _endpoints.check_routes(routes)
-    return App(name=name, pages=pages, components=components, manifest=manifest_of(name, pages))
+    graph = _di.Graph.build(components)
+    return App(name=name, pages=pages, components=components, manifest=manifest_of(name, pages), graph=graph)
 
 
 def manifest_of(name: str, pages: list[_pages.Page]) -> dict[str, Any]:

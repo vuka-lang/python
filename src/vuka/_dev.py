@@ -16,6 +16,12 @@ the last good build keeps serving until the next save. A good one swaps in:
 when the manifest is the same, the worker takes the new classes and the
 engine keeps running (no downtime, every live page keeps its state); when it
 differs, the engine restarts with the new manifest (see ``Supervisor``).
+
+Providers (``@vuka.provide``) register again as their modules run again; a
+rebuild forgets those of the modules it re-imports first, and puts the
+registry back when it fails. A good rebuild's container takes over the
+built services whose providers are unchanged (a page edit keeps the
+database pool) and tears down the rest, last built first.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from . import _di
 from ._app import App, Compiler, load_app
 from ._errors import VukaError
 from ._pages import display_path
@@ -145,6 +152,7 @@ class DevLoop:
 
     def rebuild(self, app: App | None, p: Plan) -> Rebuild:
         r = Rebuild(plan=p, started=self.clock(), files=[display_path(f) for f in p.files])
+        providers = _di.registry.snapshot()
         try:
             if p.kind == "pages" and app is not None:
                 new = load_app(self.pages_dir, self.compile_ir, self.name, previous=app, changed=p.pages)
@@ -153,6 +161,7 @@ class DevLoop:
             if p.kind == "restart" and self.main_file is not None:
                 compile(self.main_file.read_text(encoding="utf-8"), str(self.main_file), "exec", dont_inherit=True)
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good build serving
+            _di.registry.restore(providers)
             self.console.error(describe(e))
             return r
         r.app = new
@@ -179,6 +188,7 @@ class DevLoop:
                 except OSError:
                     pass
         importlib.invalidate_caches()
+        _di.registry.forget(saved)  # their providers register again as they import
         try:
             return load_app(self.pages_dir, self.compile_ir, self.name)
         except BaseException:
