@@ -167,7 +167,7 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 | setting | environment | default |
 |---|---|---|
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
-| development (errors in responses, verbose engine logs) | `VUKA_DEV=1` | off |
+| development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
@@ -184,6 +184,71 @@ manifest, and answers the engine's calls. Ctrl-C (or SIGTERM) sends the
 engine `stop`; the engine closes the live pages and exits, and so does
 the app. An engine that exits on its own is restarted, after 0.5s, 1s
 and 2s; after three failed restarts in a row the app exits with status 1.
+
+### Development: the dev loop
+
+`python app.py --dev` (or `VUKA_DEV=1`) runs the app in development: the
+engine gets `--dev` (errors in responses, verbose logs), and the SDK
+watches the app's files and rebuilds it as you save, without the process
+exiting:
+
+```console
+$ python app.py --dev
+vuka: serving counter on http://localhost:8080 (2 pages)
+vuka: reloaded pages/index.vuka.html (43ms)
+vuka: pages/index.vuka.html:24: the markup binds the event nope, but Counter has no method nope
+vuka: reloaded pages/index.vuka.html (41ms)
+vuka: reloaded labels.py (68ms)
+```
+
+**What is watched**: every `pages/**/*.vuka.html`, and every project
+module the app has imported — a module whose file is in the script's
+folder (installed packages, `site-packages` and hidden folders such as
+`.venv` excluded). The watcher polls modification times and sizes every
+0.25s (stdlib only, no dependency) and rebuilds once the files have been
+calm for 0.1s, so an editor's multi-write save is one rebuild.
+
+**What a save rebuilds**, while the running build keeps serving:
+
+| you edit | the rebuild |
+|---|---|
+| a page | that page's header runs again and its markup recompiles; the other pages are kept as compiled; the manifest is rebuilt |
+| a project module | every project module is dropped from `sys.modules`, every page loads afresh (so the headers import the new code) |
+| the script (`app.py`) | the same check, then the process starts again (`os.execv`, same pid and terminal) |
+
+A rebuild that fails — a Python error in a header or module, a template
+error, a markup/class mismatch — prints its error with `file:line` (red on
+a terminal) and changes nothing: the last good build keeps serving until
+the next save. A broken app at startup waits for a fix the same way
+instead of exiting.
+
+**What a good rebuild restarts, and what survives:**
+
+- **The manifest is unchanged** (a handler's body, a module's logic, a
+  field's default): the worker takes the new classes and the engine keeps
+  running. No downtime; every open live page keeps its state, and its next
+  event runs the new code.
+- **The manifest changed** (markup, a field, an event, a route, a key): the
+  engine restarts with the new manifest. The new engine is started and
+  connected while the old one serves; then the old one gets `stop` (its
+  live pages close) and the new one gets `ready`, binding the same address.
+  Two engines can't hold one address, so this is the closest hand-off the
+  protocol allows: requests in the gap between the old engine's stop and
+  the new one's listen are refused — about 15ms on a laptop for the
+  example. Open live pages reconnect and rejoin the new engine (one signing
+  key, `VUKA_DEV_LIVE_KEY`, is shared by every engine of the session), which
+  mounts them again with the new markup: URL-bound fields come back from the
+  URL, other state starts over from `mount`.
+- **The script changed**: the engine stops and the process starts again —
+  every page remounts, and the gap is Python's startup plus the full compile.
+
+A `:0` address is pinned to the port first bound, so the URL stays the
+same across restarts.
+
+Module reloading is in-process: code the old modules already started — a
+thread, a timer, a connection — keeps running the old code until the
+process restarts (edit the script to restart it). `--dev` stays in
+`sys.argv`, so a script with its own argument parser should accept it.
 
 ### How calls run
 
@@ -246,6 +311,10 @@ Python stand-in for the engine. `tests/test_e2e.py` starts the example with
 clicks, posts to the feed, and stops it with SIGINT; it runs when
 `VUKA_ENGINE_BIN` and `VUKA_BIN` are set or when the installed package is a
 platform wheel, and is skipped otherwise.
+`tests/test_dev_e2e.py` runs a copy of the example with `--dev`, edits a
+page (the new markup is served, a page rendered before the restart rejoins
+the new engine), breaks it (the error is printed, the last good page keeps
+serving), fixes it and edits a module it imports.
 
 ## Building the wheels
 

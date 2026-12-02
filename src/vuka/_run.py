@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -22,10 +23,12 @@ from pathlib import Path
 from typing import Any
 
 from ._app import App, load_app
+from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
 from ._protocol import Connection
+from ._watch import INTERVAL
 from ._worker import Worker
 
 ENGINE_ENV = "VUKA_ENGINE_BIN"
@@ -148,6 +151,13 @@ def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+#: The dev loop's environment: the live-page key every engine of a session
+#: signs tokens with, so a page rendered by one engine rejoins the next.
+LIVE_KEY_ENV = "VUKA_DEV_LIVE_KEY"
+#: The address a dev session pinned (a ``:0`` port, once bound), kept across a restart of the process.
+_PINNED_ADDR_ENV = "_VUKA_DEV_ADDR"
+
+
 def run(
     pages: str | os.PathLike[str] = "pages",
     *,
@@ -158,42 +168,102 @@ def run(
     """Serve the app: every page under ``pages/`` (beside the script), live.
 
     ``addr`` is where the engine listens (``$VUKA_ADDR``, else the engine's
-    default ``:$PORT`` or ``:8080``); ``dev`` turns on the engine's
-    development behaviours (``$VUKA_DEV``); ``name`` is the app's name, the
-    page title (default: the script's folder name). Startup problems print
-    with their file and line and exit with status 1; Ctrl-C stops the
-    engine and returns.
+    default ``:$PORT`` or ``:8080``); ``dev`` turns on development — the
+    engine's development behaviours and the dev loop, which rebuilds the
+    app as its files change (``--dev`` on the command line, or
+    ``$VUKA_DEV``); ``name`` is the app's name, the page title (default:
+    the script's folder name). Startup problems print with their file and
+    line and exit with status 1 (in development the app waits for a fix
+    instead); Ctrl-C stops the engine and returns.
     """
     base = _app_dir()
     pages_dir = Path(pages)
     if not pages_dir.is_absolute():
         pages_dir = base / pages_dir
     if dev is None:
-        dev = _truthy(os.environ.get("VUKA_DEV"))
+        dev = dev_requested() or _truthy(os.environ.get("VUKA_DEV"))
     addr = addr or os.environ.get("VUKA_ADDR") or None
+    if dev:
+        addr = os.environ.get(_PINNED_ADDR_ENV) or addr
+        if len(os.environ.get(LIVE_KEY_ENV, "")) < 32:
+            os.environ[LIVE_KEY_ENV] = secrets.token_hex(32)  # the engines inherit it
+    name = name or base.name or "app"
     try:
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
         vuka_bin = _binary(VUKA_ENV, None, "vuka")
-        app = load_app(pages_dir, CliCompiler(vuka_bin), name or base.name or "app")
     except VukaError as e:
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
-    code = Supervisor(app, engine, addr=addr, dev=dev).run()
+    compiler = CliCompiler(vuka_bin)
+    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file()) if dev else None
+    try:
+        app = load_app(pages_dir, compiler, name)
+    except Exception as e:
+        if loop is None:
+            if not isinstance(e, VukaError):
+                raise
+            print(f"vuka: {e}", file=sys.stderr, flush=True)
+            raise SystemExit(1) from None
+        loop.console.error(describe(e))
+        try:
+            r = loop.until_fixed()
+        except KeyboardInterrupt:
+            print("vuka: stopped", flush=True)
+            return
+        if r.restart:
+            _reexec()
+        assert r.app is not None
+        app = r.app
+    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop)
+    code = sup.run()
+    if code == REEXEC:
+        if sup.pinned:
+            os.environ[_PINNED_ADDR_ENV] = sup.pinned
+        _reexec()
     if code:
         raise SystemExit(code)
 
 
-class Supervisor:
-    """Runs the engine for an app: spawn, ready, restart, stop."""
+def _main_file() -> Path | None:
+    f = getattr(sys.modules.get("__main__"), "__file__", None)
+    return Path(f).resolve() if f else None
 
-    def __init__(self, app: App, engine: str, *, addr: str | None, dev: bool):
+
+def _reexec() -> None:
+    """Start the process again, as it was started: the dev loop's answer to an edited script."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, list(sys.orig_argv))
+
+
+#: Supervisor.run's return when the process must start again.
+REEXEC = -1
+
+
+class _Reexec(Exception):
+    """The dev loop rebuilt an edited script: the process starts again."""
+
+
+class Supervisor:
+    """Runs the engine for an app: spawn, ready, restart, stop.
+
+    With a dev loop, it also polls the loop between looks at the engine and
+    swaps a rebuilt app in (see :meth:`_swap`).
+    """
+
+    def __init__(self, app: App, engine: str, *, addr: str | None, dev: bool, loop: DevLoop | None = None):
         self.app = app
         self.engine = engine
         self.addr = addr
         self.dev = dev
+        self.loop = loop
         self.worker = Worker(app.components)
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
+        #: the address a ``:0`` port bound, reused by every later engine
+        self.pinned: str | None = None
+        self._tmp: Path | None = None
+        self._gen = 0
 
     def _error_message(self, e: BaseException) -> str:
         # what the engine shows the page for a raising handler: the exception
@@ -208,8 +278,7 @@ class Supervisor:
             tmp.rmdir()
             tmp = Path(tempfile.mkdtemp(prefix="vk", dir="/tmp"))
             sock_path = tmp / "host.sock"
-        manifest_path = tmp / "manifest.json"
-        manifest_path.write_text(json.dumps(self.app.manifest), encoding="utf-8")
+        self._tmp = tmp
 
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(str(sock_path))
@@ -220,7 +289,7 @@ class Supervisor:
         try:
             while True:
                 started = time.monotonic()
-                served = self._start(listener, sock_path, manifest_path)
+                served = self._start(listener, sock_path)
                 host, port = served.rsplit(":", 1)
                 if host in ("", "[::]", "0.0.0.0", "::"):
                     host = "localhost"
@@ -229,7 +298,7 @@ class Supervisor:
                     f"vuka: serving {self.app.name} on http://{host}:{port} ({pages} page{'s' if pages != 1 else ''})",
                     flush=True,
                 )
-                rc = self._wait()
+                rc = self._wait(listener, sock_path)
                 _set_conn(None)
                 if time.monotonic() - started > HEALTHY:
                     restarts = 0
@@ -246,6 +315,10 @@ class Supervisor:
                     f"vuka: the engine exited unexpectedly ({rc}); restarting in {delay}s", file=sys.stderr, flush=True
                 )
                 time.sleep(delay)
+        except _Reexec as e:
+            self._stop()
+            print(f"vuka: {e}; restarting the process", flush=True)
+            return REEXEC
         except KeyboardInterrupt:
             self._stop()
             print("vuka: stopped", flush=True)
@@ -259,7 +332,7 @@ class Supervisor:
             for s, old in old_signals.items():
                 signal.signal(s, old)
             listener.close()
-            for p in (sock_path, manifest_path):
+            for p in tmp.iterdir():
                 try:
                     p.unlink()
                 except OSError:
@@ -269,7 +342,22 @@ class Supervisor:
             except OSError:
                 pass
 
-    def _start(self, listener: socket.socket, sock_path: Path, manifest_path: Path) -> str:
+    def _write_manifest(self, app: App) -> Path:
+        """The app's manifest in a file of its own: an engine reads the one it was started with."""
+        assert self._tmp is not None
+        self._gen += 1
+        path = self._tmp / f"manifest-{self._gen}.json"
+        path.write_text(json.dumps(app.manifest), encoding="utf-8")
+        return path
+
+    def _start(self, listener: socket.socket, sock_path: Path) -> str:
+        self.proc, sock = self._spawn(listener, sock_path, self._write_manifest(self.app))
+        return self._ready(sock)
+
+    def _spawn(
+        self, listener: socket.socket, sock_path: Path, manifest_path: Path
+    ) -> tuple[subprocess.Popen[bytes], socket.socket]:
+        """An engine started and connected to the host socket, not yet ready."""
         args = [self.engine, "--host-sock", str(sock_path), "--manifest", str(manifest_path)]
         if self.addr:
             args += ["--addr", self.addr]
@@ -277,20 +365,28 @@ class Supervisor:
             args.append("--dev")
         # its own session: Ctrl-C reaches the SDK alone, which stops the engine
         # with the protocol's stop (unmounts and all) instead of a signal race
-        self.proc = subprocess.Popen(args, start_new_session=True)
-
-        deadline = time.monotonic() + CONNECT_TIMEOUT
-        while True:
-            try:
-                sock, _ = listener.accept()
-                break
-            except TimeoutError:
-                pass
-            if self.proc.poll() is not None:
-                raise VukaError(f"the engine exited ({self.proc.returncode}) before connecting to the host socket")
-            if time.monotonic() > deadline:
-                raise VukaError(f"the engine didn't connect to the host socket in {CONNECT_TIMEOUT:.0f}s")
+        proc = subprocess.Popen(args, start_new_session=True)
+        try:
+            deadline = time.monotonic() + CONNECT_TIMEOUT
+            while True:
+                try:
+                    sock, _ = listener.accept()
+                    break
+                except TimeoutError:
+                    pass
+                if proc.poll() is not None:
+                    raise VukaError(f"the engine exited ({proc.returncode}) before connecting to the host socket")
+                if time.monotonic() > deadline:
+                    raise VukaError(f"the engine didn't connect to the host socket in {CONNECT_TIMEOUT:.0f}s")
+        except BaseException:
+            if self.proc is not proc:
+                _kill_proc(proc)
+            raise
         sock.settimeout(None)
+        return proc, sock
+
+    def _ready(self, sock: socket.socket) -> str:
+        """``ready`` with the app's manifest on a connected engine: the address it serves."""
         self.conn = Connection(
             sock,
             self.worker.handle,
@@ -306,45 +402,114 @@ class Supervisor:
         addr = res.get("addr") if isinstance(res, dict) else None
         if not isinstance(addr, str) or ":" not in addr:
             raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
+        if self.addr and self.addr.rsplit(":", 1)[-1] == "0":
+            # a free port, once bound, is the app's: a restarted engine binds it again
+            self.addr = self.pinned = addr
         _set_conn(self.conn)
         return addr
 
-    def _wait(self) -> int:
+    def _wait(self, listener: socket.socket, sock_path: Path) -> int:
         assert self.proc is not None
         while True:
             try:
-                return self.proc.wait(timeout=0.5)
+                return self.proc.wait(timeout=INTERVAL if self.loop else 0.5)
             except subprocess.TimeoutExpired:
-                continue
+                pass
+            if self.loop is not None:
+                self._tick(listener, sock_path)
+
+    def _tick(self, listener: socket.socket, sock_path: Path) -> None:
+        """One look of the dev loop; a good rebuild swaps in."""
+        assert self.loop is not None
+        r = self.loop.poll(self.app)
+        if r is None or r.app is None:
+            return
+        if r.restart:
+            raise _Reexec(f"{', '.join(r.files)} changed")
+        if r.engine:
+            try:
+                self._swap(r, listener, sock_path)
+            except _SwapFailed as e:
+                self.loop.console.error(f"vuka: {e}")
+                return
+        else:
+            # the same manifest: the engine keeps serving, the worker takes the new classes
+            self.app = r.app
+            self.worker.components = r.app.components
+        self.loop.reloaded(r)
+
+    def _swap(self, r: Rebuild, listener: socket.socket, sock_path: Path) -> None:
+        """Serve a rebuilt app whose manifest changed: restart the engine with it.
+
+        The engine binds its address only when ``ready`` arrives, and two
+        engines can't hold it at once, so the hand-off is as close as the
+        protocol allows: the new engine starts and connects while the old
+        one serves; then the old one stops (its live pages close; they
+        rejoin the new one, which mounts them again) and the new one gets
+        ``ready``. The gap is the old engine's stop plus the new one's
+        ``ready``.
+        """
+        assert r.app is not None
+        try:
+            proc, sock = self._spawn(listener, sock_path, self._write_manifest(r.app))
+        except VukaError as e:
+            raise _SwapFailed(f"{e}; the previous build keeps serving") from None
+        old_proc, old_conn = self.proc, self.conn
+        # from here, an interrupt stops the new engine (not yet ready: terminated)
+        self.proc, self.conn = proc, None
+        _set_conn(None)
+        try:
+            _stop_engine(old_proc, old_conn)
+        except KeyboardInterrupt:
+            sock.close()
+            raise
+        self.app = r.app
+        self.worker = Worker(r.app.components)
+        self._ready(sock)
 
     def _stop(self) -> None:
         """stop, then wait for the engine; a second Ctrl-C kills it."""
         try:
-            if self.conn is not None and not self.conn.closed.is_set():
-                try:
-                    self.conn.call("stop", {}, timeout=STOP_TIMEOUT)
-                except Exception as e:  # noqa: BLE001
-                    print(f"vuka: stop: {e}", file=sys.stderr, flush=True)
-            if self.proc is not None and self.proc.poll() is None:
-                if self.conn is None:
-                    self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait()
+            _stop_engine(self.proc, self.conn)
         except KeyboardInterrupt:
             self._kill()
-        finally:
-            if self.conn is not None:
-                self.conn.close()
 
     def _kill(self) -> None:
         if self.conn is not None:
             self.conn.close()
-        if self.proc is not None and self.proc.poll() is None:
-            self.proc.kill()
-            self.proc.wait()
+        if self.proc is not None:
+            _kill_proc(self.proc)
+
+
+class _SwapFailed(Exception):
+    """The new engine didn't start; the old one still serves."""
+
+
+def _stop_engine(proc: subprocess.Popen[bytes] | None, conn: Connection | None) -> None:
+    """The protocol's stop, then wait for the engine to exit (killed after 10s)."""
+    try:
+        if conn is not None and not conn.closed.is_set():
+            try:
+                conn.call("stop", {}, timeout=STOP_TIMEOUT)
+            except Exception as e:  # noqa: BLE001
+                print(f"vuka: stop: {e}", file=sys.stderr, flush=True)
+        if proc is not None and proc.poll() is None:
+            if conn is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _kill_proc(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
 
 
 def _signals_as_interrupt() -> dict[int, Any]:

@@ -1,0 +1,187 @@
+"""The dev loop's watcher: what changed on disk, and what to rebuild for it.
+
+Stdlib only: the watcher polls each watched file's modification time and
+size every :data:`INTERVAL` seconds, and reports a batch of changes once the
+files have been calm for :data:`QUIET` seconds (an editor's save is often
+several writes). The watched files are the app's pages and the project
+modules it has imported, listed afresh on every poll.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ._pages import SUFFIX, discover
+
+#: Seconds between two looks at the watched files.
+INTERVAL = 0.25
+#: Seconds a change waits for the files to be calm before it is reported.
+QUIET = 0.1
+
+#: A file's (modification time in ns, size); None when it doesn't exist.
+Stamp = tuple[int, int]
+
+
+def stamp(path: Path) -> Stamp | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+@dataclass(frozen=True)
+class Changes:
+    """Files that appeared, disappeared or changed between two looks."""
+
+    added: frozenset[Path] = frozenset()
+    removed: frozenset[Path] = frozenset()
+    modified: frozenset[Path] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.added or self.removed or self.modified)
+
+    def __or__(self, other: Changes) -> Changes:
+        return Changes(self.added | other.added, self.removed | other.removed, self.modified | other.modified)
+
+
+def diff(old: dict[Path, Stamp], new: dict[Path, Stamp], gone: Callable[[Path], bool]) -> Changes:
+    """What changed from ``old`` to ``new``.
+
+    A path in ``old`` but not in ``new`` is *removed* only when ``gone``
+    says the file no longer exists: a module the app stopped importing drops
+    out of the watched set without being a change.
+    """
+    added = frozenset(p for p in new if p not in old)
+    removed = frozenset(p for p in old if p not in new and gone(p))
+    modified = frozenset(p for p in new if p in old and new[p] != old[p])
+    return Changes(added, removed, modified)
+
+
+class Watcher:
+    """Polls ``files()`` and reports calm batches of changes.
+
+    ``clock`` and ``stat`` are injectable, so tests drive it with a fake
+    clock and a fake file system.
+    """
+
+    def __init__(
+        self,
+        files: Callable[[], Iterable[Path]],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        stat: Callable[[Path], Stamp | None] = stamp,
+        quiet: float = QUIET,
+    ):
+        self.files = files
+        self.clock = clock
+        self.stat = stat
+        self.quiet = quiet
+        self.snapshot = self._scan()
+        self._pending = Changes()
+        self._last = 0.0
+
+    def _scan(self) -> dict[Path, Stamp]:
+        out: dict[Path, Stamp] = {}
+        for p in self.files():
+            s = self.stat(p)
+            if s is not None:
+                out[p] = s
+        return out
+
+    def poll(self) -> Changes | None:
+        """One look: the batch of changes once they are calm, else None."""
+        new = self._scan()
+        ch = diff(self.snapshot, new, lambda p: self.stat(p) is None)
+        self.snapshot = new
+        now = self.clock()
+        if ch:
+            self._pending = self._pending | ch
+            self._last = now
+        if self._pending and now - self._last >= self.quiet:
+            out, self._pending = self._pending, Changes()
+            return out
+        return None
+
+
+# -- what the app watches -------------------------------------------------
+
+
+def project_modules(app_dir: Path) -> dict[str, Path]:
+    """The imported modules whose file is in the app's folder, by name.
+
+    The script itself (``__main__``) is one; the pages' header modules
+    (``vuka_pages.*``, watched as pages), the SDK, and anything installed
+    (a ``site-packages`` or a hidden folder such as ``.venv``) are not.
+    """
+    app_dir = app_dir.resolve()
+    out: dict[str, Path] = {}
+    for name, mod in list(sys.modules.items()):
+        if name == "vuka" or name.startswith(("vuka.", "vuka_pages")):
+            continue
+        f = getattr(mod, "__file__", None)
+        if not isinstance(f, str) or not f.endswith(".py"):
+            continue
+        try:
+            p = Path(f).resolve()
+            rel = p.relative_to(app_dir)
+        except (OSError, ValueError):
+            continue
+        if any(part == "site-packages" or part.startswith(".") for part in rel.parts):
+            continue
+        out[name] = p
+    return out
+
+
+def watched(pages_dir: Path, app_dir: Path) -> list[Path]:
+    """The files the dev loop watches: every page, every project module."""
+    pages = [p.resolve() for p in discover(pages_dir)] if pages_dir.is_dir() else []
+    return pages + list(project_modules(app_dir).values())
+
+
+# -- what to rebuild ----------------------------------------------------
+
+
+@dataclass
+class Plan:
+    """What a batch of changes asks for.
+
+    ``kind`` is ``"pages"`` (recompile the changed pages, rebuild the
+    manifest), ``"modules"`` (re-import the project's modules and reload
+    every page) or ``"restart"`` (the script itself changed: start the
+    process again). ``pages`` are the page files to recompile; ``files``
+    every changed file, for the console.
+    """
+
+    kind: str
+    pages: frozenset[Path] = field(default_factory=frozenset)
+    files: list[Path] = field(default_factory=list)
+
+
+def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None) -> Plan | None:
+    """The rebuild a batch of changes needs, or None for none.
+
+    A page added, removed or edited is a page rebuild. A project module
+    edited or deleted is a module rebuild; one merely appearing in the
+    watched set (newly imported) is not a change. The script is a restart.
+    """
+    pages_dir = pages_dir.resolve()
+
+    def is_page(p: Path) -> bool:
+        return p.name.endswith(SUFFIX) and p.is_relative_to(pages_dir)
+
+    pages = frozenset(p for p in changes.added | changes.removed | changes.modified if is_page(p))
+    modules = sorted(p for p in changes.removed | changes.modified if not is_page(p))
+    files = sorted(pages) + modules
+    if main_file is not None and main_file.resolve() in modules:
+        return Plan("restart", pages, files)
+    if modules:
+        return Plan("modules", pages, files)
+    if pages:
+        return Plan("pages", pages, files)
+    return None

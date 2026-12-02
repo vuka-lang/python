@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,13 +26,24 @@ class App:
     manifest: dict[str, Any]
 
 
-def load_app(pages_dir: Path, compile_ir: Compiler, name: str = "app") -> App:
+def load_app(
+    pages_dir: Path,
+    compile_ir: Compiler,
+    name: str = "app",
+    *,
+    previous: App | None = None,
+    changed: Collection[Path] = (),
+) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
     This is the startup compile step: each header runs (its decorator
     validating the class), each markup compiles to IR, and the IR is
     cross-checked against the class. Any problem is a :class:`VukaError`
     naming the file and line.
+
+    With ``previous`` (the dev loop's rebuild), a page of ``previous`` whose
+    file isn't in ``changed`` is kept as loaded and compiled; the rest load
+    afresh. ``previous`` is never modified.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -41,11 +52,16 @@ def load_app(pages_dir: Path, compile_ir: Compiler, name: str = "app") -> App:
     if not files:
         raise VukaError(f"{_pages.display_path(pages_dir)}: no pages (*{_pages.SUFFIX}) in it")
 
+    kept = {p.path: p for p in previous.pages} if previous is not None else {}
+    fresh = {Path(c).resolve() for c in changed}
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
     for f in files:
-        page = _pages.load(f, pages_dir)
+        page = kept.get(f.resolve()) if f.resolve() not in fresh else None
+        reused = page is not None
+        if page is None:
+            page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
             other = components[spec.name]
@@ -57,8 +73,9 @@ def load_app(pages_dir: Path, compile_ir: Compiler, name: str = "app") -> App:
             raise VukaError(
                 f"{page.display}:{spec.source_line}: the route {spec.route} is also {routes[spec.route].display}'s"
             )
-        spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
-        _ir.check(spec, spec.ir, page.display, page.header.markup)
+        if not reused:
+            spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
+            _ir.check(spec, spec.ir, page.display, page.header.markup)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)

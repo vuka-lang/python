@@ -17,7 +17,8 @@ from vuka._protocol import encode_frame, read_frame  # noqa: E402
 
 
 def main() -> int:
-    args = dict(zip(sys.argv[1::2], sys.argv[2::2], strict=True))
+    argv = [a for a in sys.argv[1:] if a != "--dev"]
+    args = dict(zip(argv[0::2], argv[1::2], strict=True))
     log = os.environ["FAKE_ENGINE_LOG"]
     with open(log, "a") as f:
         f.write(" ".join(sys.argv[1:]) + "\n")
