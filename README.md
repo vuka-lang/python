@@ -1,9 +1,228 @@
 # vuka for Python
 
-Live vuka pages from Python: write a page's state and event handlers in
-Python, its markup in vuka's template language, and run `python app.py`.
-The vuka engine renders, diffs and fans out; Python handles events.
+Live vuka pages from Python. A page is one `.vuka.html` file: a Python
+class holding the page's state and event handlers, then the markup. You
+run `python app.py`; the vuka engine renders, diffs, keeps the live
+sockets and fans out broadcasts, and calls your Python only for `mount`,
+events and broadcast messages.
 
-Work in progress — the v0 SDK is being built. The design is the host
-engine RFC in [vuka-lang/vuka](https://github.com/vuka-lang/vuka)
-(`docs/design/host-engine.md`).
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Counter(vuka.Live):
+    count: int = 0
+    step: vuka.Url[int] = 5
+
+    def add(self, n: int):
+        self.count += n
+
+    def reset(self):
+        self.count = 0
+</script>
+
+<main class="counter">
+  <p class="count">{count}</p>
+  <button onClick={add(1)}>+1</button>
+  <button onClick={add(step)}>+{step}</button>
+  <button onClick={reset}>reset</button>
+</main>
+```
+
+```python
+# app.py
+import vuka
+
+vuka.run()
+```
+
+```console
+$ python app.py
+vuka: serving counter on http://localhost:8080 (2 pages)
+```
+
+Open the page, click: the click goes over the page's live socket to the
+engine, the engine calls `add(1)` in your process with the page's current
+state, and patches the page with the new count. The design is the host
+engine RFC, vuka-lang/vuka `docs/design/host-engine.md`.
+
+> **v0.** The SDK needs two binaries for now: the engine
+> (`vuka-engine`, from vuka-lang/web) and the compiler (`vuka`, from
+> vuka-lang/vuka, with the `ir` command). Point `VUKA_ENGINE_BIN` and
+> `VUKA_BIN` at them. The wheels will bundle both in a later milestone,
+> after which `pip install vuka` is the whole setup.
+
+## Pages
+
+`vuka.run()` loads every `pages/**/*.vuka.html` beside the script.
+
+- The file's **first element** is `<script lang="python"> … </script>`;
+  at most one. A `<script>` without `lang="python"` is a browser script
+  and belongs in the markup.
+- The header runs as a real module under the page file's own name, with
+  its lines where they are in the file: tracebacks, `inspect` and editors
+  point into the `.vuka.html`.
+- The **markup** after it is vuka's template language, compiled with the
+  vuka compiler to the template IR the engine renders. Compile errors
+  report the page's own `file:line:col`.
+- The **route** is the page's folder route: `pages/index.vuka.html` is
+  `/`, `pages/rooms/view.vuka.html` is `/rooms/view`,
+  `pages/rooms/index.vuka.html` is `/rooms`. `@vuka.live("/x")` sets it
+  explicitly; path parameters are `{name}` (`@vuka.live("/rooms/{room}")`).
+
+## The surface
+
+```python
+@vuka.live(path=None, *, key=None, subscribe=None)
+class Page(vuka.Live):
+    count: int = 0                 # server state
+    room: vuka.Url[str] = "lobby"  # server state bound from the URL
+
+    def mount(self): ...           # optional: after the fields are bound
+    def info(self, topic, data): ...   # optional: a broadcast arrived
+    def add(self, n: int): ...     # an event: a public method
+
+vuka.publish(topic, data)          # broadcast, from anywhere
+vuka.run()                         # serve the app
+```
+
+**Fields.** A plain annotated field is server state: it is in the state
+object the engine keeps, and handlers change it by assigning to `self`.
+Its kind comes from the annotation: `str` → string, `int` → int, `float`
+→ float, `bool` → bool, anything else (`list`, `dict`, a dataclass, …) →
+any. `Optional[T]` is `T`'s kind, null allowed. Defaults are copied per
+call, so `items: list = []` is safe. Fields starting with `_` are not
+state.
+
+**`vuka.Url[T]`** binds a field from the page's URL — a path parameter of
+the field's name, else a query parameter — before `mount`; a parameter
+absent from the URL leaves the default. `vuka.Url("other")[T]` binds the
+parameter `other`. `T` is `str`, `int`, `float` or `bool`. A bad path
+parameter is a 404 and a bad query parameter a 422, both from the engine
+without calling Python.
+
+**Events** are the class's public methods — every method not starting
+with `_`, except the lifecycle names `mount`, `info`, `key`, `subscribe`
+and `unmount`. The markup binds them by name: `onClick={add(1)}`,
+`onClick={reset}`, `<form onSubmit={save}>`. Arguments are converted to
+the parameters' annotations (`int`, `float`, `str`, `bool`, `list[T]`,
+`dict[str, T]`, a dataclass); a form's submit arrives as one object of
+its fields, so `def save(self, form: Post)` with `@dataclass class Post:
+text: str` works. An argument that doesn't convert is the event's error;
+the page keeps its state.
+
+**`mount(self)`** runs when a page is opened, after the fields are set
+from their defaults and the URL. It may call `self.subscribe(topic, …)`
+to subscribe to computed topics.
+
+**`subscribe=`** declares the page's topics: a string, or a tuple of
+them, each possibly a template over the page's fields
+(`subscribe="room:{room}"`), checked at startup and expanded at mount.
+
+**`info(self, topic, data)`** runs when a subscribed topic gets a
+`vuka.publish`; the page then re-renders. A class without `info` ignores
+broadcasts.
+
+**`key=`** is a constant broadcast key: pages with the same key (and the
+same URL) may share one render of a broadcast. Without a key a page never
+shares. Pages with query-bound `Url` fields never share (the engine's
+rule, as for Go pages).
+
+**`vuka.publish(topic, data)`** broadcasts from anywhere in the process —
+a handler, a thread, a timer. `data` is any JSON value. It waits (up to
+`timeout`, 10s) for the engine to be serving, so a thread started before
+`vuka.run()` works.
+
+## Running
+
+`vuka.run(pages="pages", *, addr=None, dev=None, name=None)`:
+
+| setting | environment | default |
+|---|---|---|
+| where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
+| development (errors in responses, verbose engine logs) | `VUKA_DEV=1` | off |
+| the app's name (the page title) | | the script's folder name |
+| the engine binary | `VUKA_ENGINE_BIN` | required in v0 |
+| the compiler binary | `VUKA_BIN` | required in v0 |
+
+Startup is the compile step: every header runs (each `@vuka.live`
+validating its class), every markup compiles, and the markup is checked
+against the class — an event with no method, a field the class doesn't
+have, a non-string key, a `Url` field of a kind a URL can't hold, a
+subscribe template naming a missing field. Each is printed with its
+`file:line` (and a did-you-mean) and `vuka.run()` exits with status 1.
+
+Then the SDK opens a unix socket, starts the engine with it and the app's
+manifest, and answers the engine's calls. Ctrl-C (or SIGTERM) sends the
+engine `stop`; the engine closes the live pages and exits, and so does
+the app. An engine that exits on its own is restarted, after 0.5s, 1s
+and 2s; after three failed restarts in a row the app exits with status 1.
+
+### How calls run
+
+The host holds nothing between calls: each `mount`, event or `info` builds
+a fresh instance from the state the engine sends, runs your method, and
+sends the fields back as the new state. In v0 the calls run **one at a
+time on a single worker thread**, in the order they arrive, so page code
+needs no locks. Since handlers are stateless, a later version can run them
+on a pool of threads or processes behind the same protocol.
+
+When a handler raises, the event fails and the page keeps its previous
+state. The traceback goes to stderr; the page sees the exception's text
+in development (`VUKA_DEV=1`) and `internal error` otherwise.
+
+## v0 limits
+
+- **No computed broadcast key.** A `key(self)` method is a startup error:
+  the v0 manifest carries a constant key (or a state path), so use
+  `@vuka.live(key="…")`.
+- **Subscriptions are made at mount.** `subscribe=` templates are
+  expanded once, when the page mounts; changing a field later doesn't
+  resubscribe (a URL change of the same route remounts, which does).
+  `self.subscribe` outside `mount` is ignored with a warning.
+- **No browser signals yet.** `vuka.State[T]` waits for milestone 2
+  engine support (the manifest's "signal" kind); using it, or importing
+  it, is a startup error saying so. `vuka.Prop[T]` is reserved for
+  embedded components.
+- One routed live component per page; handlers are plain (not `async`)
+  methods.
+- The template language for host pages is the IR v0 subset: state paths
+  and literals in holes, `if`/`else`, `for _, it := range items` loops,
+  event bindings and form submits. The compiler names any construct
+  outside it.
+
+## The example
+
+[`examples/counter`](examples/counter) is a counter (`/`) and a broadcast
+feed (`/feed`) that every open feed page shares: posting publishes to the
+`feed` topic and every subscribed page's `info` adds the post. A ticker
+thread (`ticker.py`) publishes to the same topic every few seconds.
+
+```console
+$ export VUKA_ENGINE_BIN=/path/to/vuka-engine VUKA_BIN=/path/to/vuka
+$ cd examples/counter && python app.py
+vuka: serving counter on http://localhost:8080 (2 pages)
+```
+
+`FEED_TICK=0` turns the ticker off; `VUKA_DEV=1` turns on development.
+
+## Tests
+
+```console
+$ pip install -e '.[test]'
+$ pytest
+```
+
+The unit tests need no Go binaries: the manifest test compiles against
+checked-in IR (`tests/fixtures/ir`), and the supervision tests run a
+Python stand-in for the engine. With `VUKA_ENGINE_BIN` and `VUKA_BIN` set,
+`tests/test_e2e.py` starts the example with `python app.py`, loads and
+joins its pages over HTTP and the live socket, clicks, posts to the feed,
+and stops it with SIGINT.
+
+## License
+
+MIT

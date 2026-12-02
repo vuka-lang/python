@@ -4,13 +4,34 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vuka"
-version = "0.0.0"
+version = "0.1.0"
 description = "Live vuka pages from Python"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "websockets>=13"]
+
+[project.urls]
+Source = "https://github.com/vuka-lang/python"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vuka"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

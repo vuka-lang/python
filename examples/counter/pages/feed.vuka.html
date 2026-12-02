@@ -1,0 +1,42 @@
+<script lang="python">
+import time
+from dataclasses import dataclass
+
+import vuka
+
+
+@dataclass
+class Post:
+    text: str
+
+
+@vuka.live(key="", subscribe="feed")
+class Feed(vuka.Live):
+    items: list = []
+
+    def post(self, form: Post):
+        text = form.text.strip()
+        if text:
+            vuka.publish("feed", {"id": time.time_ns(), "text": text})
+
+    def info(self, topic, data):
+        self.items = [data] + self.items[:19]
+</script>
+
+<section class="feed">
+  <h1>Feed</h1>
+  <form onSubmit={post}>
+    <input name="text" placeholder="say something" autocomplete="off"/>
+    <button>post</button>
+  </form>
+  if items {
+    <ul>
+      for _, it := range items {
+        <li key={it.id}>{it.text}</li>
+      }
+    </ul>
+  } else {
+    <p class="empty">Nothing yet.</p>
+  }
+  <p><a href="/">the counter</a></p>
+</section>
