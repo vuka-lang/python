@@ -1,0 +1,99 @@
+name: wheels
+
+# Platform wheels bundling vuka-engine and vuka (scripts/build_wheels.py).
+# Each leg builds one target's binaries and wheel, installs the wheel in a
+# fresh venv and tests it on the runner's own platform, then uploads it.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - hatch_build.py
+      - pyproject.toml
+      - scripts/**
+      - src/vuka/_run.py
+      - .github/workflows/wheels.yml
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, target: darwin/arm64, os: macos-15, arch: arm64, check: pytest }
+          # cross-compiled on the arm64 runner (GOARCH=amd64), tested under
+          # Rosetta: the x64 Python is universal2, so it's run as x86_64
+          - { name: macos-x86_64, target: darwin/amd64, os: macos-15, arch: x64, check: pytest, as: arch -x86_64 }
+          - { name: linux-x86_64, target: linux/amd64, os: ubuntu-24.04, arch: x64, check: pytest }
+          - { name: linux-arm64, target: linux/arm64, os: ubuntu-24.04-arm, arch: arm64, check: pytest }
+          # the SDK talks to the engine over a unix socket, which CPython
+          # doesn't offer on Windows: the wheel is checked without serving
+          - { name: windows-amd64, target: windows/amd64, os: windows-2022, arch: x64, check: smoke }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scripts/gopins/go.mod
+          cache-dependency-path: scripts/gopins/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.arch }}
+      - run: python -m pip install build
+      - name: build the binaries and the wheel
+        run: python scripts/build_wheels.py ${{ matrix.target }}
+      - name: install the wheel in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ -x "$RUNNER_TEMP/venv/Scripts/python.exe" ]; then
+            PY="$RUNNER_TEMP/venv/Scripts/python.exe"
+          else
+            PY="$RUNNER_TEMP/venv/bin/python"
+          fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          ${{ matrix.as }} "$PY" -c "import platform; print('testing on', platform.machine())"
+          ${{ matrix.as }} "$PY" -m pip install dist/*.whl pytest websockets
+      - name: smoke (the bundled binaries, no environment overrides)
+        run: env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" scripts/smoke_wheel.py
+      - name: the test suite against the installed wheel
+        if: matrix.check == 'pytest'
+        run: |
+          env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" -m pytest -rs | tee pytest.log
+          # the end-to-end test must run on the bundled binaries, not skip
+          if grep -q "SKIPPED.*test_e2e" pytest.log; then
+            echo "the end-to-end test was skipped: the wheel's binaries weren't found"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # Publishing to PyPI is a maintainer step, not wired yet. With a trusted
+  # publisher configured on PyPI for this repository and workflow (and a
+  # "pypi" environment here), this job publishes the wheels of a v* tag:
+  #
+  # publish:
+  #   needs: wheel
+  #   if: startsWith(github.ref, 'refs/tags/v')
+  #   runs-on: ubuntu-latest
+  #   environment: pypi
+  #   permissions:
+  #     id-token: write
+  #   steps:
+  #     - uses: actions/download-artifact@v4
+  #       with:
+  #         pattern: wheel-*
+  #         path: dist
+  #         merge-multiple: true
+  #     - uses: pypa/gh-action-pypi-publish@release/v1
