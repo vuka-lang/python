@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import _di
 from ._app import App, load_app
 from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
@@ -257,7 +258,7 @@ class Supervisor:
         self.addr = addr
         self.dev = dev
         self.loop = loop
-        self.worker = Worker(app.components)
+        self.worker = Worker(app.components, container=_container(app), dev=dev)
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
@@ -272,6 +273,15 @@ class Supervisor:
         return f"{type(e).__name__}: {e}" if self.dev else "internal error"
 
     def run(self) -> int:
+        """Serve until stopped; the services are torn down on the way out,
+        whatever the way (stop, a fatal error, the dev loop's restart)."""
+        try:
+            self.worker.container.start()
+            return self._serve()
+        finally:
+            self.worker.container.close()
+
+    def _serve(self) -> int:
         tmp = Path(tempfile.mkdtemp(prefix="vk"))
         sock_path = tmp / "host.sock"
         if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
@@ -438,7 +448,9 @@ class Supervisor:
         else:
             # the same manifest: the engine keeps serving, the worker takes the new classes
             self.app = r.app
-            self.worker.components = r.app.components
+            container = _container(r.app, previous=self.worker.container)
+            self.worker.components, self.worker.container = r.app.components, container
+            container.start()
         self.loop.reloaded(r)
 
     def _swap(self, r: Rebuild, listener: socket.socket, sock_path: Path) -> None:
@@ -467,7 +479,10 @@ class Supervisor:
             sock.close()
             raise
         self.app = r.app
-        self.worker = Worker(r.app.components)
+        self.worker = Worker(
+            r.app.components, container=_container(r.app, previous=self.worker.container), dev=self.dev
+        )
+        self.worker.container.start()
         self._ready(sock)
 
     def _stop(self) -> None:
@@ -482,6 +497,12 @@ class Supervisor:
             self.conn.close()
         if self.proc is not None:
             _kill_proc(self.proc)
+
+
+def _container(app: App, previous: _di.Container | None = None) -> _di.Container:
+    """The app's services; a rebuilt app's container keeps the values its
+    providers still build the same way and tears the others down."""
+    return _di.Container(getattr(app, "graph", None) or _di.Graph.build(app.components), previous=previous)
 
 
 class _SwapFailed(Exception):
