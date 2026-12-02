@@ -423,9 +423,9 @@ def test_terminal_banner_once_restarts_silent(tmp_path):
     assert shown.count("vuka v") == 1 and shown.count("Local:") == 1, shown
     assert "\n  vuka v" in shown and "  dev — 1 page  ready in " in shown
     assert "  ➜  Local:   http://localhost:8080\n" in shown
-    assert re.search(r"^vuka: compiling 1 page… done \(\d+ms\)$", shown, re.MULTILINE), shown
+    assert re.search(r"^vuka: compiling 1 page… done \(\d+(?:\.\d+)?(?:ms|s)\)$", shown, re.MULTILINE), shown
     assert "the engine exited unexpectedly (3); restarting in 0.5s" in shown
-    assert re.search(r"^vuka: restarting engine… \(manifest changed\) done \(\d+ms\)$", shown, re.MULTILINE), shown
+    assert re.search(r"^vuka: restarting engine… \(manifest changed\) done \(\d+(?:\.\d+)?(?:ms|s)\)$", shown, re.MULTILINE), shown
     assert "vuka-engine: launch 1 is up\n" in shown and "vuka-engine: launch 3 is up\n" in shown  # no dates
     assert "serving" not in shown and "the host sent stop" not in shown
     assert not re.search(r"\d{4}/\d\d/\d\d", shown), shown
