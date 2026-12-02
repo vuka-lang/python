@@ -9,10 +9,46 @@ from vuka import VukaError
 from vuka._run import _binary
 
 
-def test_missing_binary_names_the_env_var(monkeypatch):
+def test_missing_binary_says_what_was_tried(monkeypatch, tmp_path):
     monkeypatch.delenv("VUKA_ENGINE_BIN", raising=False)
-    with pytest.raises(VukaError, match=r"point VUKA_ENGINE_BIN at the binary .* bundle it in a later milestone"):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("GOBIN", str(tmp_path))
+    with pytest.raises(VukaError, match=r"vuka-engine not found on PATH or in .*point VUKA_ENGINE_BIN at the binary"):
         _binary("VUKA_ENGINE_BIN", None, "vuka-engine")
+
+
+def test_binary_found_on_path(monkeypatch, tmp_path):
+    monkeypatch.delenv("VUKA_ENGINE_BIN", raising=False)
+    f = tmp_path / "vuka-engine"
+    f.write_text("#!/bin/sh\n")
+    f.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _binary("VUKA_ENGINE_BIN", None, "vuka-engine") == str(f)
+
+
+def test_binary_found_in_go_bin(monkeypatch, tmp_path):
+    monkeypatch.delenv("VUKA_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    gobin = tmp_path / "gobin"
+    gobin.mkdir()
+    f = gobin / "vuka"
+    f.write_text("#!/bin/sh\n")
+    f.chmod(0o755)
+    monkeypatch.setenv("GOBIN", str(gobin))
+    assert _binary("VUKA_BIN", None, "vuka") == str(f)
+
+
+def test_env_var_wins_over_path(monkeypatch, tmp_path):
+    chosen = tmp_path / "mine" / "vuka-engine"
+    chosen.parent.mkdir()
+    chosen.write_text("#!/bin/sh\n")
+    chosen.chmod(0o755)
+    other = tmp_path / "vuka-engine"
+    other.write_text("#!/bin/sh\n")
+    other.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("VUKA_ENGINE_BIN", str(chosen))
+    assert _binary("VUKA_ENGINE_BIN", None, "vuka-engine") == str(chosen)
 
 
 def test_binary_not_executable(monkeypatch, tmp_path):
@@ -32,11 +68,12 @@ def test_publish_without_an_engine():
         vuka.publish("feed", object())
 
 
-def test_run_without_binaries_exits_1():
-    env = {"PATH": "/usr/bin:/bin"}
+def test_run_without_binaries_exits_1(tmp_path):
+    env = {"PATH": "/usr/bin:/bin", "GOBIN": str(tmp_path)}
     r = subprocess.run([sys.executable, str(EXAMPLE / "app.py")], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1
-    assert "vuka: vuka-engine isn't set: point VUKA_ENGINE_BIN at the binary" in r.stderr
+    assert "vuka: vuka-engine not found on PATH or in" in r.stderr
+    assert "point VUKA_ENGINE_BIN at the binary" in r.stderr
     assert "Traceback" not in r.stderr
 
 
