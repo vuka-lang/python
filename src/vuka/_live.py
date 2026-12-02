@@ -23,10 +23,10 @@ from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import UrlBinding
+from ._fields import Bind, BindBinding, UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
-LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
+LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount", "on_change"})
 
 #: Python types with a manifest kind of their own; anything else is "any".
 KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
@@ -85,11 +85,15 @@ class FieldSpec:
     url: str | None
     default: Any
     optional: bool
+    #: a bound field's debounce in milliseconds (vuka.Bind); None: not bound
+    bind: int | None = None
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": self.kind}
         if self.url is not None:
             out["url"] = self.url
+        if self.bind is not None:
+            out["bind"] = {"debounce": self.bind}
         return out
 
 
@@ -128,6 +132,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: an on_change(self, changed) hook: the engine calls it after a bound field's write
+    has_on_change: bool = False
 
     # -- instances ----------------------------------------------------
 
@@ -188,6 +194,8 @@ class ComponentSpec:
         }
         if self.key is not None:
             out["key"] = {"const": self.key}
+        if self.has_on_change:
+            out["on_change"] = True
         return out
 
     def where(self) -> str:
@@ -296,6 +304,15 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     has_info = info is not _MISSING and callable(info)
     if has_info:
         _check_arity(name, "info", info, 2, "info(self, topic, data)")
+    on_change = _find_attr(cls, "on_change")
+    has_on_change = on_change is not _MISSING
+    if has_on_change:
+        _check_arity(name, "on_change", on_change, 1, "on_change(self, changed)")
+        if not any(f.bind is not None for f in fields.values()):
+            raise VukaError(
+                f"{name}.on_change runs after a write of a bound field, and {name} binds none: "
+                'mark the fields the page\'s inputs write vuka.Bind[T] (q: vuka.Bind[str] = "")'
+            )
 
     return ComponentSpec(
         cls=cls,
@@ -308,6 +325,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_mount=has_mount,
         has_info=has_info,
         has_update=has_update,
+        has_on_change=has_on_change,
     )
 
 
@@ -371,13 +389,21 @@ def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> Non
 
 def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
     """(base type, URL binding, optional) of a field annotation."""
-    url = None
+    tp, url, _, optional = _unwrap_all(tp)
+    return tp, url, optional
+
+
+def _unwrap_all(tp: Any) -> tuple[Any, UrlBinding | None, BindBinding | None, bool]:
+    """(base type, URL binding, bind binding, optional) of a field annotation."""
+    url = bind = None
     if typing.get_origin(tp) is Annotated:
         args = typing.get_args(tp)
         tp = args[0]
         for meta in args[1:]:
             if isinstance(meta, UrlBinding):
                 url = meta
+            elif isinstance(meta, BindBinding):
+                bind = meta
     optional = False
     origin = typing.get_origin(tp)
     if origin is Union or origin is types.UnionType:
@@ -386,7 +412,7 @@ def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
             optional = True
         if len(args) == 1:
             tp = args[0]
-    return tp, url, optional
+    return tp, url, bind, optional
 
 
 def kind_of(tp: Any) -> str:
@@ -404,7 +430,7 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
     for fname, tp in hints.items():
         if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar:
             continue
-        base, url, optional = _unwrap(tp)
+        base, url, bind, optional = _unwrap_all(tp)
         kind = kind_of(base)
         if url is not None and kind == "any":
             raise VukaError(
@@ -412,12 +438,14 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
                 f"str, int, float or bool, not {getattr(base, '__name__', base)!r}"
             )
         default = getattr(cls, fname, None)
+        default, debounce = _bind_default(cls.__name__, fname, kind, base, bind, default)
         out[fname] = FieldSpec(
             name=fname,
             kind=kind,
             url=(url.name or fname) if url is not None else None,
             default=default,
             optional=optional,
+            bind=debounce,
         )
     return out
 
@@ -673,3 +701,34 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
                 raise HandlerError("bad_args", f"{where}: the field {f.name!r} is missing")
         return tp(**kwargs)
     return value
+
+
+#: a bound field's default when vuka.Bind(...) gives none: its type's zero value
+_ZERO: dict[str, Any] = {"string": "", "int": 0, "float": 0.0, "bool": False}
+
+
+def _bind_default(
+    cls: str, fname: str, kind: str, base: Any, bind: BindBinding | None, default: Any
+) -> tuple[Any, int | None]:
+    """A field's default and, for a bound field, its debounce: a ``vuka.Bind(...)``
+    default gives both, the default its first argument or the type's zero."""
+    if not isinstance(default, Bind):
+        return default, (bind.debounce or 0) if bind is not None else None
+    if bind is None:
+        tn = getattr(base, "__name__", str(base))
+        raise VukaError(
+            f"{cls}.{fname} = {default!r}: vuka.Bind(...) is a bound field's default, so annotate it vuka.Bind[{tn}]"
+        )
+    if bind.debounce is not None and default.debounce is not None and bind.debounce != default.debounce:
+        raise VukaError(
+            f"{cls}.{fname}: two debounces, {bind.debounce}ms in the annotation and {default.debounce}ms in the default; give one"
+        )
+    debounce = default.debounce if default.debounce is not None else (bind.debounce or 0)
+    value = _ZERO.get(kind) if default.default is _bind_missing() else default.default
+    return value, debounce
+
+
+def _bind_missing() -> Any:
+    from ._fields import _NO_DEFAULT
+
+    return _NO_DEFAULT

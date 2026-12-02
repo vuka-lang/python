@@ -1,0 +1,39 @@
+<script lang="python">
+import vuka
+
+FRUITS = ["apple", "apricot", "banana", "blueberry", "cherry", "grape", "lemon", "mango"]
+
+
+def matching(q: str) -> list[str]:
+    q = q.strip().lower()
+    return [f for f in FRUITS if q in f]
+
+
+@vuka.live()
+class Search(vuka.Live):
+    q: vuka.Bind[vuka.Url[str]] = vuka.Bind(debounce=250)
+    shown: list = []
+    picked: str = ""
+
+    def mount(self):
+        self.shown = matching(self.q)
+
+    def on_change(self, changed):
+        self.shown = matching(self.q)
+
+    def pick(self, name: str):
+        self.picked = name
+</script>
+
+<main class="search">
+  <input type="search" bind:value={q} placeholder="search fruit" autocomplete="off"/>
+  <ul>
+    for _, f := range shown {
+      <li><button data-name={f} onClick={pick(this.dataName)}>{f}</button></li>
+    }
+  </ul>
+  if picked {
+    <p class="picked">{picked}</p>
+  }
+  <p><a href="/greet">the greeting</a></p>
+</main>

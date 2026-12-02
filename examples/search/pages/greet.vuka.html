@@ -1,0 +1,18 @@
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Greet(vuka.Live):
+    name: vuka.Bind[str] = vuka.Bind("world", debounce=300)
+    loud: vuka.Bind[bool] = False
+</script>
+
+<main class="greet">
+  <input bind:value={name} autocomplete="off"/>
+  <input type="checkbox" bind:value={loud}/>
+  <p class="hello">Hello, {name}!</p>
+  if loud {
+    <p class="loud">LOUD</p>
+  }
+</main>
