@@ -8,7 +8,9 @@ and writes the replies to $FAKE_ENGINE_REPLIES. Each
 launch is appended to $FAKE_ENGINE_LOG; $FAKE_ENGINE_CRASH launches (the
 first ones) exit with status 3 right after ready. It logs to stderr as
 the real engine does (``vuka-engine: <date> serving <name> on <addr>``,
-``… the host sent stop``); $FAKE_ENGINE_ADDR fixes the address it reports.
+``… the host sent stop``); $FAKE_ENGINE_ADDR fixes the address it reports. With
+$FAKE_ENGINE_STOP_SILENT it closes the socket on stop without replying (an
+engine whose reply didn't get out before it exited) and exits 0.
 """
 
 import json
@@ -58,6 +60,9 @@ def main() -> int:
             return 0
         if frame.get("method") == "stop":
             _log("the host sent stop")
+            if os.environ.get("FAKE_ENGINE_STOP_SILENT"):
+                s.close()
+                return 0
             s.sendall(encode_frame({"id": frame["id"], "r": {}}))
             return 0
         if "method" in frame:
