@@ -49,20 +49,35 @@ engine, the engine calls `add(1)` in your process with the page's current
 state, and patches the page with the new count. The design is the host
 engine RFC, vuka-lang/vuka `docs/design/host-engine.md`.
 
-> **v0.** The SDK needs two binaries for now: the engine
-> (`vuka-engine`, from vuka-lang/web) and the compiler (`vuka`, from
-> vuka-lang/vuka, with the `ir` command). `go install` both and the SDK
-> finds them by itself — on `PATH`, else in `$GOBIN` / `$GOPATH/bin` /
-> `~/go/bin`:
->
-> ```console
-> $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
-> $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
-> ```
->
-> `VUKA_ENGINE_BIN` and `VUKA_BIN` override the lookup. The wheels will
-> bundle both in a later milestone, after which `pip install vuka` is the
-> whole setup.
+## Installation
+
+The SDK runs two Go binaries: the engine (`vuka-engine`, from
+vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
+`ir` command). The platform wheels bundle both, so installing the wheel is
+the whole setup:
+
+```console
+$ pip install vuka                              # once published to PyPI
+$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+```
+
+There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
+and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
+installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
+SDK reaches the engine over a unix socket, which CPython doesn't offer on
+Windows.
+
+Without a platform wheel (a source checkout, `pip install -e .`, another
+platform), `go install` both binaries; the SDK finds them on `PATH`, else
+in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+
+```console
+$ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
+$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
+```
+
+Each binary is looked up in this order: `VUKA_ENGINE_BIN` / `VUKA_BIN`,
+then the wheel's own copy, then `PATH`, then the Go bin dirs.
 
 ## Pages
 
@@ -166,10 +181,10 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 | setting | environment | default |
 |---|---|---|
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
-| development (errors in responses, verbose engine logs) | `VUKA_DEV=1` | off |
+| development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
-| the engine binary | `VUKA_ENGINE_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
-| the compiler binary | `VUKA_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 
 Startup is the compile step: every header runs (each `@vuka.live`
 validating its class), every markup compiles, and the markup is checked
@@ -183,6 +198,71 @@ manifest, and answers the engine's calls. Ctrl-C (or SIGTERM) sends the
 engine `stop`; the engine closes the live pages and exits, and so does
 the app. An engine that exits on its own is restarted, after 0.5s, 1s
 and 2s; after three failed restarts in a row the app exits with status 1.
+
+### Development: the dev loop
+
+`python app.py --dev` (or `VUKA_DEV=1`) runs the app in development: the
+engine gets `--dev` (errors in responses, verbose logs), and the SDK
+watches the app's files and rebuilds it as you save, without the process
+exiting:
+
+```console
+$ python app.py --dev
+vuka: serving counter on http://localhost:8080 (2 pages)
+vuka: reloaded pages/index.vuka.html (43ms)
+vuka: pages/index.vuka.html:24: the markup binds the event nope, but Counter has no method nope
+vuka: reloaded pages/index.vuka.html (41ms)
+vuka: reloaded labels.py (68ms)
+```
+
+**What is watched**: every `pages/**/*.vuka.html`, and every project
+module the app has imported — a module whose file is in the script's
+folder (installed packages, `site-packages` and hidden folders such as
+`.venv` excluded). The watcher polls modification times and sizes every
+0.25s (stdlib only, no dependency) and rebuilds once the files have been
+calm for 0.1s, so an editor's multi-write save is one rebuild.
+
+**What a save rebuilds**, while the running build keeps serving:
+
+| you edit | the rebuild |
+|---|---|
+| a page | that page's header runs again and its markup recompiles; the other pages are kept as compiled; the manifest is rebuilt |
+| a project module | every project module is dropped from `sys.modules`, every page loads afresh (so the headers import the new code) |
+| the script (`app.py`) | the same check, then the process starts again (`os.execv`, same pid and terminal) |
+
+A rebuild that fails — a Python error in a header or module, a template
+error, a markup/class mismatch — prints its error with `file:line` (red on
+a terminal) and changes nothing: the last good build keeps serving until
+the next save. A broken app at startup waits for a fix the same way
+instead of exiting.
+
+**What a good rebuild restarts, and what survives:**
+
+- **The manifest is unchanged** (a handler's body, a module's logic, a
+  field's default): the worker takes the new classes and the engine keeps
+  running. No downtime; every open live page keeps its state, and its next
+  event runs the new code.
+- **The manifest changed** (markup, a field, an event, a route, a key): the
+  engine restarts with the new manifest. The new engine is started and
+  connected while the old one serves; then the old one gets `stop` (its
+  live pages close) and the new one gets `ready`, binding the same address.
+  Two engines can't hold one address, so this is the closest hand-off the
+  protocol allows: requests in the gap between the old engine's stop and
+  the new one's listen are refused — about 15ms on a laptop for the
+  example. Open live pages reconnect and rejoin the new engine (one signing
+  key, `VUKA_DEV_LIVE_KEY`, is shared by every engine of the session), which
+  mounts them again with the new markup: URL-bound fields come back from the
+  URL, other state starts over from `mount`.
+- **The script changed**: the engine stops and the process starts again —
+  every page remounts, and the gap is Python's startup plus the full compile.
+
+A `:0` address is pinned to the port first bound, so the URL stays the
+same across restarts.
+
+Module reloading is in-process: code the old modules already started — a
+thread, a timer, a connection — keeps running the old code until the
+process restarts (edit the script to restart it). `--dev` stays in
+`sys.argv`, so a script with its own argument parser should accept it.
 
 ### How calls run
 
@@ -225,7 +305,6 @@ feed (`/feed`) that every open feed page shares: posting publishes to the
 thread (`ticker.py`) publishes to the same topic every few seconds.
 
 ```console
-$ export VUKA_ENGINE_BIN=/path/to/vuka-engine VUKA_BIN=/path/to/vuka
 $ cd examples/counter && python app.py
 vuka: serving counter on http://localhost:8080 (2 pages)
 ```
@@ -241,10 +320,65 @@ $ pytest
 
 The unit tests need no Go binaries: the manifest test compiles against
 checked-in IR (`tests/fixtures/ir`), and the supervision tests run a
-Python stand-in for the engine. With `VUKA_ENGINE_BIN` and `VUKA_BIN` set,
-`tests/test_e2e.py` starts the example with `python app.py`, loads and
-joins its pages over HTTP and the live socket, clicks, posts to the feed,
-and stops it with SIGINT.
+Python stand-in for the engine. `tests/test_e2e.py` starts the example with
+`python app.py`, loads and joins its pages over HTTP and the live socket,
+clicks, posts to the feed, and stops it with SIGINT; it runs when
+`VUKA_ENGINE_BIN` and `VUKA_BIN` are set or when the installed package is a
+platform wheel, and is skipped otherwise.
+`tests/test_dev_e2e.py` runs a copy of the example with `--dev`, edits a
+page (the new markup is served, a page rendered before the restart rejoins
+the new engine), breaks it (the error is printed, the last good page keeps
+serving), fixes it and edits a module it imports.
+
+## Building the wheels
+
+```console
+$ pip install build
+$ python scripts/build_wheels.py                  # the host's platform
+$ python scripts/build_wheels.py darwin/amd64 linux/arm64 windows/amd64
+$ python scripts/build_wheels.py all
+```
+
+For each GOOS/GOARCH target the script `go build`s both binaries
+(`CGO_ENABLED=0`, so they are static) into `src/vuka/_bin/` (gitignored),
+builds the wheel with `python -m build --wheel`, checks its tag and
+contents, and empties `src/vuka/_bin/` again. Wheels land in `dist/`.
+
+**Tagging.** The wheel is tagged by a hatchling build hook
+(`hatch_build.py`): when `src/vuka/_bin/` holds binaries it marks the
+wheel non-pure and tags it `py3-none-<platform>` from
+`VUKA_WHEEL_PLATFORM`, which the script sets per target
+(`macosx_12_0_arm64`, `macosx_12_0_x86_64`,
+`manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64`, the
+aarch64 equivalent, `win_amd64`). Without binaries the wheel is the pure
+`py3-none-any` one. The sdist never carries binaries.
+
+**Pinning.** The binaries' versions are pinned in `scripts/gopins/go.mod`,
+a module that only holds the two as `tool` dependencies (with its
+`go.sum`); the script builds them from there, so every wheel of a commit
+carries the same engine and compiler, built against one shared set of
+dependencies. To move the pins:
+
+```console
+$ cd scripts/gopins
+$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@main   # or @vX.Y.Z
+$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@main
+$ go mod tidy
+```
+
+The `go` line of that go.mod is the Go version CI builds with.
+
+**CI.** `.github/workflows/wheels.yml` (manual dispatch, `v*` tags, and
+pull requests touching the build) builds one wheel per platform, installs
+it into a fresh venv on a runner of that platform, and runs the test suite
+against it with no binary overrides — so the end-to-end test runs on the
+bundled binaries, and the job fails if it is skipped. The macOS x86_64
+wheel is cross-compiled on the arm64 runner and tested with an x64 Python
+under Rosetta; the Windows wheel gets the smoke check
+(`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
+artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
+commented trusted-publishing job to enable once a PyPI trusted publisher
+is set up for it.
 
 ## License
 

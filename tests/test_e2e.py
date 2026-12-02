@@ -1,7 +1,8 @@
 """End to end: ``python app.py`` serving the counter example through the real engine.
 
-Skipped unless VUKA_ENGINE_BIN and VUKA_BIN point at the binaries
-(vuka-lang/web's cmd/vuka-engine, vuka-lang/vuka's cmd/vuka). The live
+Runs when VUKA_ENGINE_BIN and VUKA_BIN point at the binaries
+(vuka-lang/web's cmd/vuka-engine, vuka-lang/vuka's cmd/vuka), or when the
+installed package is a platform wheel bundling them; skipped otherwise. The live
 client speaks the runtime's websocket protocol with the frames
 vuka-lang/web's TestEngineEndToEnd uses: join, then event messages whose
 target is "<instance>:<Event>".
@@ -22,10 +23,16 @@ import urllib.request
 import pytest
 
 from conftest import EXAMPLE
+from vuka._run import BUNDLED, ENGINE_ENV, VUKA_ENV
+
+
+def _have(env, name):
+    return bool(os.environ.get(env)) or any((BUNDLED / (name + ext)).is_file() for ext in ("", ".exe"))
+
 
 pytestmark = pytest.mark.skipif(
-    not (os.environ.get("VUKA_ENGINE_BIN") and os.environ.get("VUKA_BIN")),
-    reason="set VUKA_ENGINE_BIN and VUKA_BIN to run the end-to-end test",
+    not (_have(ENGINE_ENV, "vuka-engine") and _have(VUKA_ENV, "vuka")),
+    reason="set VUKA_ENGINE_BIN and VUKA_BIN (or install a platform wheel) to run the end-to-end test",
 )
 
 TOKEN = re.compile(r'data-vk-token="([^"]+)"')
