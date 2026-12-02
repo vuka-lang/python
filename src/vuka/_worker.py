@@ -15,16 +15,27 @@ are not the sent state's).
 
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
+
+An ``async def`` handler (endpoint, guard) runs on the event loop
+(``vuka._aio``): the call's synchronous part — the page found, its instance
+built — runs here, and the call answers a future the connection replies
+from when the coroutine and the reply's building are done; the worker
+thread is free meanwhile.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
+from collections.abc import Callable
 from typing import Any
 
-from . import _di, _endpoints
+from . import _aio, _di, _endpoints
 from ._errors import HandlerError, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec
+
+#: A call's reply: built, or a future of it (an async handler's, on the event loop).
+Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
 CAPS = ("update", "resubscribe", "endpoints")
@@ -85,14 +96,18 @@ class Worker:
             raise HandlerError("bad_params", "state must be an object")
         return state
 
-    def mount(self, params: dict[str, Any]) -> dict[str, Any]:
+    def mount(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         inst = spec.new(self._state(params), "mount")
-        if spec.has_mount:
-            self._call(spec, inst, spec.method("mount"), "mount", params)
-        return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
 
-    def event(self, params: dict[str, Any]) -> dict[str, Any]:
+        def reply() -> dict[str, Any]:
+            return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
+
+        if spec.has_mount:
+            return self._call(spec, inst, spec.method("mount"), "mount", params, reply)
+        return reply()
+
+    def event(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         event = params.get("event")
         if not isinstance(event, str):
@@ -103,29 +118,37 @@ class Worker:
         state = self._state(params)
         func = spec.event(event)
         inst = self._new(spec, state, "event")
-        self._call(spec, inst, func, "event", params, args, event)
-        return self._result(spec, inst, state)
+        return self._call(spec, inst, func, "event", params, lambda: self._result(spec, inst, state), args, event)
 
-    def info(self, params: dict[str, Any]) -> dict[str, Any]:
+    def info(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         state = self._state(params)
         if not spec.has_info:
             return {"state": state}
         inst = self._new(spec, state, "info")
-        self._call(spec, inst, spec.method("info"), "info", params, [params.get("topic"), params.get("data")])
-        return self._result(spec, inst, state)
+        return self._call(
+            spec,
+            inst,
+            spec.method("info"),
+            "info",
+            params,
+            lambda: self._result(spec, inst, state),
+            [params.get("topic"), params.get("data")],
+        )
 
-    def update(self, params: dict[str, Any]) -> dict[str, Any]:
+    def update(self, params: dict[str, Any]) -> Reply:
         """The page's new URL: its URL fields are bound already (the engine
         rebinds them into the state it sends), so without an ``update(self)``
         hook the state passes through."""
         spec = self._spec(params)
         inst = self._new(spec, self._state(params), "update")
         if spec.has_update:
-            self._call(spec, inst, spec.method("update"), "update", params)
+            return self._call(
+                spec, inst, spec.method("update"), "update", params, lambda: self._result(spec, inst, None)
+            )
         return self._result(spec, inst, None)
 
-    def guard(self, params: dict[str, Any]) -> dict[str, Any]:
+    def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""
         name = params.get("guard")
         g = self.guards.get(name) if isinstance(name, str) else None
@@ -142,11 +165,24 @@ class Worker:
         func: Any,
         call: str,
         params: dict[str, Any],
+        reply: Callable[[], dict[str, Any]],
         args: Any = (),
         event: str | None = None,
-    ) -> None:
-        """Run a handler: wire ``args`` in order, services and the call's Context injected."""
-        self.container.call(spec, inst, func, _di.context_of(call, params, event, dev=self.dev), args)
+    ) -> Reply:
+        """Run a handler — wire ``args`` in order, services and the call's
+        Context injected — then build its ``reply``: here for a plain
+        handler, on the event loop for an ``async def`` one (a future)."""
+        ctx = _di.context_of(call, params, event, dev=self.dev)
+        container = self.container
+        if not _aio.is_async(func):
+            container.call(spec, inst, func, ctx, args)
+            return reply()
+
+        async def run() -> dict[str, Any]:
+            await container.acall(spec, inst, func, ctx, args)
+            return reply()
+
+        return _aio.submit(run())
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)

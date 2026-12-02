@@ -35,10 +35,11 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 from . import _di
 from ._app import App, Compiler, load_app
+from ._console import Console
 from ._errors import VukaError
 from ._pages import display_path
 from ._watch import INTERVAL, Plan, Watcher, plan, project_modules, watched
@@ -71,37 +72,6 @@ class Rebuild:
     restart: bool = False
     engine: bool = False
     files: list[str] = field(default_factory=list)
-
-
-class Console:
-    """The dev loop's lines: progress on stdout, errors on stderr (red on a terminal)."""
-
-    def __init__(self, out: TextIO | None = None, err: TextIO | None = None):
-        self._out = out
-        self._err = err
-
-    @property
-    def out(self) -> TextIO:
-        return self._out or sys.stdout
-
-    @property
-    def err(self) -> TextIO:
-        return self._err or sys.stderr
-
-    def say(self, line: str) -> None:
-        print(line, file=self.out, flush=True)
-
-    def error(self, text: str) -> None:
-        if _color(self.err):
-            text = f"\x1b[31m{text}\x1b[0m"
-        print(text, file=self.err, flush=True)
-
-
-def _color(f: TextIO) -> bool:
-    try:
-        return f.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
-    except (AttributeError, ValueError):
-        return False
 
 
 def describe(e: BaseException) -> str:
@@ -148,7 +118,8 @@ class DevLoop:
         p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file)
         if p is None:
             return None
-        return self.rebuild(app, p)
+        with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
+            return self.rebuild(app, p)
 
     def rebuild(self, app: App | None, p: Plan) -> Rebuild:
         r = Rebuild(plan=p, started=self.clock(), files=[display_path(f) for f in p.files])
@@ -217,6 +188,7 @@ class DevLoop:
             p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file)
             if p is None:
                 continue
-            r = self.rebuild(None, Plan("restart" if p.kind == "restart" else "modules", p.pages, p.files))
+            with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
+                r = self.rebuild(None, Plan("restart" if p.kind == "restart" else "modules", p.pages, p.files))
             if r.app is not None:
                 return r

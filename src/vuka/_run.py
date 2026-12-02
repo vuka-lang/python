@@ -23,8 +23,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _di
+from . import _aio, _di
 from ._app import App, load_app
+from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
@@ -80,14 +81,19 @@ def publish(topic: str, data: Any = None, *, timeout: float = 10.0) -> None:
     reply: the broadcast's ``info`` for the publishing page's own session
     is ordered behind the running call, and the other workers may all be
     waiting the same way, so waiting could deadlock with any pool size.
+    From an ``async def`` (the event loop's thread) it never waits either,
+    not even for an engine: a plain call, sent at once (an error when no
+    engine is serving at that moment, as between two engines of the dev
+    loop), that blocks no coroutine.
     """
     if not isinstance(topic, str) or not topic:
         raise TypeError(f"vuka.publish: a topic is a non-empty string, not {topic!r}")
     params = {"topic": topic, "data": to_json(data, "vuka.publish data")}
-    conn = _wait_conn(timeout)
+    on_loop = _aio.on_loop_thread()
+    conn = _wait_conn(0 if on_loop else timeout)  # the event loop never blocks waiting for an engine
     if conn is None:
         raise VukaError("vuka.publish: no engine is serving (publish while vuka.run() serves the app)")
-    if conn.on_worker_thread():
+    if on_loop or conn.on_worker_thread():
         conn.send_request("publish", params, callback=_log_publish_error(topic))
         return
     conn.call("publish", params, timeout=timeout)
@@ -205,9 +211,11 @@ def run(
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
     compiler = CliCompiler(vuka_bin)
-    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file()) if dev else None
+    console = Console(dev=dev)
+    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console) if dev else None
     try:
-        app = load_app(pages_dir, compiler, name)
+        with console.compiling(pages_dir, compiler) as counted:
+            app = load_app(pages_dir, counted, name)
     except Exception as e:
         if loop is None:
             if not isinstance(e, VukaError):
@@ -224,7 +232,7 @@ def run(
             _reexec()
         assert r.app is not None
         app = r.app
-    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers)
+    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers, console=console)
     code = sup.run()
     if code == REEXEC:
         if sup.pinned:
@@ -270,7 +278,9 @@ class Supervisor:
         dev: bool,
         loop: DevLoop | None = None,
         workers: int = DEFAULT_WORKERS,
+        console: Console | None = None,
     ):
+        self.console = console or Console(dev=dev)
         self.app = app
         self.engine = engine
         self.addr = addr
@@ -320,15 +330,9 @@ class Supervisor:
         try:
             while True:
                 started = time.monotonic()
-                served = self._start(listener, sock_path)
-                host, port = served.rsplit(":", 1)
-                if host in ("", "[::]", "0.0.0.0", "::"):
-                    host = "localhost"
-                pages = len(self.app.pages)
-                print(
-                    f"vuka: serving {self.app.name} on http://{host}:{port} ({pages} page{'s' if pages != 1 else ''})",
-                    flush=True,
-                )
+                with self.console.heartbeat("starting", "engine"):
+                    served = self._start(listener, sock_path)
+                self.console.serving(self.app.name, served, len(self.app.pages))
                 rc = self._wait(listener, sock_path)
                 _set_conn(None)
                 if time.monotonic() - started > HEALTHY:
@@ -396,7 +400,8 @@ class Supervisor:
             args.append("--dev")
         # its own session: Ctrl-C reaches the SDK alone, which stops the engine
         # with the protocol's stop (unmounts and all) instead of a signal race
-        proc = subprocess.Popen(args, start_new_session=True)
+        proc = subprocess.Popen(args, start_new_session=True, **self.console.engine_stdio())
+        self.console.follow(proc)
         try:
             deadline = time.monotonic() + CONNECT_TIMEOUT
             while True:
@@ -501,20 +506,21 @@ class Supervisor:
         # from here, an interrupt stops the new engine (not yet ready: terminated)
         self.proc, self.conn = proc, None
         _set_conn(None)
-        try:
-            _stop_engine(old_proc, old_conn)
-        except KeyboardInterrupt:
-            sock.close()
-            raise
-        self.app = r.app
-        self.worker = Worker(
-            r.app.components,
-            container=_container(r.app, previous=self.worker.container),
-            dev=self.dev,
-            guards=getattr(r.app, "guards", None),
-        )
-        self.worker.container.start()
-        self._ready(sock)
+        with self.console.stage("restarting", "engine", note="manifest changed"):  # the gap: stop to ready
+            try:
+                _stop_engine(old_proc, old_conn)
+            except KeyboardInterrupt:
+                sock.close()
+                raise
+            self.app = r.app
+            self.worker = Worker(
+                r.app.components,
+                container=_container(r.app, previous=self.worker.container),
+                dev=self.dev,
+                guards=getattr(r.app, "guards", None),
+            )
+            self.worker.container.start()
+            self._ready(sock)
 
     def _stop(self) -> None:
         """stop, then wait for the engine; a second Ctrl-C kills it."""

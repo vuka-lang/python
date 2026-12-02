@@ -6,7 +6,9 @@ manifest against --manifest, and the caps the SDK declares), reply
 With $FAKE_ENGINE_REQUESTS it first sends those request calls (endpoints)
 and writes the replies to $FAKE_ENGINE_REPLIES. Each
 launch is appended to $FAKE_ENGINE_LOG; $FAKE_ENGINE_CRASH launches (the
-first ones) exit with status 3 right after ready. With
+first ones) exit with status 3 right after ready. It logs to stderr as
+the real engine does (``vuka-engine: <date> serving <name> on <addr>``,
+``… the host sent stop``); $FAKE_ENGINE_ADDR fixes the address it reports. With
 $FAKE_ENGINE_STOP_SILENT it closes the socket on stop without replying (an
 engine whose reply didn't get out before it exited) and exits 0.
 """
@@ -44,7 +46,10 @@ def main() -> int:
     with open(args["--manifest"]) as f:
         assert json.load(f) == ready["params"]["manifest"]
     assert ready["params"].get("caps") == ["update", "resubscribe", "endpoints"], ready["params"].get("caps")
-    s.sendall(encode_frame({"id": ready["id"], "r": {"addr": "127.0.0.1:%d" % (9000 + launch)}}))
+    addr = os.environ.get("FAKE_ENGINE_ADDR") or f"127.0.0.1:{9000 + launch}"
+    s.sendall(encode_frame({"id": ready["id"], "r": {"addr": addr}}))
+    _log(f"serving {ready['params']['manifest']['name']} on {addr}")
+    _log(f"launch {launch} is up")
     if crash:
         return 3
     if os.environ.get("FAKE_ENGINE_REQUESTS"):
@@ -54,6 +59,7 @@ def main() -> int:
         if frame is None:
             return 0
         if frame.get("method") == "stop":
+            _log("the host sent stop")
             if os.environ.get("FAKE_ENGINE_STOP_SILENT"):
                 s.close()
                 return 0
@@ -61,6 +67,10 @@ def main() -> int:
             return 0
         if "method" in frame:
             s.sendall(encode_frame({"id": frame["id"], "r": {}}))
+
+
+def _log(msg):
+    print("vuka-engine: " + time.strftime("%Y/%m/%d %H:%M:%S") + " " + msg, file=sys.stderr, flush=True)
 
 
 def _requests(s, rfile, manifest):

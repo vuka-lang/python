@@ -199,11 +199,11 @@ def test_guard_declarations_checked():
         def none():
             pass
 
-    with pytest.raises(VukaError, match="is async"):
+    with pytest.raises(VukaError, match="is an async generator"):
 
         @guard
         async def slow(ctx):
-            pass
+            yield
 
     with pytest.raises(VukaError, match="parameters after the context are named"):
 

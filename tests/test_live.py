@@ -186,13 +186,29 @@ def test_mount_signature():
                 pass
 
 
-def test_async_handler_refused():
-    with pytest.raises(VukaError, match="async"):
+def test_async_handlers_accepted_async_generators_refused():
+    @vuka.live("/r")
+    class R(vuka.Live):
+        async def mount(self):
+            pass
 
-        @vuka.live("/r")
-        class R(vuka.Live):
+        async def go(self, n: int):
+            pass
+
+    assert R.__vuka__.has_mount and "go" in R.__vuka__.events
+    with pytest.raises(VukaError, match="go is an async generator; an event handler is a def or an async def"):
+
+        @vuka.live("/r2")
+        class R2(vuka.Live):
             async def go(self):
-                pass
+                yield 1
+
+    with pytest.raises(VukaError, match="mount is an async generator"):
+
+        @vuka.live("/r3")
+        class R3(vuka.Live):
+            async def mount(self):
+                yield 1
 
 
 def test_dump_checks_kinds():
