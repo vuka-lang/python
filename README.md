@@ -176,13 +176,14 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 
 ## Running
 
-`vuka.run(pages="pages", *, addr=None, dev=None, name=None)`:
+`vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
 
 | setting | environment | default |
 |---|---|---|
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
 | development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
+| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS` | `min(8, os.cpu_count())` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 
@@ -268,14 +269,43 @@ process restarts (edit the script to restart it). `--dev` stays in
 
 The host holds nothing between calls: each `mount`, `update`, event or `info` builds
 a fresh instance from the state the engine sends, runs your method, and
-sends the fields back as the new state. In v0 the calls run **one at a
-time on a single worker thread**, in the order they arrive, so page code
-needs no locks. Since handlers are stateless, a later version can run them
-on a pool of threads or processes behind the same protocol.
+sends the fields back as the new state. The calls run on a pool of
+worker threads (next section).
 
 When a handler raises, the event fails and the page keeps its previous
 state. The traceback goes to stderr; the page sees the exception's text
 in development (`VUKA_DEV=1`) and `internal error` otherwise.
+
+### Workers
+
+Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
+`VUKA_WORKERS`; default `min(8, os.cpu_count())`).
+
+- **Ordering.** Calls of one session — one live page — never run at the
+  same time and run in the order they arrived, so an event always sees the
+  state the previous call left. Calls of different sessions run side by
+  side. A page's `mount` is its session's first call.
+- **Workers wake when calls stall.** One worker takes every call while
+  calls finish promptly; when calls are queued and none has finished for
+  0.5ms (the running ones are waiting on a database, an HTTP call, a
+  lock), another worker is woken, up to `workers`. Handlers that wait on
+  I/O overlap; handlers that only compute stay on one thread, where they
+  run fastest under the GIL.
+- **When to raise it**: handlers that wait on I/O, under concurrent load —
+  `workers` is how many such calls can be waiting at once before the rest
+  queue. `workers=1` runs every call on one thread in arrival order.
+- **Shared state needs a lock now.** Two pages' handlers may run at the
+  same time, so module-level state they both change (a global list, a
+  counter, a client that isn't thread-safe) needs a `threading.Lock`, or
+  `workers=1`. The page's own fields are per call and need nothing.
+- **The GIL**: threads overlap I/O, not Python computation. CPU-bound
+  handlers run in parallel only on a free-threaded Python (3.13t and
+  later); a pool of processes, for CPU-heavy apps on a GIL build, is a
+  later step.
+- `vuka.publish` from a handler is sent without waiting for the engine's
+  reply (the publishing page's own `info` is ordered behind the running
+  call), so it can't deadlock whatever the pool's size; from any other
+  thread it waits for the reply.
 
 ## v0 limits
 
