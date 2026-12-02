@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _di, _ir, _pages
+from . import _di, _endpoints, _ir, _pages
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -57,6 +57,9 @@ def load_app(
 
     kept = {p.path: p for p in previous.pages} if previous is not None else {}
     fresh = {Path(c).resolve() for c in changed}
+    for path, gone in kept.items():
+        if path not in {f.resolve() for f in files}:
+            _endpoints.forget(gone.module.__name__)
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
@@ -64,6 +67,8 @@ def load_app(
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
         reused = page is not None
         if page is None:
+            if f.resolve() in kept:
+                _endpoints.forget(kept[f.resolve()].module.__name__)
             page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
@@ -83,15 +88,19 @@ def load_app(
         routes[spec.route] = page
         pages.append(page)
 
+    _endpoints.check_routes(routes)
     graph = _di.Graph.build(components)
     return App(name=name, pages=pages, components=components, manifest=manifest_of(name, pages), graph=graph)
 
 
 def manifest_of(name: str, pages: list[_pages.Page]) -> dict[str, Any]:
     """The component manifest: the routes and each component's IR, state, events and key."""
-    return {
+    m = {
         "v": MANIFEST_VERSION,
         "name": name,
         "routes": [{"path": p.spec.route, "component": p.spec.name} for p in pages],
         "components": [p.spec.manifest() for p in pages],
     }
+    if endpoints := _endpoints.manifest():
+        m["endpoints"] = endpoints
+    return m

@@ -2,7 +2,9 @@
 
 It speaks the lifecycle: connect to --host-sock, take ready (checking its
 manifest against --manifest, and the caps the SDK declares), reply
-{"addr"} (no caps: an engine predating them), then serve until stop. Each
+{"addr"} (no caps: an engine predating them), then serve until stop.
+With $FAKE_ENGINE_REQUESTS it first sends those request calls (endpoints)
+and writes the replies to $FAKE_ENGINE_REPLIES. Each
 launch is appended to $FAKE_ENGINE_LOG; $FAKE_ENGINE_CRASH launches (the
 first ones) exit with status 3 right after ready.
 """
@@ -39,10 +41,12 @@ def main() -> int:
     assert ready["method"] == "ready", ready
     with open(args["--manifest"]) as f:
         assert json.load(f) == ready["params"]["manifest"]
-    assert ready["params"].get("caps") == ["update", "resubscribe"], ready["params"].get("caps")
+    assert ready["params"].get("caps") == ["update", "resubscribe", "endpoints"], ready["params"].get("caps")
     s.sendall(encode_frame({"id": ready["id"], "r": {"addr": "127.0.0.1:%d" % (9000 + launch)}}))
     if crash:
         return 3
+    if os.environ.get("FAKE_ENGINE_REQUESTS"):
+        _requests(s, rfile, ready["params"]["manifest"])
     while True:
         frame = read_frame(rfile)
         if frame is None:
@@ -52,6 +56,27 @@ def main() -> int:
             return 0
         if "method" in frame:
             s.sendall(encode_frame({"id": frame["id"], "r": {}}))
+
+
+def _requests(s, rfile, manifest):
+    """Send each of $FAKE_ENGINE_REQUESTS's request calls; write the replies
+    (with the manifest's endpoints) to $FAKE_ENGINE_REPLIES."""
+    with open(os.environ["FAKE_ENGINE_REQUESTS"]) as f:
+        calls = json.load(f)
+    for i, params in enumerate(calls):
+        s.sendall(encode_frame({"id": 100 + i, "method": "request", "params": params}))
+    replies = {}
+    while len(replies) < len(calls):
+        frame = read_frame(rfile)
+        if frame is None:
+            break
+        if "method" in frame:
+            s.sendall(encode_frame({"id": frame["id"], "r": {}}))
+            continue
+        replies[frame["id"] - 100] = {k: v for k, v in frame.items() if k != "id"}
+    out = {"endpoints": manifest.get("endpoints"), "replies": [replies.get(i) for i in range(len(calls))]}
+    with open(os.environ["FAKE_ENGINE_REPLIES"], "w") as f:
+        json.dump(out, f)
 
 
 if __name__ == "__main__":

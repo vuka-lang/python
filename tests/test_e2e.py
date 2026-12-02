@@ -102,6 +102,40 @@ def get(url):
         return r.status, r.read().decode()
 
 
+def call(method, url, body=None, ctype=None):
+    """An HTTP request: (status, headers, body text), errors included."""
+    req = urllib.request.Request(url, data=body, method=method)
+    if ctype:
+        req.add_header("Content-Type", ctype)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.headers, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode()
+
+
+def oversize_post(base, path, size):
+    """A POST of ``size`` bytes: the engine answers 413 from the Content-Length
+    and may close before the body is sent, so a broken pipe is expected."""
+    import http.client
+    import urllib.parse
+
+    u = urllib.parse.urlsplit(base)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    c.putrequest("POST", path)
+    c.putheader("Content-Type", "application/octet-stream")
+    c.putheader("Content-Length", str(size))
+    c.endheaders()
+    try:
+        c.send(b"x" * size)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    try:
+        return c.getresponse().status
+    finally:
+        c.close()
+
+
 class Live:
     """A live page's socket, as the runtime drives it."""
 
@@ -209,6 +243,22 @@ def test_python_app_end_to_end(app):
     # the ticker thread publishes too
     m = b.until("tick ", timeout=10)
     log("feed B: ticker publish ->", re.search(r"<li>tick \d+</li>", _html(m)).group(0))
+
+    # endpoints beside the pages (examples/counter/api.py): JSON out, a bad
+    # query parameter 422, a webhook POST publishing to the live feed, a
+    # body over the 1 MiB cap refused before the host is called
+    status, headers, text = call("GET", base + "/api/hello/ada?times=2")
+    assert status == 200 and headers["Content-Type"] == "application/json", (status, text)
+    assert json.loads(text) == {"greeting": "hello ada hello ada"}
+    status, _, text = call("GET", base + "/api/hello/ada?times=many")
+    assert status == 422 and "times: 'many' isn't a int" in text, (status, text)
+    status, _, text = call("POST", base + "/api/feed", json.dumps({"text": "from the api"}).encode(), "application/json")
+    assert status == 201 and json.loads(text) == {"posted": "from the api"}, (status, text)
+    a.until("<li>from the api</li>")
+    status, _, text = call("POST", base + "/api/feed", json.dumps({}).encode(), "application/json")
+    assert status == 422 and json.loads(text) == {"errors": {"text": "required"}}, (status, text)
+    assert oversize_post(base, "/api/feed", (1 << 20) + 1) == 413
+    log("endpoints: GET json 200, bad query 422, POST -> feed patch, oversize 413")
 
     # Ctrl-C: stop, the engine closes the pages and exits, the app exits 0
     app.proc.send_signal(signal.SIGINT)

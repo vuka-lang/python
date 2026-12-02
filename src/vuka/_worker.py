@@ -21,12 +21,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import _di
+from . import _di, _endpoints
 from ._errors import HandlerError, did_you_mean
 from ._live import ComponentSpec
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe")
+CAPS = ("update", "resubscribe", "endpoints")
 
 
 class Worker:
@@ -59,6 +59,8 @@ class Worker:
             return self.update(params)
         if method == "unmount":
             return {}
+        if method == "request":
+            return _endpoints.handle(params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:

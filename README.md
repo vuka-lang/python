@@ -278,6 +278,52 @@ out prints the error and keeps the last good build. A call already running
 when a rebuild swaps in may still be using a service that is being torn
 down (development only: a production process never swaps).
 
+## Endpoints
+
+Plain request/response routes beside the pages — a JSON API, a CSV
+export, a webhook — are module functions decorated with `@vuka.get`,
+`@vuka.post`, `@vuka.put`, `@vuka.patch` or `@vuka.delete`, in any module
+the app imports or in a page's header:
+
+```python
+import vuka
+
+@vuka.get("/api/items/{id}")
+def item(id: int, full: bool = False):
+    return {"id": id, "full": full}
+
+@vuka.post("/api/items")
+def create(body: NewItem):            # a dataclass: the JSON body, checked
+    return vuka.Response(201, {"id": 9}, {"Location": "/api/items/9"})
+```
+
+Arguments come from the request by parameter: a path parameter by its
+name (its annotation, `str`, `int`, `float` or `bool`, is its kind — a
+value that doesn't convert is a 404, the function not called); a
+parameter annotated `vuka.Request` the request itself (`method`, `url`,
+`params`, `query`, `headers`, `body`, `kind`); a parameter named `body`,
+or annotated with a dataclass, the request's body (a JSON value, a `str`
+for text, `bytes` for anything else; a `bytes` annotation takes any);
+any other parameter a query parameter (`list[...]` takes every value).
+A value that doesn't convert, or a required one missing, answers 422.
+
+The return value is the response: a `vuka.Response(status, body,
+headers)`, else `None` (204), `bytes` (application/octet-stream), `str`
+(text/plain) or a JSON value (application/json). An exception is a 500
+(its text only in development).
+
+Limits of this version: bodies are capped at 1 MiB each way (a larger
+request is a 413 before the function runs; a larger response is an
+error) and nothing streams; the request headers a function sees are
+Accept, Accept-Language, Content-Type, the If-* conditionals, Referer,
+User-Agent and X-Requested-With (no cookies or Authorization); a
+response may set Cache-Control, Content-Disposition, Content-Language,
+Content-Type, ETag, Expires, Last-Modified, Location, Retry-After and
+Vary. A browser's cross-site POST/PUT/PATCH/DELETE is refused (403);
+scripts and servers pass. Functions are plain, not `async`. A GET
+endpoint can't take a page's route. Services are injected into pages'
+handlers only, not into endpoint functions, in this version.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
@@ -437,7 +483,8 @@ Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
 [`examples/counter`](examples/counter) is a counter (`/`) and a broadcast
 feed (`/feed`) that every open feed page shares: posting publishes to the
 `feed` topic and every subscribed page's `info` adds the post. A ticker
-thread (`ticker.py`) publishes to the same topic every few seconds.
+thread (`ticker.py`) publishes to the same topic every few seconds. `api.py` adds two endpoints: `GET /api/hello/{name}?times=2` and
+`POST /api/feed` (`{"text": "…"}`), a webhook that posts to the feed.
 
 ```console
 $ cd examples/counter && python app.py
