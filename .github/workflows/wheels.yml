@@ -27,9 +27,9 @@ jobs:
       matrix:
         include:
           - { name: macos-arm64, target: darwin/arm64, os: macos-15, arch: arm64, check: pytest }
-          # cross-compiled on the arm64 runner (GOARCH=amd64), tested with an
-          # x64 Python under Rosetta
-          - { name: macos-x86_64, target: darwin/amd64, os: macos-15, arch: x64, check: pytest }
+          # cross-compiled on the arm64 runner (GOARCH=amd64), tested under
+          # Rosetta: the x64 Python is universal2, so it's run as x86_64
+          - { name: macos-x86_64, target: darwin/amd64, os: macos-15, arch: x64, check: pytest, as: arch -x86_64 }
           - { name: linux-x86_64, target: linux/amd64, os: ubuntu-24.04, arch: x64, check: pytest }
           - { name: linux-arm64, target: linux/arm64, os: ubuntu-24.04-arm, arch: arm64, check: pytest }
           # the SDK talks to the engine over a unix socket, which CPython
@@ -60,13 +60,14 @@ jobs:
             PY="$RUNNER_TEMP/venv/bin/python"
           fi
           echo "PY=$PY" >> "$GITHUB_ENV"
-          "$PY" -m pip install dist/*.whl pytest websockets
+          ${{ matrix.as }} "$PY" -c "import platform; print('testing on', platform.machine())"
+          ${{ matrix.as }} "$PY" -m pip install dist/*.whl pytest websockets
       - name: smoke (the bundled binaries, no environment overrides)
-        run: env -u VUKA_ENGINE_BIN -u VUKA_BIN "$PY" scripts/smoke_wheel.py
+        run: env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" scripts/smoke_wheel.py
       - name: the test suite against the installed wheel
         if: matrix.check == 'pytest'
         run: |
-          env -u VUKA_ENGINE_BIN -u VUKA_BIN "$PY" -m pytest -rs | tee pytest.log
+          env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" -m pytest -rs | tee pytest.log
           # the end-to-end test must run on the bundled binaries, not skip
           if grep -q "SKIPPED.*test_e2e" pytest.log; then
             echo "the end-to-end test was skipped: the wheel's binaries weren't found"
