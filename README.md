@@ -329,6 +329,122 @@ platform wheel, and is skipped otherwise.
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
 serving), fixes it and edits a module it imports.
+`tests/test_testing.py` tests `vuka.testing` with itself against the
+example and pages written for the test; it runs when the binaries are found
+as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
+otherwise. `tests/test_markup.py` covers its HTML helpers and live-socket
+messages without the binaries.
+
+## Testing
+
+`vuka.testing` tests an app's pages against the real engine: it loads the
+app as `vuka.run()` does (the same compile step, the same binaries, found
+the same way) and serves it on a free local port for the length of a
+test. `app.get` renders a page over HTTP; `app.join` opens its live
+socket as the browser's runtime does, sends events, and keeps the page's
+HTML current from the engine's patches.
+
+```console
+$ pip install 'vuka[testing]'   # websockets, for joining live pages
+```
+
+```python
+# tests/test_pages.py
+from pathlib import Path
+
+import pytest
+
+import vuka.testing
+
+APP = Path(__file__).resolve().parent.parent   # the folder holding pages/
+
+pytestmark = vuka.testing.requires_engine     # skip when the binaries aren't installed
+
+
+@pytest.fixture(scope="module")
+def app():
+    with vuka.testing.start(APP) as a:
+        yield a
+
+
+def test_first_render(app):
+    page = app.get("/?step=7")
+    assert page.status == 200
+    assert page.find("p.count").text == "0"
+    assert page.find("button.step").text == "+7"
+
+
+def test_click(app):
+    live = app.join("/")
+    live.click("add", 1)                       # waits for the reply; its patch is applied
+    assert live.find("p.count").text == "1"
+    with pytest.raises(vuka.testing.EventError, match="isn't a int"):
+        live.click("add", "many")
+
+
+def test_feed(app):
+    a, b = app.join("/feed"), app.join("/feed")
+    a.submit({"text": "hello"})                # the page's one form with a submit handler
+    b.expect("<li>hello</li>")                 # a broadcast's patch: wait for it
+    app.publish("feed", {"id": 1, "text": "from the test"})
+    b.expect("from the test")
+```
+
+**`vuka.testing.start(app=".", *, name=None, dev=False, env=None)`** →
+`TestApp`, started. `app` is the app's folder (the one holding `pages/`)
+or the pages folder; a startup problem raises `vuka.VukaError` with its
+`file:line`, as `vuka.run()` prints it. `dev=True` gives the engine
+`--dev`; `env` adds variables to the engine's environment. Use it as a
+context manager, or call `close()`: the live pages close and the engine
+gets the protocol's `stop`.
+
+| `TestApp` | |
+|---|---|
+| `get(path, *, headers=None)` | the HTTP render: a `Page` with `status`, `headers`, `html`; any status returns |
+| `join(path)` | a `LivePage`: the page rendered, its live socket joined |
+| `publish(topic, data)` | a broadcast, as `vuka.publish`; returns once the engine took it |
+| `url(path)`, `base` | the app's address |
+
+| `LivePage` | |
+|---|---|
+| `click(handler, *args)` | a click on an element bound to `handler(args…)`; waits for the reply |
+| `submit(fields, handler=None)` | a form submit (`{"name": value}` or a list of values); without `handler`, the page's one form with a submit binding |
+| `event(handler, *args, event="click", form=None)` | any event; `handler` is the method's name, or a whole `"c1:add"` target |
+| `patch(url)` | another URL of the page's route, the page kept (its `update`) |
+| `expect(text, timeout=5)`, `expect_not(text, …)` | wait until `text` is (or isn't) in the page, as patches arrive |
+| `html`, `messages`, `instance` | the page's current HTML, every message the engine sent, its live instance id |
+
+An event whose reply carries an error — the handler raised, an argument
+didn't convert, no such handler — raises `vuka.testing.EventError`
+(an `AssertionError`) with the text the page got; the page keeps its
+state. A raising handler's error is its exception's type and text, as in
+development. An event method returns once its reply arrived and was
+applied; a broadcast reaches the page whenever the engine sends it, so
+wait for it with `expect`.
+
+`Page` and `LivePage` read their HTML with a few stdlib helpers, not a
+DOM: `find(selector)` / `find_all(selector)` (a tag, `#id`, `.class`,
+`[attr]`, `[attr=value]`, compounds such as `button.step`, and
+descendants such as `main p.count`) return `Element`s with `tag`,
+`attrs`, `attr(name)`, `classes`, `html`, `inner_html` and `text`;
+`page.text` is the page's text (tags dropped, whitespace collapsed); and
+`"x" in page` looks in both the markup and the text.
+
+**The page's Python runs in the test's process.** The harness supervises
+the engine binary, as `vuka.run()` does, and answers the engine's calls
+on a worker thread of the test's own process — the same worker
+`vuka.run()` uses. So the test and the handlers share modules: what a
+test patches or sets in a module (a fake, a stub, a counter) is what the
+handlers see, and what the handlers write the test can read. `vuka.publish`
+called from a handler or a thread reaches the most recently started test
+app. Each `TestApp` has its own engine and port; they can run side by
+side, but keep one per test module (a module-scoped fixture) unless a
+test needs a fresh one: startup compiles every page.
+
+`vuka.testing.requires_engine` is a pytest mark skipping a test (or, as
+`pytestmark`, a module) when the engine or the compiler isn't installed;
+`vuka.testing.available()` is the same check as a bool. Without the mark
+`start` raises `vuka.VukaError` saying what's missing.
 
 ## Building the wheels
 
