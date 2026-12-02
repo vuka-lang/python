@@ -15,6 +15,8 @@ are not the sent state's).
 
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
+The call's visitor (``ctx.visitor``) rides its Context; what the handler
+wrote of the session is the reply's ``"session"`` (``vuka._visitor``).
 
 An ``async def`` handler (endpoint, guard) runs on the event loop
 (``vuka._aio``): the call's synchronous part — the page found, its instance
@@ -30,6 +32,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _aio, _di, _endpoints
+from ._visitor import with_writes
 from ._errors import HandlerError, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec
@@ -38,7 +41,7 @@ from ._live import ComponentSpec
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "session")
 
 
 class Worker:
@@ -176,11 +179,11 @@ class Worker:
         container = self.container
         if not _aio.is_async(func):
             container.call(spec, inst, func, ctx, args)
-            return reply()
+            return with_writes(reply(), ctx.visitor)
 
         async def run() -> dict[str, Any]:
             await container.acall(spec, inst, func, ctx, args)
-            return reply()
+            return with_writes(reply(), ctx.visitor)
 
         return _aio.submit(run())
 

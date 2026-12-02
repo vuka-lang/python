@@ -267,8 +267,10 @@ error: its worker would wait on the loop on every call. Make that handler
 session id), `url` and `params` (the page's URL and path parameters, as the
 engine sent them for the call; absent ones are `None` / empty), `call`
 (`"mount"`, `"event"`, `"info"` or `"update"`), `event` (the event's name on
-an event call) and `dev`. `user` is reserved for auth. Handlers and
-call-scoped providers may take it.
+an event call), `dev`, `visitor` (the browser the call is for and its
+session, see [Sessions](#sessions)) and `user` (`ctx.visitor.user`: the
+signed-in identity, `None` until the engine signs users in for host
+apps). Handlers and call-scoped providers may take it.
 
 **Startup checks** — part of the compile step, each with its `file:line`
 and a did-you-mean: a handler or provider parameter annotated with a type
@@ -398,7 +400,9 @@ class Account(vuka.Live):
 ```
 
 `ctx` is `{"guard", "component", "route", "url", "params", "state",
-"query"}`: the route's path parameters as text, `state` the page's
+"query", "visitor"}`, each key also an attribute (`ctx.visitor`,
+`ctx.url`); `visitor` is the browser asking, its session read-only here
+(see [Sessions](#sessions)): the route's path parameters as text, `state` the page's
 URL-bound fields converted to their kinds, `query` the URL's query (each
 parameter's first value). Parameters after `ctx` bind by name from
 `state`, then `params`. Returning `None` or `True` passes;
@@ -413,6 +417,69 @@ later without changing existing guards.
 
 An app using layouts or guards declares the `layouts` and `guards` caps in
 `ready`; an app using neither sends the manifest an older engine knows.
+
+## Sessions
+
+The engine keeps a session per visitor — the cookie, the store, its id —
+as a Go app's auth module keeps its sign-in session; Python never sees or
+sets a cookie. Every call carries the visitor: `ctx.visitor` in handlers,
+`ctx.visitor` in guards, `req.visitor` (or a parameter annotated
+`vuka.Visitor`) in endpoints. A visitor is a mapping of the session's
+values; a call writes the session by changing it, and the SDK sends the
+changes back with the call's result.
+
+```python
+@vuka.live("/")
+class Cart(vuka.Live):
+    count: int = 0
+
+    def mount(self, ctx: vuka.Context):
+        self.count = ctx.visitor.get("cart", 0)   # what an earlier request left
+
+    def add(self, ctx: vuka.Context):
+        self.count += 1
+        ctx.visitor["cart"] = self.count          # kept for the next request
+
+@vuka.guard
+def signed_in(ctx):
+    if ctx.visitor.get("user_id") is None:
+        return vuka.Redirect("/login")
+
+@vuka.post("/login")
+def login(req: vuka.Request, users: Users):
+    user = users.check(req.body["email"], req.body["password"])
+    if user is None:
+        return vuka.Response(422, {"error": "invalid login"})
+    req.visitor["user_id"] = user.id
+    req.visitor.cycle()                           # a sign-in: a new session id
+    return vuka.Response(303, headers={"Location": "/"})
+```
+
+- `ctx.visitor.id` names the session: the same across the visitor's
+  pages, tabs and requests until it is cycled, and not `ctx.session`
+  (the page's live instance). It is a hash, never the cookie itself.
+- Values are JSON values: `visitor["k"] = v`, `del visitor["k"]`, and
+  the mapping's reads (`get`, `in`, iteration). Each call reads the
+  session as it is then, so a value one tab sets is there for the next
+  call of another.
+- `mount`, events, `update` and endpoints write; `info` (it may run for
+  many visitors at once) and guards only read — writing there raises.
+- `visitor.cycle()` gives the session a new id and cookie, its values
+  kept: do it on sign-in, so an id planted before it is worth nothing
+  after. A cookie needs an HTTP response, so it is for endpoints (and
+  `mount` in a page's first render); in an event it raises. The live
+  pages of the old session reload under the new one.
+- `ctx.user` / `visitor.user` is `None`: the engine has no sign-in for
+  host apps yet, so keep the signed-in user's id in the session, as
+  above. When engine-side identity lands, `user` fills in.
+- The engine keeps sessions in its memory: they end when it exits and
+  aren't shared between engines; one lasts 14 days. An engine predating
+  sessions sends no visitor: `ctx.visitor` is then empty, and writing it
+  raises.
+
+`vuka.testing` keeps cookies as a browser does (`app.cookies`), so a
+test's `app.get` and `app.join` are one visitor; `app.cookies.clear()`
+makes it a new one.
 
 ## Running
 
