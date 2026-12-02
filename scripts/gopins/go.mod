@@ -14,10 +14,10 @@ require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/evanw/esbuild v0.28.2 // indirect
 	github.com/vuka-lang/orm/v2 v2.25.1-0.20261130180115-3966935a52b8 // indirect
-	github.com/vuka-lang/ui/v2 v2.26.1-0.20261202115929-b29daf5dd094 // indirect
-	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261202092134-633351afdc5a // indirect
-	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202074132-f0e5d5b6c10d // indirect
-	github.com/vuka-lang/web/v2 v2.26.1-0.20261202120627-78da66041005 // indirect
+	github.com/vuka-lang/ui/v2 v2.26.1-0.20261202155402-3a7cafa557b8 // indirect
+	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261202155234-830ecc76486f // indirect
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202155147-78d389202d50 // indirect
+	github.com/vuka-lang/web/v2 v2.26.1-0.20261202155607-713c289e81bd // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect

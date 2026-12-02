@@ -257,7 +257,7 @@ class Supervisor:
         self.addr = addr
         self.dev = dev
         self.loop = loop
-        self.worker = Worker(app.components)
+        self.worker = Worker(app.components, guards=getattr(app, "guards", None))
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
@@ -394,7 +394,10 @@ class Supervisor:
             error_message=self._error_message,
         ).start()
         try:
-            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": list(CAPS)}, timeout=READY_TIMEOUT)
+            # guards and layouts are declared only by an app using them, so an
+            # app without either works with an engine predating them
+            caps = list(CAPS) + (self.app.caps() if hasattr(self.app, "caps") else [])
+            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": caps}, timeout=READY_TIMEOUT)
         except RemoteError as e:
             raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
         except Exception as e:  # noqa: BLE001
@@ -439,6 +442,7 @@ class Supervisor:
             # the same manifest: the engine keeps serving, the worker takes the new classes
             self.app = r.app
             self.worker.components = r.app.components
+            self.worker.guards = getattr(r.app, "guards", {})
         self.loop.reloaded(r)
 
     def _swap(self, r: Rebuild, listener: socket.socket, sock_path: Path) -> None:
@@ -467,7 +471,7 @@ class Supervisor:
             sock.close()
             raise
         self.app = r.app
-        self.worker = Worker(r.app.components)
+        self.worker = Worker(r.app.components, guards=getattr(r.app, "guards", None))
         self._ready(sock)
 
     def _stop(self) -> None:

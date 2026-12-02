@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._errors import HandlerError, did_you_mean
+from ._guard import GuardSpec
 from ._live import ComponentSpec
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
@@ -26,10 +27,18 @@ CAPS = ("update", "resubscribe")
 
 
 class Worker:
-    def __init__(self, components: dict[str, ComponentSpec], *, resubscribe: bool = True):
+    def __init__(
+        self,
+        components: dict[str, ComponentSpec],
+        *,
+        resubscribe: bool = True,
+        guards: dict[str, GuardSpec] | None = None,
+    ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
         self.resubscribe = resubscribe
+        #: the guards the guard call runs, by name
+        self.guards = guards or {}
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -44,6 +53,8 @@ class Worker:
             return self.update(params)
         if method == "unmount":
             return {}
+        if method == "guard":
+            return self.guard(params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -100,6 +111,16 @@ class Worker:
         if spec.has_update:
             inst.update()
         return self._result(spec, inst, None)
+
+    def guard(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""
+        name = params.get("guard")
+        g = self.guards.get(name) if isinstance(name, str) else None
+        if g is None:
+            raise HandlerError("unknown_guard", f"no guard {name!r}{did_you_mean(str(name), self.guards)}")
+        if not isinstance(params.get("state") or {}, dict) or not isinstance(params.get("params") or {}, dict):
+            raise HandlerError("bad_params", "guard: state and params must be objects")
+        return g.call(params)
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)

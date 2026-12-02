@@ -139,9 +139,11 @@ def project_modules(app_dir: Path) -> dict[str, Path]:
 
 
 def watched(pages_dir: Path, app_dir: Path) -> list[Path]:
-    """The files the dev loop watches: every page, every project module."""
+    """The files the dev loop watches: every page, every layout, every project module."""
     pages = [p.resolve() for p in discover(pages_dir)] if pages_dir.is_dir() else []
-    return pages + list(project_modules(app_dir).values())
+    ldir = pages_dir.parent / "layouts"
+    layouts = [p.resolve() for p in discover(ldir)] if ldir.is_dir() else []
+    return pages + layouts + list(project_modules(app_dir).values())
 
 
 # -- what to rebuild ----------------------------------------------------
@@ -171,9 +173,12 @@ def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None) -> Plan |
     watched set (newly imported) is not a change. The script is a restart.
     """
     pages_dir = pages_dir.resolve()
+    layouts_dir = pages_dir.parent / "layouts"
 
     def is_page(p: Path) -> bool:
-        return p.name.endswith(SUFFIX) and p.is_relative_to(pages_dir)
+        # a layout rebuilds as a page does: the app's layouts compile again
+        # with the pages it rebuilds
+        return p.name.endswith(SUFFIX) and (p.is_relative_to(pages_dir) or p.is_relative_to(layouts_dir))
 
     pages = frozenset(p for p in changes.added | changes.removed | changes.modified if is_page(p))
     modules = sorted(p for p in changes.removed | changes.modified if not is_page(p))

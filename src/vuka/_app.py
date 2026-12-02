@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _ir, _pages
+from . import _guard, _ir, _layouts, _pages
 from ._errors import VukaError
 from ._live import ComponentSpec
 
 #: The manifest version this SDK writes (host protocol v0).
 MANIFEST_VERSION = 0
 
-#: compile(markup, filename, display) -> IR tree
-Compiler = Callable[[str, str, str], Any]
+#: compile(markup, filename, display) -> IR tree; a layout's with layout=True
+Compiler = Callable[..., Any]
 
 
 @dataclass
@@ -24,6 +24,21 @@ class App:
     pages: list[_pages.Page]
     components: dict[str, ComponentSpec]
     manifest: dict[str, Any]
+    #: the layouts under layouts/, by name
+    layouts: dict[str, _layouts.Layout] = field(default_factory=dict)
+    #: the guards the pages name, by name
+    guards: dict[str, _guard.GuardSpec] = field(default_factory=dict)
+    #: each page's layout chain, by route
+    chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def caps(self) -> list[str]:
+        """The caps the app needs beyond the SDK's own: guards and layouts, when it uses them."""
+        out = []
+        if any(p.spec.guards for p in self.pages):
+            out.append("guards")
+        if self.layouts:
+            out.append("layouts")
+        return out
 
 
 def load_app(
@@ -44,6 +59,10 @@ def load_app(
     With ``previous`` (the dev loop's rebuild), a page of ``previous`` whose
     file isn't in ``changed`` is kept as loaded and compiled; the rest load
     afresh. ``previous`` is never modified.
+
+    The layouts under ``layouts/`` beside ``pages_dir`` compile too, and
+    each page's layout chain and guards are checked: a layout or a guard
+    no page can find, a field a layout reads that a page it wraps lacks.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -80,14 +99,56 @@ def load_app(
         routes[spec.route] = page
         pages.append(page)
 
-    return App(name=name, pages=pages, components=components, manifest=manifest_of(name, pages))
+    layouts = _layouts.load_layouts(
+        _layouts.layouts_dir(pages_dir), compile_ir, previous=previous.layouts if previous is not None else None
+    )
+    chains: dict[str, tuple[str, ...]] = {}
+    guards: dict[str, _guard.GuardSpec] = {}
+    for page in pages:
+        spec = page.spec
+        where = f"{page.display}:{spec.source_line}" if spec.source_line else page.display
+        chain = _layouts.chain_of(spec, layouts, where)
+        _layouts.check_reads(spec, chain, layouts, where)
+        _guard.check_names(spec.guards, where)
+        chains[spec.route] = chain
+        for g in spec.guards:
+            guards[g] = _guard.registry[g]
+
+    return App(
+        name=name,
+        pages=pages,
+        components=components,
+        manifest=manifest_of(name, pages, layouts, chains),
+        layouts=layouts,
+        guards=guards,
+        chains=chains,
+    )
 
 
-def manifest_of(name: str, pages: list[_pages.Page]) -> dict[str, Any]:
-    """The component manifest: the routes and each component's IR, state, events and key."""
-    return {
+def manifest_of(
+    name: str,
+    pages: list[_pages.Page],
+    layouts: dict[str, _layouts.Layout] | None = None,
+    chains: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """The component manifest: the routes (with their layout chains and
+    guards) and each component's IR, state, events and key, and the
+    layouts, when there are any."""
+    routes = []
+    for p in pages:
+        r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
+        chain = (chains or {}).get(p.spec.route, ())
+        if chain:
+            r["layouts"] = list(chain)
+        if p.spec.guards:
+            r["guards"] = list(p.spec.guards)
+        routes.append(r)
+    m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
         "name": name,
-        "routes": [{"path": p.spec.route, "component": p.spec.name} for p in pages],
+        "routes": routes,
         "components": [p.spec.manifest() for p in pages],
     }
+    if layouts:
+        m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
+    return m
