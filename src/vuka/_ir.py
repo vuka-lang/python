@@ -79,8 +79,20 @@ def _walk(tree: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
 def _operand(op: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     if isinstance(op, list):
         yield from _path(op, scope)
-    elif isinstance(op, dict) and "p" in op:
-        yield from _path(op["p"], scope)
+    elif isinstance(op, dict):
+        yield from _expr(op, scope)
+        if "if" in op:
+            yield from _expr(op["if"], scope)
+
+
+def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    """The paths an expression reads: {"p"}, or an operation's {"op", "args"}."""
+    if not isinstance(x, dict):
+        return
+    if "p" in x:
+        yield from _path(x["p"], scope)
+    for a in x.get("args") or []:
+        yield from _expr(a, scope)
 
 
 def _path(p: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
@@ -94,12 +106,22 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     t = d.get("t")
     if t == "v":
         yield from _path(d.get("p"), scope)
+        if d.get("esc") == "html":
+            yield ("html", d.get("p"))
+    elif t in ("expr", "attr"):
+        yield from _expr(d.get("x"), scope)
+    elif t == "style":
+        yield from _expr(d.get("style"), scope)
+        for prop in d.get("props") or []:
+            yield from _expr(prop.get("x") if isinstance(prop, dict) else None, scope)
     elif t == "cat":
         for part in d.get("parts") or []:
             yield from _operand(part, scope)
     elif t == "if":
         c = d.get("c")
-        if isinstance(c, dict) and "op" in c:
+        if isinstance(c, dict) and "args" in c:
+            yield from _expr(c, scope)
+        elif isinstance(c, dict) and "op" in c:
             yield from _operand(c.get("l"), scope)
             yield from _operand(c.get("r"), scope)
         else:
@@ -119,7 +141,8 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
 
 
 def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
-    """Every event the markup binds is a method, every path a field."""
+    """Every event the markup binds is a method, every path a field, and
+    markup written as is (innerHTML) a vuka.Html field's."""
     for ev in events(tree):
         if ev in spec.events:
             continue
@@ -143,6 +166,20 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
             hint = f" ({root} is a method: a template reads state, so keep the value in a field)"
         raise VukaError(
             f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} isn't a field of {spec.name}{hint}"
+        )
+    for kind, p in _walk(tree, ()):
+        if kind != "html":
+            continue
+        root = p[0]
+        f = spec.fields.get(root)
+        if f is not None and f.kind == "html":
+            continue
+        line = _line_of(markup, rf"innerHTML\s*=\s*\{{\s*{re.escape(root)}\b")
+        where = f"{display}:{line}" if line else display
+        what = f"{root} is a {f.kind} field" if f is not None else f"{root} isn't a field of {spec.name}"
+        raise VukaError(
+            f"{where}: innerHTML={{{root}}} writes markup as is, so {root} must be a vuka.Html field "
+            f"({root}: vuka.Html), the app's mark that it trusts the markup; {what}"
         )
 
 

@@ -24,12 +24,13 @@ from typing import Annotated, Any, ClassVar, Union
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import UrlBinding
+from ._html import Html
 
 #: Method names with a lifecycle meaning: never events.
 LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
 
 #: Python types with a manifest kind of their own; anything else is "any".
-KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
+KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool", Html: "html"}
 
 _MISSING = object()
 
@@ -406,6 +407,10 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
             continue
         base, url, optional = _unwrap(tp)
         kind = kind_of(base)
+        if url is not None and kind == "html":
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.Html field is markup the app sets; it binds from no URL"
+            )
         if url is not None and kind == "any":
             raise VukaError(
                 f"{cls.__name__}.{fname}: a vuka.Url field binds from the URL, so its type must be "
@@ -498,6 +503,8 @@ def load_value(kind: str, v: Any) -> Any:
         return float(v)
     if kind == "int" and isinstance(v, float) and v.is_integer():
         return int(v)
+    if kind == "html" and isinstance(v, str):
+        return Html(v)
     return v
 
 
@@ -520,6 +527,9 @@ def dump_value(comp: str, f: FieldSpec, v: Any) -> Any:
     elif f.kind == "bool":
         if isinstance(v, bool):
             return v
+    elif f.kind == "html":
+        if isinstance(v, str):
+            return str(v)
     else:
         return to_json(v, where)
     raise TypeError(f"{where} is a {f.kind} field, but holds {type(v).__name__} {v!r}")
