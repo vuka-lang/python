@@ -93,24 +93,38 @@ def _log_publish_error(topic: str):
     return done
 
 
+#: Where a platform wheel puts the engine and the compiler (scripts/build_wheels.py).
+BUNDLED = Path(__file__).resolve().parent / "_bin"
+
+_EXE = ".exe" if os.name == "nt" else ""
+
+
+def _executable(p: Path) -> bool:
+    return p.is_file() and os.access(p, os.X_OK)
+
+
 def _binary(env: str, given: str | None, what: str) -> str:
+    """The binary ``what``: ``env``, else the wheel's own, else PATH, else the Go bin dirs."""
     path = given or os.environ.get(env)
     if path:
         resolved = shutil.which(path) if os.sep not in path else path
         if not resolved or not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
             raise VukaError(f"{env}={path}: not an executable file")
         return resolved
+    bundled = BUNDLED / (what + _EXE)
+    if _executable(bundled):
+        return str(bundled)
     found = shutil.which(what)
     if found:
         return found
     for d in _go_bins():
-        p = d / what
-        if p.is_file() and os.access(p, os.X_OK):
+        p = d / (what + _EXE)
+        if _executable(p):
             return str(p)
     raise VukaError(
-        f"{what} not found on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
-        f"install it (go install, see the README) or point {env} at the binary. "
-        "The wheels will bundle it in a later milestone."
+        f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
+        f"install a platform wheel (pip install vuka), go install it (see the README), "
+        f"or point {env} at the binary"
     )
 
 

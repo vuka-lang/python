@@ -18,6 +18,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +30,15 @@ Source = "https://github.com/vuka-lang/python"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vuka"]
+# src/vuka/_bin is gitignored (placed at build time by scripts/build_wheels.py);
+# artifacts takes it into the wheel anyway
+artifacts = ["src/vuka/_bin/*"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["src/vuka/_bin", "build", "dist"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
