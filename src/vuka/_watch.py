@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -138,12 +138,13 @@ def project_modules(app_dir: Path) -> dict[str, Path]:
     return out
 
 
-def watched(pages_dir: Path, app_dir: Path) -> list[Path]:
-    """The files the dev loop watches: every page, every layout, every project module."""
+def watched(pages_dir: Path, app_dir: Path, extra: Iterable[Path] = ()) -> list[Path]:
+    """The files the dev loop watches: every page, every layout, every
+    project module, and ``extra`` (the stylesheet's inputs)."""
     pages = [p.resolve() for p in discover(pages_dir)] if pages_dir.is_dir() else []
     ldir = pages_dir.parent / "layouts"
     layouts = [p.resolve() for p in discover(ldir)] if ldir.is_dir() else []
-    return pages + layouts + list(project_modules(app_dir).values())
+    return pages + layouts + list(project_modules(app_dir).values()) + [Path(p).resolve() for p in extra]
 
 
 # -- what to rebuild ----------------------------------------------------
@@ -155,8 +156,9 @@ class Plan:
 
     ``kind`` is ``"pages"`` (recompile the changed pages, rebuild the
     manifest), ``"modules"`` (re-import the project's modules and reload
-    every page) or ``"restart"`` (the script itself changed: start the
-    process again). ``pages`` are the page files to recompile; ``files``
+    every page), ``"restart"`` (the script itself changed: start the
+    process again) or ``"css"`` (only the stylesheet's files changed:
+    build it again, the app as it is). ``pages`` are the page files to recompile; ``files``
     every changed file, for the console.
     """
 
@@ -165,13 +167,23 @@ class Plan:
     files: list[Path] = field(default_factory=list)
 
 
-def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None) -> Plan | None:
+def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None, css: Collection[Path] = ()) -> Plan | None:
     """The rebuild a batch of changes needs, or None for none.
 
     A page added, removed or edited is a page rebuild. A project module
     edited or deleted is a module rebuild; one merely appearing in the
     watched set (newly imported) is not a change. The script is a restart.
+    A batch changing only the stylesheet's files (``css``) is a css build.
     """
+    styles = frozenset(Path(p).resolve() for p in css)
+    sheets = sorted(p for p in changes.added | changes.removed | changes.modified if p in styles)
+    if sheets:
+        rest = Changes(changes.added - styles, changes.removed - styles, changes.modified - styles)
+        p = plan(rest, pages_dir=pages_dir, main_file=main_file) if rest else None
+        if p is None:
+            return Plan("css", files=sheets)
+        p.files = sorted(p.files + sheets)
+        return p
     pages_dir = pages_dir.resolve()
     layouts_dir = pages_dir.parent / "layouts"
 

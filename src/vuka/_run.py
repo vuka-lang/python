@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _di
+from . import _aio, _css, _di
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
@@ -212,10 +212,20 @@ def run(
         raise SystemExit(1) from None
     compiler = CliCompiler(vuka_bin)
     console = Console(dev=dev)
-    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console) if dev else None
+    css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
+    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css) if dev else None
+    if loop is not None:
+        loop.build_css(announce=True)  # a failure prints; the next good build is linked as it lands
+    elif css is not None:
+        try:
+            with console.stage("building", "css"):
+                css.build()
+        except VukaError as e:
+            print(f"vuka: {e}", file=sys.stderr, flush=True)
+            raise SystemExit(1) from None
     try:
         with console.compiling(pages_dir, compiler) as counted:
-            app = load_app(pages_dir, counted, name)
+            app = load_app(pages_dir, counted, name, css=css.output if css is not None else None)
     except Exception as e:
         if loop is None:
             if not isinstance(e, VukaError):

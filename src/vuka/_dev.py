@@ -9,7 +9,12 @@ running engine keeps serving the last good build:
 - a project module: every project module is dropped from ``sys.modules``
   and every page loads afresh, so the headers import the new code;
 - the script itself (``__main__``): after the same check, the process
-  starts again (``os.execv``).
+  starts again (``os.execv``);
+- the stylesheet (``app.css`` or ``styles/app.css``, see ``_css``): it builds
+  again, the app as it is; a good rebuild of the app builds it too (a page
+  may use new class names). The engine re-reads the built file itself, so
+  this never restarts it; a failed build prints its error and the last
+  good stylesheet stays.
 
 A rebuild that fails prints its error (``file:line``) and changes nothing:
 the last good build keeps serving until the next save. A good one swaps in:
@@ -37,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _di
+from . import _css, _di
 from ._app import App, Compiler, load_app
 from ._console import Console
 from ._errors import VukaError
@@ -98,6 +103,7 @@ class DevLoop:
         watcher: Watcher | None = None,
         clock: Callable[[], float] = time.monotonic,
         console: Console | None = None,
+        css: _css.Stylesheet | None = None,
     ):
         self.pages_dir = pages_dir
         self.app_dir = app_dir
@@ -106,7 +112,31 @@ class DevLoop:
         self.main_file = main_file
         self.clock = clock
         self.console = console or Console()
-        self.watcher = watcher or Watcher(lambda: watched(pages_dir, app_dir), clock=clock)
+        self.css = css
+        self.watcher = watcher or Watcher(lambda: watched(pages_dir, app_dir, self._css_inputs()), clock=clock)
+
+    def _css_inputs(self) -> list[Path]:
+        return self.css.inputs() if self.css is not None else []
+
+    def _css_output(self) -> Path | None:
+        return self.css.output if self.css is not None else None
+
+    def build_css(self, *, announce: bool = False) -> bool:
+        """Build the stylesheet, its error printed; whether it built (no
+        stylesheet: True). ``announce``: as a stage of its own, the
+        startup's ``building css… done`` line."""
+        if self.css is None:
+            return True
+        try:
+            if announce:
+                with self.console.stage("building", "css"):
+                    self.css.build()
+            else:
+                self.css.build()
+        except VukaError as e:
+            self.console.error(describe(e))
+            return False
+        return True
 
     # -- rebuilding ---------------------------------------------------
 
@@ -115,7 +145,7 @@ class DevLoop:
         changes = self.watcher.poll()
         if not changes:
             return None
-        p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file)
+        p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file, css=self._css_inputs())
         if p is None:
             return None
         with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
@@ -123,10 +153,17 @@ class DevLoop:
 
     def rebuild(self, app: App | None, p: Plan) -> Rebuild:
         r = Rebuild(plan=p, started=self.clock(), files=[display_path(f) for f in p.files])
+        if p.kind == "css" and app is not None:
+            # the app as it is: the engine reads the rebuilt file itself
+            if self.build_css():
+                r.app = app
+            return r
         providers = _di.registry.snapshot()
         try:
             if p.kind == "pages" and app is not None:
-                new = load_app(self.pages_dir, self.compile_ir, self.name, previous=app, changed=p.pages)
+                new = load_app(
+                    self.pages_dir, self.compile_ir, self.name, previous=app, changed=p.pages, css=self._css_output()
+                )
             else:
                 new = self.reimport()
             if p.kind == "restart" and self.main_file is not None:
@@ -136,6 +173,8 @@ class DevLoop:
             self.console.error(describe(e))
             return r
         r.app = new
+        if p.kind != "restart":
+            self.build_css()  # a page may use new class names; the app swaps in whatever it says
         r.restart = p.kind == "restart"
         r.engine = app is None or not same_manifest(app.manifest, new.manifest)
         return r
@@ -161,7 +200,7 @@ class DevLoop:
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
         try:
-            return load_app(self.pages_dir, self.compile_ir, self.name)
+            return load_app(self.pages_dir, self.compile_ir, self.name, css=self._css_output())
         except BaseException:
             for name in project_modules(self.app_dir):
                 if name != "__main__":
@@ -185,7 +224,7 @@ class DevLoop:
             changes = self.watcher.poll()
             if not changes:
                 continue
-            p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file)
+            p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file, css=self._css_inputs())
             if p is None:
                 continue
             with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):

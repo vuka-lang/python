@@ -50,6 +50,7 @@ def load_app(
     *,
     previous: App | None = None,
     changed: Collection[Path] = (),
+    css: Path | str | None = None,
 ) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
@@ -66,6 +67,9 @@ def load_app(
     The layouts under ``layouts/`` beside ``pages_dir`` compile too, and
     each page's layout chain and guards are checked: a layout or a guard
     no page can find, a field a layout reads that a page it wraps lacks.
+
+    ``css``, the built stylesheet's path (``_css.Stylesheet.output``), is
+    the manifest's ``css``: the engine links it from every page.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -128,7 +132,7 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains),
+        manifest=manifest_of(name, pages, layouts, chains, css=css),
         layouts=layouts,
         guards=guards,
         chains=chains,
@@ -141,10 +145,12 @@ def manifest_of(
     pages: list[_pages.Page],
     layouts: dict[str, _layouts.Layout] | None = None,
     chains: dict[str, tuple[str, ...]] | None = None,
+    *,
+    css: Path | str | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, when there are any."""
+    layouts, the endpoints and the stylesheet, when there are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -164,4 +170,6 @@ def manifest_of(
         m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
     if endpoints := _endpoints.manifest():
         m["endpoints"] = endpoints
+    if css is not None:
+        m["css"] = str(css)
     return m
