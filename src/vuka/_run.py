@@ -9,6 +9,7 @@ engine to exit. An engine that dies on its own is restarted with backoff.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -29,7 +30,7 @@ from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
 from ._pool import DEFAULT_WORKERS, resolve_workers
-from ._protocol import Connection
+from ._protocol import Connection, ConnectionClosed
 from ._watch import INTERVAL
 from ._worker import CAPS, Worker
 
@@ -545,6 +546,10 @@ def _stop_engine(proc: subprocess.Popen[bytes] | None, conn: Connection | None) 
         if conn is not None and not conn.closed.is_set():
             try:
                 conn.call("stop", {}, timeout=STOP_TIMEOUT)
+            except (ConnectionClosed, ConnectionError) as e:
+                # the engine closed the socket on its way out before its reply
+                # reached us: it stopped all the same, its exit is waited for below
+                logging.getLogger("vuka").debug("stop: %s; taken as the engine stopping", e)
             except Exception as e:  # noqa: BLE001
                 print(f"vuka: stop: {e}", file=sys.stderr, flush=True)
         if proc is not None and proc.poll() is None:

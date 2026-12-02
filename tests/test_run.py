@@ -224,6 +224,52 @@ def test_engine_restarted_after_a_crash(tmp_path):
     assert len(launches) == 2 and all("--host-sock" in line and "--manifest" in line for line in launches)
 
 
+def test_engine_closing_without_a_stop_reply_is_a_clean_stop(tmp_path):
+    import signal
+
+    env = _fake_app(tmp_path, crash=0)
+    env["FAKE_ENGINE_STOP_SILENT"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, str(tmp_path / "app.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    q = _lines(proc)
+    try:
+        _wait_line(q, "vuka: serving")
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=30) == 0
+        seen = _wait_line(q, "vuka: stopped", timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert not any("stop:" in line for line in seen), seen
+
+
+def test_stop_engine_takes_eof_as_stopped(capsys, caplog):
+    import logging
+
+    from vuka._protocol import ConnectionClosed
+    from vuka._run import _stop_engine
+
+    class Conn:
+        def __init__(self):
+            import threading
+
+            self.closed = threading.Event()
+
+        def call(self, method, params, timeout=None):
+            assert method == "stop"
+            self.closed.set()
+            raise ConnectionClosed("the engine's connection closed before the reply")
+
+        def close(self):
+            pass
+
+    with caplog.at_level(logging.DEBUG, logger="vuka"):
+        _stop_engine(None, Conn())
+    assert capsys.readouterr().err == ""
+    assert any("taken as the engine stopping" in r.getMessage() for r in caplog.records)
+
+
 def test_supervisor_gives_up(tmp_path, monkeypatch):
     env = _fake_app(tmp_path, crash=99)
     r = subprocess.run([sys.executable, str(tmp_path / "app.py")], env=env, capture_output=True, text=True, timeout=60)

@@ -6,7 +6,9 @@ manifest against --manifest, and the caps the SDK declares), reply
 With $FAKE_ENGINE_REQUESTS it first sends those request calls (endpoints)
 and writes the replies to $FAKE_ENGINE_REPLIES. Each
 launch is appended to $FAKE_ENGINE_LOG; $FAKE_ENGINE_CRASH launches (the
-first ones) exit with status 3 right after ready.
+first ones) exit with status 3 right after ready. With
+$FAKE_ENGINE_STOP_SILENT it closes the socket on stop without replying (an
+engine whose reply didn't get out before it exited) and exits 0.
 """
 
 import json
@@ -52,6 +54,9 @@ def main() -> int:
         if frame is None:
             return 0
         if frame.get("method") == "stop":
+            if os.environ.get("FAKE_ENGINE_STOP_SILENT"):
+                s.close()
+                return 0
             s.sendall(encode_frame({"id": frame["id"], "r": {}}))
             return 0
         if "method" in frame:
