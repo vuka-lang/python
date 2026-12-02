@@ -414,6 +414,63 @@ later without changing existing guards.
 An app using layouts or guards declares the `layouts` and `guards` caps in
 `ready`; an app using neither sends the manifest an older engine knows.
 
+## Template components
+
+**Template components** live in `components/` beside `pages/`: markup
+alone, stateless, rendered wherever a page (or another component) writes
+its tag. A component is named by its directory and its file
+(`components/card.vuka.html` is `components.Card`,
+`components/order-row.vuka.html` is `components.OrderRow`); its params are
+the names its markup reads, and `{children}` is where the caller's content
+renders.
+
+```html
+<!-- components/card.vuka.html -->
+<article class="card">
+  <h2>{post.title}</h2>
+  <button onClick={like(post.id)}>Like</button>
+  {children}
+</article>
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Board(vuka.Live):
+    posts: list = [{"id": 1, "title": "One", "body": "first"}]
+    likes: int = 0
+
+    def like(self, id: int):
+        self.likes += 1
+</script>
+
+<main>
+  <p class="likes">{likes}</p>
+  for _, p := range posts {
+    <components.Card key={p.id} post={p}>
+      <em>{p.body}</em>
+    </components.Card>
+  }
+</main>
+```
+
+A tag passes every param by name — `post={p}` reads the caller's scope,
+its loops included, as does the content between the tags. A component
+sees its args alone, never the page's state, and its events are the
+page's: `like` above is `Board.like`, and an event a component binds —
+through the components it calls — that a page rendering it lacks is a
+startup error naming the component's line. An unknown component, a
+missing or unknown argument, or content for a component without
+`{children}` are the compiler's errors, at the page's line, with the
+nearest name. The manifest carries the compiled components in
+`templates`; there is nothing to import or register in Python. In
+`--dev`, saving a component recompiles it and the pages calling it, as
+saving a page does.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
@@ -454,7 +511,7 @@ the CLI writes in `.vuka/`), and the engine links it from every page's
 ```
 
 A stylesheet importing `tailwindcss` is compiled by the Tailwind CLI, as
-a Go app's is: the classes the pages, the layouts and the project's
+a Go app's is: the classes the pages, the layouts, the components and the project's
 Python files use are built (hidden folders, virtualenvs, `node_modules`
 and `__pycache__` are left out). The vuka CLI finds Tailwind where it
 does for a Go app: `tailwindcss` on `PATH` (`brew install tailwindcss`,
@@ -695,6 +752,9 @@ platform wheel, and is skipped otherwise.
 `tests/test_e2e_layouts.py` does the same with `examples/shop`: layouts
 around its pages, guards passing, redirecting and refusing, over HTTP
 and a live navigation.
+`tests/test_e2e_templates.py` serves an app with a component in a loop
+with children, clicks an event bound inside it, and edits it under
+`--dev`.
 `tests/test_dev_e2e.py` runs a copy of the example with `--dev`, edits a
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
