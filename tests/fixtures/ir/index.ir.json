@@ -1,0 +1,54 @@
+{
+  "s": [
+    "<main class=\"counter\"><h1>Counter</h1><p class=\"count\">",
+    "</p><button class=\"one\"",
+    ">+1</button><button class=\"step\"",
+    ">+",
+    "</button><button class=\"reset\"",
+    ">reset</button><p><a href=\"/feed\">the feed</a> · <a href=\"/?step=10\">step 10</a></p></main>"
+  ],
+  "d": [
+    {
+      "t": "v",
+      "p": [
+        "count"
+      ],
+      "esc": "text"
+    },
+    {
+      "t": "send",
+      "event": "add",
+      "on": "click",
+      "args": [
+        {
+          "lit": 1
+        }
+      ]
+    },
+    {
+      "t": "send",
+      "event": "add",
+      "on": "click",
+      "args": [
+        {
+          "p": [
+            "step"
+          ]
+        }
+      ]
+    },
+    {
+      "t": "v",
+      "p": [
+        "step"
+      ],
+      "esc": "text"
+    },
+    {
+      "t": "send",
+      "event": "reset",
+      "on": "click",
+      "args": []
+    }
+  ]
+}

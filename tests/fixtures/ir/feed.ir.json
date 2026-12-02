@@ -1,0 +1,60 @@
+{
+  "s": [
+    "<section class=\"feed\"><h1>Feed</h1><form",
+    "><input name=\"text\" placeholder=\"say something\" autocomplete=\"off\"><button>post</button></form>",
+    "<p><a href=\"/\">the counter</a></p></section>"
+  ],
+  "d": [
+    {
+      "t": "submit",
+      "event": "post",
+      "on": "submit"
+    },
+    {
+      "t": "if",
+      "c": [
+        "items"
+      ],
+      "then": {
+        "s": [
+          "<ul>",
+          "</ul>"
+        ],
+        "d": [
+          {
+            "t": "for",
+            "over": [
+              "items"
+            ],
+            "as": "it",
+            "key": [
+              "id"
+            ],
+            "tree": {
+              "s": [
+                "<li>",
+                "</li>"
+              ],
+              "d": [
+                {
+                  "t": "v",
+                  "p": [
+                    "it",
+                    "text"
+                  ],
+                  "esc": "text"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "else": {
+        "s": [
+          "<p class=\"empty\">Nothing yet.</p>"
+        ],
+        "d": []
+      }
+    }
+  ]
+}
