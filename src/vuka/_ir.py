@@ -62,6 +62,13 @@ def events(tree: Any) -> Iterator[str]:
             yield value
 
 
+def awaits(tree: Any) -> Iterator[dict[str, Any]]:
+    """Every await node (``<ui.Await>``, ``<ui.Suspense>``) of a tree, outer ones first."""
+    for kind, value in _walk(tree, ()):
+        if kind == "await":
+            yield value
+
+
 def paths(tree: Any) -> Iterator[list[str]]:
     """Every state path a tree reads (loop variables' paths excluded)."""
     for kind, value in _walk(tree, ()):
@@ -109,6 +116,14 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     elif t == "for":
         yield from _path(d.get("over"), scope)
         yield from _walk(d.get("tree"), scope + (d.get("as"),))
+    elif t == "await":
+        # then and the fallback read the page's state; the error tree also
+        # its let variable (the error's message), which isn't a field
+        yield ("await", d)
+        yield from _walk(d.get("then"), scope)
+        yield from _walk(d.get("fallback"), scope)
+        let = d.get("let")
+        yield from _walk(d.get("error"), scope + ((let,) if isinstance(let, str) and let else ()))
     elif t in ("send", "submit"):
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
@@ -119,7 +134,9 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
 
 
 def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
-    """Every event the markup binds is a method, every path a field."""
+    """Every event the markup binds is a method, every path a field, and
+    every await names the class's deferred groups and fields."""
+    _check_awaits(spec, tree, display, markup)
     for ev in events(tree):
         if ev in spec.events:
             continue
@@ -144,6 +161,30 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         raise VukaError(
             f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} isn't a field of {spec.name}{hint}"
         )
+
+
+def _check_awaits(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
+    deferred = spec.deferred_fields()
+    for node in awaits(tree):
+        for g in node.get("groups") or []:
+            if g in spec.loaders:
+                continue
+            line = _line_of(markup, rf"<ui\.Await\b[^>]*\bkey\s*=\s*[\"'{{]\s*{re.escape(str(g))}\b")
+            where = f"{display}:{line}" if line else display
+            hint = did_you_mean(str(g), spec.loaders)
+            if not hint and g in spec.fields:
+                hint = f" ({g} is a field; defer it: {g}: vuka.Deferred[…], with a loader @vuka.loads(\"{g}\"))"
+            raise VukaError(f'{where}: <ui.Await key="{g}">: {spec.name} defers no group "{g}"{hint}')
+        for f in node.get("fields") or []:
+            if f in deferred:
+                continue
+            line = _line_of(markup, rf"<ui\.Suspense\b[^>]*\bfor\s*=\s*\{{[^}}]*\b{re.escape(str(f))}\b")
+            where = f"{display}:{line}" if line else display
+            if f in spec.fields:
+                why = f"{f} is a field of {spec.name}, but not a deferred one (declare it {f}: vuka.Deferred[…])"
+            else:
+                why = f"{f} isn't a deferred field of {spec.name}{did_you_mean(str(f), deferred)}"
+            raise VukaError(f"{where}: <ui.Suspense for={{{f}}}>: {why}")
 
 
 def _line_of(markup: str, pattern: str) -> int | None:

@@ -2,7 +2,8 @@
 
 The decorator validates the class when it runs and attaches a
 :class:`ComponentSpec`: the fields (server state, their kinds, their URL
-bindings), the events (public methods), the broadcast key and the topics.
+bindings, their deferred groups), the events (public methods), the
+deferred groups' loaders, the broadcast key and the topics.
 The worker uses the spec to build an instance from the engine's state, run
 a handler and serialize the instance back.
 """
@@ -23,10 +24,14 @@ from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import UrlBinding
+from ._fields import GROUP_NAME, DeferBinding, UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
 LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
+
+#: When a deferred group loads: once the page's live socket joins, or once
+#: its fallback scrolls near the viewport.
+WHEN = ("mount", "visible")
 
 #: Python types with a manifest kind of their own; anything else is "any".
 KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
@@ -85,6 +90,8 @@ class FieldSpec:
     url: str | None
     default: Any
     optional: bool
+    #: the deferred group the field loads with; None: not deferred
+    group: str | None = None
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": self.kind}
@@ -109,6 +116,61 @@ class EventSpec:
 
 
 @dataclass
+class LoaderSpec:
+    """A deferred group: its fields (in declaration order), its loader and when it loads."""
+
+    group: str
+    fields: list[str]
+    func: Any
+    when: str
+
+    def manifest(self) -> dict[str, Any]:
+        return {"fields": list(self.fields), "when": self.when}
+
+
+@dataclass(frozen=True)
+class LoadMark:
+    """What ``@vuka.loads`` leaves on a method."""
+
+    group: str
+    when: str
+
+
+def loads(group: str, *, when: str = "mount") -> Any:
+    """Mark the method loading the deferred group ``group``: ``@vuka.loads("orders")``.
+
+    The page renders without the group's fields (they hold their defaults,
+    the markup shows the fallback of the ``<ui.Await>``/``<ui.Suspense>``
+    around them); then the engine asks for the group and the method runs on
+    a fresh instance built from the page's state. What it sets on the
+    group's fields is patched into the page; anything else it changes is
+    dropped. ``when`` is ``"mount"`` (the default: once the page's live
+    socket joins) or ``"visible"`` (once the fallback scrolls near the
+    viewport). A loader may take provided services and ``vuka.Context``,
+    no arguments from the page; it is never an event. Loads of one page
+    run side by side, and beside its events.
+    """
+    if not isinstance(group, str) or not GROUP_NAME.match(group):
+        raise VukaError(f"@vuka.loads(group): the group's name must be an identifier, not {group!r}")
+    if when not in WHEN:
+        raise VukaError(
+            f'@vuka.loads("{group}", when={when!r}): when is "mount" or "visible"{did_you_mean(str(when), WHEN)}'
+        )
+
+    def mark(func: Any) -> Any:
+        if not isinstance(func, types.FunctionType):
+            raise VukaError(
+                f'@vuka.loads("{group}") marks a method (def or async def), not {type(func).__name__} {func!r}'
+            )
+        if inspect.isasyncgenfunction(func):
+            raise VukaError(f"{func.__qualname__} is an async generator; a loader is a def or an async def")
+        func.__vuka_loads__ = LoadMark(group, when)  # type: ignore[attr-defined]
+        return func
+
+    return mark
+
+
+@dataclass
 class ComponentSpec:
     cls: type
     name: str
@@ -128,6 +190,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the deferred groups, in the order of their first field
+    loaders: dict[str, LoaderSpec] = dataclasses.field(default_factory=dict)
 
     # -- instances ----------------------------------------------------
 
@@ -175,6 +239,18 @@ class ComponentSpec:
             raise HandlerError("unknown_event", f"{self.name} has no event {event!r}{did_you_mean(event, self.events)}")
         return ev.func
 
+    def loader(self, group: str) -> LoaderSpec:
+        """The group's loader; an unknown group raises ``unknown_group``."""
+        ld = self.loaders.get(group)
+        if ld is None:
+            raise HandlerError(
+                "unknown_group", f"{self.name} defers no group {group!r}{did_you_mean(group, self.loaders)}"
+            )
+        return ld
+
+    def deferred_fields(self) -> dict[str, FieldSpec]:
+        return {n: f for n, f in self.fields.items() if f.group is not None}
+
     def method(self, name: str) -> Any:
         """A lifecycle hook's function (``mount``, ``update``, ``info``)."""
         return _find_attr(self.cls, name)
@@ -188,6 +264,8 @@ class ComponentSpec:
         }
         if self.key is not None:
             out["key"] = {"const": self.key}
+        if self.loaders:
+            out["deferred"] = {g: ld.manifest() for g, ld in self.loaders.items()}
         return out
 
     def where(self) -> str:
@@ -272,6 +350,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
 
     fields = _fields_of(cls)
     events = _events_of(cls, fields)
+    loaders = _loaders_of(cls, fields)
 
     if subscribe is None:
         topics: tuple[str, ...] = ()
@@ -308,6 +387,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_mount=has_mount,
         has_info=has_info,
         has_update=has_update,
+        loaders=loaders,
     )
 
 
@@ -369,15 +449,19 @@ def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> Non
         )
 
 
-def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
-    """(base type, URL binding, optional) of a field annotation."""
+def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool, DeferBinding | None]:
+    """(base type, URL binding, optional, deferred group) of a field annotation."""
     url = None
+    deferred = None
+    # Annotated flattens nested Annotated, so every marker is in one list
     if typing.get_origin(tp) is Annotated:
         args = typing.get_args(tp)
         tp = args[0]
         for meta in args[1:]:
             if isinstance(meta, UrlBinding):
                 url = meta
+            elif isinstance(meta, DeferBinding):
+                deferred = meta
     optional = False
     origin = typing.get_origin(tp)
     if origin is Union or origin is types.UnionType:
@@ -386,7 +470,7 @@ def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
             optional = True
         if len(args) == 1:
             tp = args[0]
-    return tp, url, optional
+    return tp, url, optional, deferred
 
 
 def kind_of(tp: Any) -> str:
@@ -404,8 +488,13 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
     for fname, tp in hints.items():
         if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar:
             continue
-        base, url, optional = _unwrap(tp)
+        base, url, optional, deferred = _unwrap(tp)
         kind = kind_of(base)
+        if url is not None and deferred is not None:
+            raise VukaError(
+                f"{cls.__name__}.{fname} is both bound from the URL (vuka.Url) and deferred: a URL-bound field "
+                "is set before the page renders, so it can't load later (Go's E0323); drop one of the two"
+            )
         if url is not None and kind == "any":
             raise VukaError(
                 f"{cls.__name__}.{fname}: a vuka.Url field binds from the URL, so its type must be "
@@ -418,7 +507,60 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
             url=(url.name or fname) if url is not None else None,
             default=default,
             optional=optional,
+            group=(deferred.group or fname) if deferred is not None else None,
         )
+    return out
+
+
+def _loaders_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, LoaderSpec]:
+    """The deferred groups, in the order of their first field, each with its loader."""
+    name = cls.__name__
+    marked: dict[str, tuple[Any, LoadMark]] = {}  # by method name, subclasses last
+    for base in reversed(cls.__mro__):
+        if base in (Live, object):
+            continue
+        for mname, obj in vars(base).items():
+            if isinstance(obj, (staticmethod, classmethod)) and hasattr(obj.__func__, "__vuka_loads__"):
+                raise VukaError(f"{name}.{mname}: @vuka.loads marks a plain method, not a {type(obj).__name__}")
+            mark = getattr(obj, "__vuka_loads__", None) if isinstance(obj, types.FunctionType) else None
+            if mark is None:
+                marked.pop(mname, None)
+                continue
+            if mname in LIFECYCLE:
+                raise VukaError(f"{name}.{mname} is a lifecycle method, so it can't be a loader (@vuka.loads)")
+            marked[mname] = (obj, mark)
+
+    groups: dict[str, list[str]] = {}
+    for f in fields.values():
+        if f.group is not None:
+            groups.setdefault(f.group, []).append(f.name)
+
+    by_group: dict[str, tuple[str, Any, LoadMark]] = {}
+    for mname, (func, mark) in marked.items():
+        if mark.group not in groups:
+            raise VukaError(
+                f'{name}.{mname} is marked @vuka.loads("{mark.group}"), but {name} defers no group '
+                f'"{mark.group}"{did_you_mean(mark.group, groups)} (Go\'s E0325); defer a field into it: '
+                f"{mark.group}: vuka.Deferred[…] or Annotated[…, vuka.defer(\"{mark.group}\")]"
+            )
+        if mark.group in by_group:
+            raise VukaError(
+                f'{name}: the group "{mark.group}" has two loaders, {by_group[mark.group][0]} and {mname}; '
+                "a group loads with one method"
+            )
+        _check_arity(name, mname, func, 0, f"{mname}(self) (a loader takes no arguments from the page)")
+        by_group[mark.group] = (mname, func, mark)
+
+    out: dict[str, LoaderSpec] = {}
+    for group, members in groups.items():
+        got = by_group.get(group)
+        if got is None:
+            raise VukaError(
+                f"{name}.{members[0]} is deferred, and the group {group} has no loader (Go's E0324); "
+                f'mark its loader @vuka.loads("{group}")'
+            )
+        _, func, mark = got
+        out[group] = LoaderSpec(group=group, fields=members, func=func, when=mark.when)
     return out
 
 
@@ -430,7 +572,11 @@ def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
         for mname, obj in vars(base).items():
             if mname.startswith("_") or mname in LIFECYCLE:
                 continue
-            if isinstance(obj, (staticmethod, classmethod, property)) or not isinstance(obj, types.FunctionType):
+            if (
+                isinstance(obj, (staticmethod, classmethod, property))
+                or not isinstance(obj, types.FunctionType)
+                or hasattr(obj, "__vuka_loads__")  # a loader is never an event
+            ):
                 out.pop(mname, None)
                 continue
             if mname in fields:

@@ -10,7 +10,9 @@ Threads: a reader thread reads frames, completes our pending calls with
 their replies, and hands the engine's requests to a worker pool
 (``_pool``): ``workers`` threads, two calls of one session never running
 at once or out of arrival order, calls of different sessions side by
-side. With one worker every request runs in arrival order, one at a time.
+side. A ``load`` (a deferred group) is ordered behind nothing: it runs
+beside its session's other calls. With one worker every request runs in
+arrival order, one at a time.
 A handler returning a future (an ``async def`` handler, running on the
 event loop: ``_aio``) is answered when the future completes, from the
 thread completing it; its session stays held until then (``_pool.Deferred``),
@@ -219,7 +221,7 @@ class Connection:
         if fast is not None:
             self._answer(fid, lambda: fast(params))
             return
-        self._pool.submit(session_key(params), lambda: self._work(fid, method, params))
+        self._pool.submit(session_key(params, method), lambda: self._work(fid, method, params))
 
     def _reply(self, frame: dict[str, Any]) -> None:
         with self._plock:

@@ -85,7 +85,7 @@ class Context:
     ``session`` is the page's live session id, ``url`` its URL and
     ``params`` its path parameters (as the engine sent them for this call;
     absent ones are ``None`` / empty). ``call`` is ``"mount"``, ``"event"``,
-    ``"info"`` or ``"update"``; ``event`` the event's name on an event call,
+    ``"info"``, ``"update"`` or ``"load"`` (a deferred group's loader); ``event`` the event's name on an event call,
     else ``None``. ``dev`` is whether the app runs in development.
 
     A handler and a ``scope="call"`` provider may take it; a singleton or
@@ -390,6 +390,8 @@ class Graph:
                     g.plan(spec, spec.method(name))
             for ev in spec.events.values():
                 g.plan(spec, ev.func)
+            for ld in spec.loaders.values():
+                g.plan(spec, ld.func)
         return g
 
     def _missing(self, tp: Any) -> str:
@@ -498,6 +500,8 @@ class Graph:
         if not _aio.is_async(func):
             self._check_sync_handler(where, owner, slots)
         hook = {"mount": "mount(self)", "update": "update(self)", "info": "info(self, topic, data)"}.get(name)
+        if hasattr(func, "__vuka_loads__"):
+            hook, name = f"{name}(self) (a loader takes no arguments from the page)", "load"
         if hook is not None:
             n = 2 if name == "info" else 0
             positional = [p for p in wire if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]

@@ -1,4 +1,5 @@
-"""Field role markers: ``vuka.Url[T]``, and the reserved ``State`` / ``Prop``.
+"""Field role markers: ``vuka.Url[T]``, ``vuka.Deferred[T]`` / ``vuka.defer(group)``,
+and the reserved ``State`` / ``Prop``.
 
 A plain annotated field is server state. A marker changes a field's role;
 underneath it is ``typing.Annotated[T, marker]``, so ``T`` stays the type
@@ -7,6 +8,7 @@ an editor and a type checker see.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -45,6 +47,47 @@ class Url:
 
     def __repr__(self) -> str:
         return f"vuka.Url({self._name!r})"
+
+
+#: A deferred group's name: an identifier (Go's rule, ASCII).
+GROUP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+@dataclass(frozen=True)
+class DeferBinding:
+    """The ``Annotated`` metadata of a deferred field.
+
+    ``group`` is the deferred group the field loads with; ``None`` means
+    the field's own name.
+    """
+
+    group: str | None = None
+
+
+def defer(group: str) -> DeferBinding:
+    """The marker of a field deferred into the group ``group``.
+
+    ``total: Annotated[int, vuka.defer("orders")] = 0`` loads ``total``
+    with the group ``orders``, whose loader is the method marked
+    ``@vuka.loads("orders")``. Fields of one group load together.
+    """
+    if not isinstance(group, str) or not GROUP_NAME.match(group):
+        raise VukaError(f"vuka.defer(group): the group's name must be an identifier, not {group!r}")
+    return DeferBinding(group)
+
+
+class Deferred:
+    """Server state loaded after the page renders: ``orders: vuka.Deferred[list] = []``.
+
+    The field is deferred into the group of its own name; the class's
+    method marked ``@vuka.loads("orders")`` fills it. Until the load
+    completes the field holds its default, and the markup shows the
+    fallback of the ``<ui.Await>`` or ``<ui.Suspense>`` around it. Name
+    another group with ``Annotated[T, vuka.defer("group")]``.
+    """
+
+    def __class_getitem__(cls, tp: Any) -> Any:
+        return Annotated[tp, DeferBinding()]
 
 
 class State:

@@ -276,8 +276,17 @@ def _run(job: Job) -> Any:
         return None
 
 
-def session_key(params: Any) -> str | None:
-    """The call's ordering key: its ``session``, when it names one."""
+#: The engine's calls that aren't ordered behind their session's: a deferred
+#: group's ``load`` runs beside the session's events and its other loads
+#: (the engine applies the results in order under its session lock).
+UNORDERED = frozenset({"load"})
+
+
+def session_key(params: Any, method: str | None = None) -> str | None:
+    """The call's ordering key: its ``session``, when it names one (None for
+    an :data:`UNORDERED` method)."""
+    if method in UNORDERED:
+        return None
     if isinstance(params, dict):
         s = params.get("session")
         if isinstance(s, str) and s:
