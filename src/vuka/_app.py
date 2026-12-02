@@ -34,12 +34,14 @@ class App:
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards and layouts, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts and the kit, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if _ir.uses_kit([p.spec.ir for p in self.pages] + [lay.ir for lay in self.layouts.values()]):
+            out.append("kit")
         return out
 
 

@@ -113,6 +113,47 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    else:
+        yield from _node(d, scope)
+
+
+#: members of a node that hold neither paths, events nor trees
+_PLAIN = frozenset(("t", "component", "esc", "lit", "let", "name", "on"))
+
+
+def _node(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    """The events and paths of a node by its shape alone, whatever its type
+    (a call's args, a kit component's props and slots, nodes to come): a
+    tree (``s`` and ``d``) is walked, ``{"event": …}`` names an event,
+    ``{"p": […]}`` is a path, and a ``let`` binds a name for the ``tree``
+    beside it, as a loop's ``as`` does."""
+    if isinstance(x, list):
+        for e in x:
+            yield from _node(e, scope)
+        return
+    if not isinstance(x, dict):
+        return
+    if "s" in x and "d" in x:
+        yield from _walk(x, scope)
+        return
+    if isinstance(x.get("p"), list) and len(x) == 1:
+        yield from _path(x["p"], scope)
+        return
+    if isinstance(x.get("event"), str):
+        yield ("event", x["event"])
+    inner = scope + (x["let"],) if isinstance(x.get("let"), str) else scope
+    for k, v in x.items():
+        if k not in _PLAIN and k != "event":
+            yield from _node(v, inner if k == "tree" else scope)
+
+
+def uses_kit(tree: Any) -> bool:
+    """Whether a tree renders a component of the ui kit (a ``kit`` node)."""
+    if isinstance(tree, list):
+        return any(uses_kit(e) for e in tree)
+    if isinstance(tree, dict):
+        return tree.get("t") == "kit" or any(uses_kit(v) for v in tree.values())
+    return False
 
 
 # -- checking the IR against the class ------------------------------------
@@ -123,7 +164,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
     for ev in events(tree):
         if ev in spec.events:
             continue
-        line = _line_of(markup, rf"\bon[A-Za-z]+\s*=\s*\{{\s*{re.escape(ev)}\b")
+        line = _line_of(markup, rf"\bon[A-Za-z]*\s*=\s*\{{\s*{re.escape(ev)}\b")
         where = f"{display}:{line}" if line else display
         if ev in LIFECYCLE:
             why = f"{ev} is a lifecycle method, never an event"

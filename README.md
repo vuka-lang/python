@@ -414,6 +414,90 @@ later without changing existing guards.
 An app using layouts or guards declares the `layouts` and `guards` caps in
 `ready`; an app using neither sends the manifest an older engine knows.
 
+## The ui kit
+
+The vuka ui kit's components — `<ui.Button>`, `<ui.Card>`, `<ui.Badge>`,
+`<ui.Input>`, `<ui.Modal>`, `<ui.DataTable>` and the rest of
+[the kit](https://vuka-lang.github.io/ui/components#kit) — render on a
+Python page as they do on a Go page: the engine runs the kit's own Go
+components, and their HTML is a Go page's byte for byte. There is nothing
+to install or import; the stylesheet is linked for you.
+
+```html
+<!-- examples/kit/pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+PEOPLE = [{"id": i, "name": f"Person {i}", "role": ("admin", "editor", "viewer")[i % 3]} for i in range(1, 13)]
+SIZE = 5
+
+
+def page_of(n: int) -> dict:
+    return {"items": PEOPLE[(n - 1) * SIZE : n * SIZE], "total": len(PEOPLE), "page": n, "size": SIZE}
+
+
+@vuka.live("/")
+class Team(vuka.Live):
+    editing: bool = False
+    saved: int = 0
+    page: dict = page_of(1)
+
+    def edit(self):
+        self.editing = True
+
+    def close(self):
+        self.editing = False
+
+    def save(self):
+        self.saved += 1
+        self.editing = False
+
+    def go_to(self, n: int):
+        self.page = page_of(n)
+</script>
+
+<main>
+  <ui.Card>
+    <slot:title>Team</slot:title>
+    <slot:header><ui.Badge variant="info">{saved} saved</ui.Badge></slot:header>
+    <ui.DataTable page={page} onPage={go_to}>
+      <slot:column header="Name" let={p}>{p.name}</slot:column>
+      <slot:column header="Role" let={p}><ui.Badge soft>{p.role}</ui.Badge></slot:column>
+    </ui.DataTable>
+    <ui.Button id="edit" variant="primary" on={edit}>Edit team</ui.Button>
+  </ui.Card>
+  <ui.Modal ref="edit" title="Edit team" open={editing} onClose={close}>
+    <ui.Input name="name" label="Team name" value="Core"/>
+    <slot:footer>
+      <ui.Button variant="primary" on={save}>Save</ui.Button>
+    </slot:footer>
+  </ui.Modal>
+</main>
+```
+
+- **Props** are the attributes the Go docs list, set from the state or a
+  literal: `variant="primary"` (or `variant={ui.Primary}`), `open={editing}`,
+  a bare `soft` for true. A prop the component doesn't have, a variant it
+  has no constant for, or a string for a bool is a compile error at
+  startup, with the nearest name.
+- **Callbacks** — `on`, `onClose`, `onPage`, `onSearch`, `onSort` — take
+  one of the page's methods: `onClose={close}`, or with arguments
+  `on={remove(row.id)}`. The component calls it and your method runs,
+  given what the component passes (`onPage` the page number, which the
+  `n: int` annotation converts). A method the page doesn't have is a
+  startup error.
+- **Slots** fill the component's markup props: `<slot:title>`,
+  `<slot:footer>`, and one `<slot:column let={p}>` per table column, `p`
+  each row.
+- **What the kit does on its own** never calls Python: opening and closing
+  by `ref`, the modal's Escape and backdrop, a table paging its own `rows`
+  from the URL.
+- `ui.DataTable`'s `page` is a dict of `items`, `total`, `page` and `size`;
+  the pager's counts are worked out for you.
+
+A component of your own named `ui.X` (a `components/ui/button.vuka.html`)
+wins over the kit's. `vuka ir -kit` prints every component's props.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
