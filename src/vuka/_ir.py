@@ -109,6 +109,15 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     elif t == "for":
         yield from _path(d.get("over"), scope)
         yield from _walk(d.get("tree"), scope + (d.get("as"),))
+    elif t == "stream":
+        p = d.get("p")
+        if isinstance(p, list) and p:
+            yield ("stream", p[0])
+    elif t == "rows":
+        over = d.get("over")
+        if isinstance(over, list) and over:
+            yield ("stream", over[0])
+        yield from _walk(d.get("tree"), scope + (d.get("as"),))
     elif t in ("send", "submit"):
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
@@ -132,8 +141,27 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         else:
             why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
+    for kind, name in _walk(tree, ()):
+        if kind != "stream":
+            continue
+        f = spec.fields.get(name)
+        if f is None or f.kind != "stream":
+            line = _line_of(markup, rf"\b{re.escape(name)}\.Rows\(\)")
+            where = f"{display}:{line}" if line else display
+            what = "isn't a field" if f is None else f"is a {f.kind} field"
+            raise VukaError(
+                f"{where}: the markup ranges over {name}.Rows(), but {name} {what} of {spec.name}: "
+                f"declare it a stream, {name}: vuka.Stream[Row]"
+            )
     for p in paths(tree):
         root = p[0]
+        if root in spec.fields and spec.fields[root].kind == "stream":
+            line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
+            where = f"{display}:{line}" if line else display
+            raise VukaError(
+                f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} is a stream, whose rows the page "
+                f"keeps: range over {root}.Rows() as its element's only content"
+            )
         if root in spec.fields:
             continue
         line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")

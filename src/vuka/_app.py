@@ -34,12 +34,17 @@ class App:
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards and layouts, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts, streams and presence, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        kinds = {f.kind for p in self.pages for f in p.spec.fields.values()}
+        if "stream" in kinds:
+            out.append("streams")
+        if "presence" in kinds or any(p.spec.has_presence_diff for p in self.pages):
+            out.append("presence")
         return out
 
 

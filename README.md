@@ -104,10 +104,13 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
+    items: vuka.Stream[Item]       # rows the page keeps (see Streams)
+    online: vuka.Presence("lobby") # a topic's members (see Presence)
 
     def mount(self): ...           # optional: after the fields are bound
     def update(self): ...          # optional: the URL changed, the page kept
     def info(self, topic, data): ...   # optional: a broadcast arrived
+    def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
     def add(self, n: int): ...     # an event: a public method
 
 @vuka.guard                        # a check before a page mounts
@@ -137,7 +140,7 @@ without calling Python.
 
 **Events** are the class's public methods — every method not starting
 with `_`, except the lifecycle names `mount`, `update`, `info`, `key`,
-`subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
+`subscribe`, `unmount`, `track`, `untrack` and `presence_diff`. The markup binds them by name: `onClick={add(1)}`,
 `onClick={reset}`, `<form onSubmit={save}>`. Arguments are converted to
 the parameters' annotations (`int`, `float`, `str`, `bool`, `list[T]`,
 `dict[str, T]`, a dataclass); a form's submit arrives as one object of
@@ -637,6 +640,102 @@ class Weather(vuka.Live):
   instead (`asyncio.sleep`, an async driver or client).
 - Reserved: `vuka.spawn(coro)`, for a coroutine that outlives its call,
   is not in this version.
+
+## Streams and presence
+
+### Streams
+
+A list that grows while the page is open — a chat, a log, a feed — is a
+`vuka.Stream`: the engine sends its rows to the page and forgets them, so
+each event's reply carries the rows that changed, never the list, and the
+page costs the server the same with ten rows or ten thousand.
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live("/feed")
+class Feed(vuka.Live):
+    count: int = 0
+    messages: vuka.Stream[dict]          # rows keyed by "id"
+
+    def mount(self):
+        self.messages.insert(*load_recent())
+        self.count = 50
+
+    def post(self, form: dict):
+        row = save(form["text"])
+        self.count += 1
+        self.messages.insert(row)        # the reply carries this row alone
+
+    def remove(self, id: int):
+        self.count -= 1
+        self.messages.delete(id)         # …and this key alone
+</script>
+
+<ul class="log">
+  for _, m := range messages.Rows() {
+    <li key={m.id}>{m.text} <button onClick={remove(m.id)}>x</button></li>
+  }
+</ul>
+```
+
+In a handler the field queues operations, which apply in order:
+`insert(*rows)` (at the end; a row whose key the page shows is updated in
+place), `prepend(*rows)`, `insert_at(i, *rows)`, `delete(*keys)` (a key,
+or a row standing for its key), `reset(*rows)` (replace every row) and
+`limit(n, trim=None)`. A row is a dict or a dataclass with the stream's
+key. `vuka.Stream(key="uid", limit=200, trim="end")[Row]` sets the key
+path, the most rows the page keeps and the end the limit trims.
+
+The rows aren't the server's, so a handler can't read or count them: keep
+a count in a field beside the stream. The container is the loop over
+`messages.Rows()`, all its element holds, each row one element with a
+`key`; the compiler reports anything else (E0353, E0354, E0355), as it
+does for Go pages.
+
+### Presence
+
+A page joins a topic's members with `self.track(topic, key, **meta)` and
+leaves with `self.untrack(topic)`, or when it closes. A `vuka.Presence`
+field lists a topic's members, `[{"key": …, "metas": [meta, …]}, …]` by key
+(a meta per page tracking under it), filled by the engine as the page
+renders:
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live("/rooms/{room}", subscribe="room:{room}")
+class Room(vuka.Live):
+    room: vuka.Url[str] = "lobby"
+    user: vuka.Url[str] = ""
+    topic: str = ""
+    online: vuka.Presence(field="topic")   # or vuka.Presence("lobby")
+
+    def mount(self):
+        self.topic = f"room:{self.room}"
+        self.track(self.topic, self.user, name=self.user.title())
+
+    def presence_diff(self, topic, joins, leaves):
+        ...                                   # optional: who came and went
+</script>
+
+<ul class="online">
+  for _, p := range online {
+    <li key={p.key}>{p.key}</li>
+  }
+</ul>
+```
+
+Every page showing the list renders again when someone joins or leaves. A
+page subscribed to the topic also gets `presence_diff(self, topic, joins,
+leaves)`, each a dict of key → `{"metas": […]}`. The list is the engine
+process's: with several engines behind a relay, each lists the pages it
+serves, while the diffs reach every one. Handlers see the presence field
+as an empty list; it is the engine's, never state.
 
 ## v0 limits
 
