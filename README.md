@@ -425,12 +425,28 @@ exiting:
 
 ```console
 $ python app.py --dev
-vuka: serving counter on http://localhost:8080 (2 pages)
+vuka: compiling 2 pages… done (210ms)
+
+  vuka v0.1.0  dev — 2 pages  ready in 430ms
+
+  ➜  Local:   http://localhost:8080
+
 vuka: reloaded pages/index.vuka.html (43ms)
 vuka: pages/index.vuka.html:24: the markup binds the event nope, but Counter has no method nope
+vuka: restarting engine… (manifest changed) done (12ms)
 vuka: reloaded pages/index.vuka.html (41ms)
 vuka: reloaded labels.py (68ms)
 ```
+
+**The console**: on a terminal the engine's listen line and the SDK's
+own become one banner, printed once per process; an engine restarted at
+the same address prints nothing, at another one a single `➜  Local:` line.
+A stage past 0.3s shows in place with a `(n/m)` counter, past 1s as a
+heartbeat (`vuka: still compiling pages/index.vuka.html… 3s`), the way a
+slow rebuild does too; the engine's log lines lose their timestamps in
+development. Piped (or `TERM=dumb`), every line is plain and sequential —
+`vuka: serving counter on http://localhost:8080 (2 pages)` and the
+engine's lines as it wrote them. `NO_COLOR` turns colour off.
 
 **What is watched**: every `pages/**/*.vuka.html`, and every project
 module the app has imported — a module whose file is in the script's
