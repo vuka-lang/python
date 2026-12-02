@@ -165,16 +165,38 @@ class Plan:
     kind: str
     pages: frozenset[Path] = field(default_factory=frozenset)
     files: list[Path] = field(default_factory=list)
+    #: the app's settings files changed (``vuka.toml``, the --config file):
+    #: the engine restarts to resolve them again, whatever the rebuild
+    config: bool = False
 
 
-def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None, css: Collection[Path] = ()) -> Plan | None:
+def plan(
+    changes: Changes,
+    *,
+    pages_dir: Path,
+    main_file: Path | None,
+    css: Collection[Path] = (),
+    config: Collection[Path] = (),
+) -> Plan | None:
     """The rebuild a batch of changes needs, or None for none.
 
     A page added, removed or edited is a page rebuild. A project module
     edited or deleted is a module rebuild; one merely appearing in the
     watched set (newly imported) is not a change. The script is a restart.
     A batch changing only the stylesheet's files (``css``) is a css build.
+    A settings file changing (``config``: ``vuka.toml``, the ``--config``
+    file) marks the plan ``config``; alone, it is a ``"config"`` plan.
     """
+    settings = frozenset(Path(p).resolve() for p in config)
+    touched = sorted(p for p in changes.added | changes.removed | changes.modified if p in settings)
+    if touched:
+        rest = Changes(changes.added - settings, changes.removed - settings, changes.modified - settings)
+        p = plan(rest, pages_dir=pages_dir, main_file=main_file, css=css) if rest else None
+        if p is None:
+            return Plan("config", files=touched, config=True)
+        p.files = sorted(p.files + touched)
+        p.config = True
+        return p
     styles = frozenset(Path(p).resolve() for p in css)
     sheets = sorted(p for p in changes.added | changes.removed | changes.modified if p in styles)
     if sheets:

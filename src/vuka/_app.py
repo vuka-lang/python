@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _di, _endpoints, _guard, _ir, _layouts, _pages
+from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -51,6 +52,7 @@ def load_app(
     previous: App | None = None,
     changed: Collection[Path] = (),
     css: Path | str | None = None,
+    project: Path | None = None,
 ) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
@@ -70,6 +72,9 @@ def load_app(
 
     ``css``, the built stylesheet's path (``_css.Stylesheet.output``), is
     the manifest's ``css``: the engine links it from every page.
+
+    ``project`` is the app's folder, where its ``vuka.toml`` is: the
+    manifest declares the config sections (``vuka.config``) and the file.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -132,7 +137,7 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, config=_config.manifest_part(project)),
         layouts=layouts,
         guards=guards,
         chains=chains,
@@ -147,6 +152,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -172,4 +178,6 @@ def manifest_of(
         m["endpoints"] = endpoints
     if css is not None:
         m["css"] = str(css)
+    if config:
+        m.update(config)  # "config" and "config_file" (vuka.config)
     return m

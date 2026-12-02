@@ -38,7 +38,7 @@ from ._live import ComponentSpec
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "config")
 
 
 class Worker:

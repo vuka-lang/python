@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from . import _di, _markup, _run
+from . import config as _config
 from ._app import load_app
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
@@ -454,7 +455,7 @@ class TestApp:
             sys.path.insert(0, str(self.app_dir))
             self._added_path = True
         try:
-            app = load_app(self.pages_dir, CliCompiler(vuka_bin), self.name)
+            app = load_app(self.pages_dir, CliCompiler(vuka_bin), self.name, project=self.app_dir)
             self._tmp = Path(tempfile.mkdtemp(prefix="vkt"))
             sock_path = self._tmp / "host.sock"
             if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
@@ -476,7 +477,6 @@ class TestApp:
             # the app's services, as vuka.run builds them: eager singletons now, torn down at close
             worker = Worker(app.components, container=_run._container(app), dev=self.dev, guards=app.guards)
             self._container = worker.container
-            self._container.start()
             self._conn = Connection(
                 sock,
                 worker.handle,
@@ -492,6 +492,9 @@ class TestApp:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            _config.apply(res.get("config") if isinstance(res, dict) else None)
+            # eager singletons, once the app's settings are resolved (vuka.config)
+            self._container.start()
             addr = res.get("addr") if isinstance(res, dict) else None
             if not isinstance(addr, str) or ":" not in addr:
                 raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
