@@ -426,6 +426,7 @@ An app using layouts or guards declares the `layouts` and `guards` caps in
 | worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS` | `min(8, os.cpu_count())` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the build artifact (see [Deploying](#deploying-python-apppy-build)) | `VUKA_BUILD` | `auto` |
 
 Startup is the compile step: every header runs (each `@vuka.live`
 validating its class), every markup compiles, and the markup is checked
@@ -471,6 +472,56 @@ the stylesheet (or a `.css` beside it, or in `styles/`), a page, a layout
 or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
+
+### Deploying: `python app.py build`
+
+`python app.py build` compiles the app ahead of time, so the server it
+is deployed to needs neither the compiler nor Tailwind:
+
+```console
+$ python app.py build
+vuka: built counter into .vuka/build (d912c691d546)
+```
+
+The script runs up to `vuka.run()` as it does to serve (so the guards,
+providers and endpoints it imports register), then every page and layout
+compiles and the stylesheet builds, minified, into `.vuka/build/`:
+
+| file | what it holds |
+|---|---|
+| `manifest.json` | the app's manifest, as the engine takes it |
+| `app.css` | the built stylesheet, when the app has one |
+| `build.json` | the build's hash, a digest of each input, the SDK and compiler versions, and each markup's compiled form |
+
+The hash covers every `.vuka.html`, `.py` and `.css` file of the app's
+folder (pages, layouts, components, error pages, modules, stylesheets),
+`vuka.toml`, the files of `islands/` when there is one, the SDK's version
+and the compiler the wheel bundles. Hidden folders, virtualenvs,
+`node_modules` and `__pycache__` are left out, as `.vuka/` itself is. The
+folder is written whole and swapped in, so a failed build leaves the last
+one in place, and `.vuka/` is git-ignored.
+
+Outside development, `vuka.run()` hashes the same inputs. When they match
+the artifact, the pages come from it and its stylesheet is linked: `VUKA_BIN`
+isn't looked up. The pages' Python still runs as it always does and every
+startup check (events, fields, layouts, guards, providers) runs against
+the artifact. Development never reads the artifact.
+
+| `VUKA_BUILD` | the artifact is |
+|---|---|
+| `auto` (default) | used when fresh; when stale, a warning names what changed and the app compiles as without one; when missing, the app compiles |
+| `required` | used when fresh; missing or stale, `vuka.run()` exits with status 1 |
+| `off` | ignored |
+
+A deployment builds in its image (or CI) and sets `VUKA_BUILD=required`,
+so an image whose sources drifted from its artifact fails at startup
+instead of serving pages it didn't build:
+
+```dockerfile
+RUN python app.py build
+ENV VUKA_BUILD=required
+CMD ["python", "app.py"]
+```
 
 ### Development: the dev loop
 
@@ -703,6 +754,10 @@ serving), fixes it and edits a module it imports.
 the page links the built stylesheet and serves it (plain CSS, and
 Tailwind when `tailwindcss` is on `PATH`), and `--dev` swaps an edited one
 in.
+`tests/test_build_e2e.py` builds copies of both examples with
+`python app.py build` and serves them from the artifact with `VUKA_BIN`
+pointing nowhere, then edits a page: refused with `VUKA_BUILD=required`,
+compiled with a warning otherwise.
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped

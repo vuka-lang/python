@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _css, _di
+from . import _aio, _build, _css, _di
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
@@ -142,6 +142,15 @@ def _binary(env: str, given: str | None, what: str) -> str:
     )
 
 
+def _binary_or_exit(env: str, what: str) -> str:
+    """:func:`_binary`, or the problem printed and exit status 1."""
+    try:
+        return _binary(env, None, what)
+    except VukaError as e:
+        print(f"vuka: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
+
+
 def _go_bins() -> list[Path]:
     """Where ``go install`` puts binaries: $GOBIN, else $GOPATH/bin, else ~/go/bin."""
     gobin = os.environ.get("GOBIN")
@@ -203,16 +212,24 @@ def run(
         if len(os.environ.get(LIVE_KEY_ENV, "")) < 32:
             os.environ[LIVE_KEY_ENV] = secrets.token_hex(32)  # the engines inherit it
     name = name or base.name or "app"
+    if _build.requested():
+        _build.main(base, pages_dir, name, _binary_or_exit(VUKA_ENV, "vuka"))
+        return
     try:
         n_workers = resolve_workers(workers)
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
-        vuka_bin = _binary(VUKA_ENV, None, "vuka")
+        prebuilt = None if dev else _build.prebuilt(base, pages_dir)
     except VukaError as e:
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
-    compiler = CliCompiler(vuka_bin)
     console = Console(dev=dev)
-    css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
+    if prebuilt is not None:
+        compiler: Any = prebuilt
+        css = None
+    else:
+        vuka_bin = _binary_or_exit(VUKA_ENV, "vuka")
+        compiler = CliCompiler(vuka_bin)
+        css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
     loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css) if dev else None
     if loop is not None:
         loop.build_css(announce=True)  # a failure prints; the next good build is linked as it lands
@@ -224,8 +241,10 @@ def run(
             print(f"vuka: {e}", file=sys.stderr, flush=True)
             raise SystemExit(1) from None
     try:
-        with console.compiling(pages_dir, compiler) as counted:
-            app = load_app(pages_dir, counted, name, css=css.output if css is not None else None)
+        verb = "loading" if prebuilt is not None else "compiling"
+        with console.compiling(pages_dir, compiler, verb) as counted:
+            sheet = prebuilt.css if prebuilt is not None else css.output if css is not None else None
+            app = load_app(pages_dir, counted, name, css=sheet)
     except Exception as e:
         if loop is None:
             if not isinstance(e, VukaError):
