@@ -416,6 +416,38 @@ engine `stop`; the engine closes the live pages and exits, and so does
 the app. An engine that exits on its own is restarted, after 0.5s, 1s
 and 2s; after three failed restarts in a row the app exits with status 1.
 
+### Styles: app.css and Tailwind
+
+A stylesheet beside the script — `app.css`, else `styles/app.css`, the
+files a Go vuka app uses — is the app's: the SDK builds it with the vuka
+CLI's `vuka css` into `.vuka/css/app.css` (git-ignored by a `.gitignore`
+the CLI writes in `.vuka/`), and the engine links it from every page's
+`<head>`.
+
+```css
+/* app.css */
+@import "tailwindcss";
+```
+
+A stylesheet importing `tailwindcss` is compiled by the Tailwind CLI, as
+a Go app's is: the classes the pages, the layouts and the project's
+Python files use are built (hidden folders, virtualenvs, `node_modules`
+and `__pycache__` are left out). The vuka CLI finds Tailwind where it
+does for a Go app: `tailwindcss` on `PATH` (`brew install tailwindcss`,
+or Tailwind's standalone binary), else `node_modules/.bin/tailwindcss` in
+the project; neither Node nor npm is needed with the standalone binary.
+A stylesheet without that import is plain CSS, copied as it is, and
+needs no Tailwind.
+
+The stylesheet builds once at startup (minified outside development) and
+a failure exits with status 1, as a compile error does. Outside
+development pages link `/_vuka/app.css?v=<content tag>`, served immutable.
+In development pages inline it, and the dev loop builds it again whenever
+the stylesheet (or a `.css` beside it, or in `styles/`), a page, a layout
+or a module changes; open pages swap the new one in without a reload,
+and the engine isn't restarted for it. A failed build prints its error
+and the last good stylesheet stays.
+
 ### Development: the dev loop
 
 `python app.py --dev` (or `VUKA_DEV=1`) runs the app in development: the
@@ -586,6 +618,10 @@ and a live navigation.
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
 serving), fixes it and edits a module it imports.
+`tests/test_css_e2e.py` serves a copy of the example with an `app.css`:
+the page links the built stylesheet and serves it (plain CSS, and
+Tailwind when `tailwindcss` is on `PATH`), and `--dev` swaps an edited one
+in.
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
