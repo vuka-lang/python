@@ -7,18 +7,17 @@ so a frame carrying ``method`` is the peer's request and one without is a
 reply to one of ours.
 
 Threads: a reader thread reads frames, completes our pending calls with
-their replies, and hands the engine's requests to a single worker thread.
-The worker runs them one at a time, in arrival order — v0's concurrency
-model: handlers never run concurrently, so a page's code needs no locks.
-(Host handlers are stateless between calls, so a later version can run a
-pool of workers or processes behind the same protocol.) Writes are
-serialized by a lock; a reply may go out while a call of ours waits.
+their replies, and hands the engine's requests to a worker pool
+(``_pool``): ``workers`` threads, two calls of one session never running
+at once or out of arrival order, calls of different sessions side by
+side. With one worker every request runs in arrival order, one at a time.
+Writes are serialized by a lock; a reply may go out while a call of ours
+waits.
 """
 
 from __future__ import annotations
 
 import json
-import queue
 import socket
 import struct
 import sys
@@ -28,6 +27,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ._errors import HandlerError, ProtocolError, RemoteError
+from ._pool import Pool, session_key
 
 MAX_FRAME = 64 << 20
 
@@ -116,7 +116,7 @@ class _Pending:
                 traceback.print_exc()
 
 
-#: handle(method, params) -> result; runs on the worker thread.
+#: handle(method, params) -> result; runs on a worker thread.
 Handler = Callable[[str, Any], Any]
 
 
@@ -130,6 +130,7 @@ class Connection:
         *,
         immediate: dict[str, Callable[[Any], Any]] | None = None,
         error_message: Callable[[BaseException], str] | None = None,
+        workers: int = 1,
     ):
         self._sock = sock
         self._rfile = sock.makefile("rb")
@@ -140,19 +141,19 @@ class Connection:
         self._plock = threading.Lock()
         self._next_id = 0
         self._pending: dict[int, _Pending] = {}
-        self._jobs: queue.SimpleQueue[tuple[int, str, Any] | None] = queue.SimpleQueue()
+        self._pool = Pool(workers)
         self.closed = threading.Event()
         self.close_reason: BaseException | None = None
         self._reader = threading.Thread(target=self._read_loop, name="vuka-reader", daemon=True)
-        self._worker = threading.Thread(target=self._work_loop, name="vuka-worker", daemon=True)
 
     def start(self) -> Connection:
-        self._worker.start()
+        self._pool.start()
         self._reader.start()
         return self
 
     def on_worker_thread(self) -> bool:
-        return threading.current_thread() is self._worker
+        """Whether the caller is one of this connection's workers: running an engine request."""
+        return self._pool.on_worker_thread()
 
     # -- our requests -----------------------------------------------------
 
@@ -213,7 +214,7 @@ class Connection:
         if fast is not None:
             self._answer(fid, lambda: fast(params))
             return
-        self._jobs.put((fid, method, params))
+        self._pool.submit(session_key(params), lambda: self._work(fid, method, params))
 
     def _reply(self, frame: dict[str, Any]) -> None:
         with self._plock:
@@ -226,17 +227,12 @@ class Connection:
         else:
             p.finish(frame.get("r"), None)
 
-    def _work_loop(self) -> None:
-        while True:
-            job = self._jobs.get()
-            if job is None:
-                return
-            fid, method, params = job
-            handler = self._handler
-            if handler is None:
-                self._send_reply(fid, None, HandlerError("unknown_method", f"no method {method}"))
-                continue
-            self._answer(fid, lambda h=handler, m=method, a=params: h(m, a))
+    def _work(self, fid: int, method: str, params: Any) -> None:
+        handler = self._handler
+        if handler is None:
+            self._send_reply(fid, None, HandlerError("unknown_method", f"no method {method}"))
+            return
+        self._answer(fid, lambda: handler(method, params))
 
     def _answer(self, fid: int, run: Callable[[], Any]) -> None:
         try:
@@ -277,7 +273,7 @@ class Connection:
             pending, self._pending = self._pending, {}
         for p in pending.values():
             p.finish(None, ConnectionClosed("the engine's connection closed before the reply"))
-        self._jobs.put(None)
+        self._pool.close()
         try:
             self._sock.close()
         except OSError:

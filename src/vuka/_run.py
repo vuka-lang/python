@@ -27,6 +27,7 @@ from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
+from ._pool import DEFAULT_WORKERS, resolve_workers
 from ._protocol import Connection
 from ._watch import INTERVAL
 from ._worker import CAPS, Worker
@@ -72,9 +73,11 @@ def publish(topic: str, data: Any = None, *, timeout: float = 10.0) -> None:
     Each subscribed page's ``info(self, topic, data)`` runs and the page
     re-renders. Callable from anywhere: a handler, a thread, a timer. It
     waits up to ``timeout`` seconds for the engine to be serving (so a
-    thread started before ``vuka.run()`` works). From an event handler the
-    publish is sent without waiting for the engine's reply, since the
-    engine may need this same worker to answer the broadcast's ``info``.
+    thread started before ``vuka.run()`` works). From a handler (any
+    worker thread) the publish is sent without waiting for the engine's
+    reply: the broadcast's ``info`` for the publishing page's own session
+    is ordered behind the running call, and the other workers may all be
+    waiting the same way, so waiting could deadlock with any pool size.
     """
     if not isinstance(topic, str) or not topic:
         raise TypeError(f"vuka.publish: a topic is a non-empty string, not {topic!r}")
@@ -164,6 +167,7 @@ def run(
     addr: str | None = None,
     dev: bool | None = None,
     name: str | None = None,
+    workers: int | None = None,
 ) -> None:
     """Serve the app: every page under ``pages/`` (beside the script), live.
 
@@ -172,7 +176,10 @@ def run(
     engine's development behaviours and the dev loop, which rebuilds the
     app as its files change (``--dev`` on the command line, or
     ``$VUKA_DEV``); ``name`` is the app's name, the page title (default:
-    the script's folder name). Startup problems print with their file and
+    the script's folder name); ``workers`` is how many threads run the
+    page calls (``$VUKA_WORKERS``, default ``min(8, cpu count)``): calls of
+    one session run one at a time in arrival order, calls of different
+    sessions side by side. Startup problems print with their file and
     line and exit with status 1 (in development the app waits for a fix
     instead); Ctrl-C stops the engine and returns.
     """
@@ -189,6 +196,7 @@ def run(
             os.environ[LIVE_KEY_ENV] = secrets.token_hex(32)  # the engines inherit it
     name = name or base.name or "app"
     try:
+        n_workers = resolve_workers(workers)
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
         vuka_bin = _binary(VUKA_ENV, None, "vuka")
     except VukaError as e:
@@ -214,7 +222,7 @@ def run(
             _reexec()
         assert r.app is not None
         app = r.app
-    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop)
+    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers)
     code = sup.run()
     if code == REEXEC:
         if sup.pinned:
@@ -251,12 +259,22 @@ class Supervisor:
     swaps a rebuilt app in (see :meth:`_swap`).
     """
 
-    def __init__(self, app: App, engine: str, *, addr: str | None, dev: bool, loop: DevLoop | None = None):
+    def __init__(
+        self,
+        app: App,
+        engine: str,
+        *,
+        addr: str | None,
+        dev: bool,
+        loop: DevLoop | None = None,
+        workers: int = DEFAULT_WORKERS,
+    ):
         self.app = app
         self.engine = engine
         self.addr = addr
         self.dev = dev
         self.loop = loop
+        self.workers = workers
         self.worker = Worker(app.components)
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
@@ -392,6 +410,7 @@ class Supervisor:
             self.worker.handle,
             immediate={"unmount": lambda _p: {}},  # fire-and-forget: answered off the worker
             error_message=self._error_message,
+            workers=self.workers,
         ).start()
         try:
             res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": list(CAPS)}, timeout=READY_TIMEOUT)
@@ -436,7 +455,9 @@ class Supervisor:
                 self.loop.console.error(f"vuka: {e}")
                 return
         else:
-            # the same manifest: the engine keeps serving, the worker takes the new classes
+            # the same manifest: the engine keeps serving, the worker takes the new
+            # classes (one assignment: a call running now finishes with the class it
+            # looked up, every later one looks up the new)
             self.app = r.app
             self.worker.components = r.app.components
         self.loop.reloaded(r)
