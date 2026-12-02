@@ -28,6 +28,9 @@ request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
 ``layouts/`` beside ``pages/`` for the markup around them.
+
+Any of the functions the app hands over — handlers, endpoints, guards,
+providers — may be an ``async def``; it runs on the SDK's event loop.
 """
 
 from __future__ import annotations
@@ -79,4 +82,7 @@ def __getattr__(name: str) -> Any:
         from ._fields import Prop
 
         Prop.__class_getitem__(None)
+    if name == "spawn":
+        # reserved: a coroutine run on the event loop beyond the call that started it
+        raise VukaError("vuka.spawn is reserved: background coroutines aren't in this version")
     raise AttributeError(f"module 'vuka' has no attribute {name!r}")

@@ -282,7 +282,7 @@ def test_unprovided_provider_parameter():
         ("def f():\n    return 1\n", "no return annotation; it names the type provided: def f(deps…) -> Type"),
         ("def f() -> int:\n    return 1\n", "it provides int; a provided type is a class of the app's"),
         ("def f(*xs) -> Database: ...\n", "*xs has no type to inject"),
-        ("async def f() -> Database: ...\n", "not async"),
+        ("async def f():\n    yield 1\n", "no return annotation"),
     ],
 )
 def test_invalid_constructor_shapes(src, want):

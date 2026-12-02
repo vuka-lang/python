@@ -19,15 +19,29 @@ The pieces:
   value held by a longer-lived one, every handler's injected parameters
   provided. It caches each handler's call plan.
 - :class:`Container` — a graph's built values: singletons (one per
-  process, built under a per-provider lock), worker values (one per
-  thread, keyed by ``threading.get_ident()``) and the teardown list in
-  construction order. A rebuilt app's container adopts the values whose
-  providers didn't change and tears the others down.
+  process), worker values (one per thread, keyed by
+  ``threading.get_ident()``) and the teardown list in construction order.
+  A value being built is claimed with a future its other askers wait on —
+  a worker thread blocking on it, a coroutine awaiting it — so no thread
+  holds a lock while a constructor runs. A rebuilt app's container adopts
+  the values whose providers didn't change and tears the others down.
 - :class:`override` — test replacements, looked up before the container.
+
+**Async providers** (``async def``, or an async generator for one with
+teardown) are built on the event loop (``vuka._aio``). An ``async def``
+handler resolves its services there, awaiting each (:meth:`Container.acall`);
+a plain handler resolves them on its worker thread, which waits for an
+async singleton or worker value the one time it is built. A plain handler
+depending — through any chain — on an async ``scope="call"`` provider
+would block its worker on every call, so it is a startup error. Async
+teardowns run on the loop, in the one reverse construction order with the
+sync ones.
 """
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import dataclasses
 import enum
 import functools
@@ -37,11 +51,21 @@ import sys
 import threading
 import types
 import typing
-from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _live
+from . import _aio, _live
 from ._errors import VukaError, did_you_mean
 
 #: A provider's lifetimes, shortest first.
@@ -170,11 +194,14 @@ class Provider:
     type: type
     scope: str
     eager: bool
+    #: a generator (sync or async) yielding its value, with teardown after
     generator: bool
     module: str
     qualname: str
     file: str
     line: int
+    #: an ``async def`` (or async generator): built on the event loop
+    asynchronous: bool = False
 
     @property
     def key(self) -> tuple[str, str]:
@@ -252,6 +279,11 @@ def provide(func: Any = None, *, scope: str = "singleton", eager: bool = False) 
     exception at the ``yield``) or at shutdown (worker and singleton
     values, in reverse construction order). Annotate it with the value's
     type or ``Iterator[T]``.
+
+    A provider may be an ``async def`` (an async generator, ``AsyncIterator[T]``,
+    for teardown): it is built and torn down on the event loop. A plain
+    handler may depend on an async singleton or worker value (built once),
+    not on an async ``scope="call"`` one — that is a startup error.
     """
     if func is None:
         return lambda f: provide(f, scope=scope, eager=eager)
@@ -261,8 +293,6 @@ def provide(func: Any = None, *, scope: str = "singleton", eager: bool = False) 
     shape = f"def {getattr(func, '__name__', 'name')}(deps…) -> Type"
     if not isinstance(func, types.FunctionType):
         raise VukaError(f"{where}: @vuka.provide on {name}: a provider is a plain function: {shape}")
-    if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func):
-        raise VukaError(f"{where}: @vuka.provide on {name}: providers are plain functions, not async: {shape}")
     if scope not in SCOPES:
         raise VukaError(
             f"{where}: @vuka.provide on {name}: scope is "
@@ -278,7 +308,8 @@ def provide(func: Any = None, *, scope: str = "singleton", eager: bool = False) 
                 f"{where}: @vuka.provide on {name}: *{p.name} has no type to inject; "
                 f"a provider's parameters are its dependencies: {shape}"
             )
-    generator = inspect.isgeneratorfunction(func)
+    asynchronous = _aio.is_async(func)
+    generator = inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func)
     try:
         ret = _return_annotation(func)
     except Exception as e:  # noqa: BLE001 — an annotation that doesn't evaluate
@@ -286,7 +317,8 @@ def provide(func: Any = None, *, scope: str = "singleton", eager: bool = False) 
     if ret is _NONE:
         raise VukaError(f"{where}: @vuka.provide on {name}: no return annotation; it names the type provided: {shape}")
     ret = _strip(ret)
-    if generator and typing.get_origin(ret) in (Iterator, Generator, Iterable) and typing.get_args(ret):
+    iterables = (AsyncIterator, AsyncGenerator, AsyncIterable) if asynchronous else (Iterator, Generator, Iterable)
+    if generator and typing.get_origin(ret) in iterables and typing.get_args(ret):
         ret = typing.get_args(ret)[0]
     if (
         not isinstance(ret, type)
@@ -310,6 +342,7 @@ def provide(func: Any = None, *, scope: str = "singleton", eager: bool = False) 
             qualname=func.__qualname__,
             file=code.co_filename,
             line=code.co_firstlineno,
+            asynchronous=asynchronous,
         )
     )
     return func
@@ -462,6 +495,8 @@ class Graph:
                 raise VukaError(f"{where}: {owner}'s parameter {prm.name}: {self._missing(tp)}")
             slots.append((prm, None))
             wire.append(prm)
+        if not _aio.is_async(func):
+            self._check_sync_handler(where, owner, slots)
         hook = {"mount": "mount(self)", "update": "update(self)", "info": "info(self, topic, data)"}.get(name)
         if hook is not None:
             n = 2 if name == "info" else 0
@@ -478,6 +513,24 @@ class Graph:
         ev = spec.events.get(name)
         params = [p for p in ev.params if p.name in {w.name for w in wire}] if ev is not None else []
         return Plan(func, slots, _live.EventSpec(name, func, params))
+
+    def _check_sync_handler(self, where: str, owner: str, slots: list[tuple[inspect.Parameter, Any]]) -> None:
+        """A plain handler can't depend on an async call-scoped value: it would
+        block its worker thread on the event loop on every call."""
+        for prm, tp in slots:
+            if tp is None or tp is Context:
+                continue
+            root = self.providers[tp]
+            for t in sorted(self.closure[root], key=_tname):
+                q = self.providers[t]
+                if q.scope == "call" and q.asynchronous:
+                    via = "" if q is root else f" (through {_tname(tp)})"
+                    raise VukaError(
+                        f"{where}: {owner} is a plain def but its parameter {prm.name} needs {_tname(t)}{via}, "
+                        f'which {q.label()} builds with async def for every call (scope="call"); a plain handler '
+                        "would block its worker on the event loop each call: make the handler async def, "
+                        "or the provider a plain def"
+                    )
 
 
 def _scope_name(scope: str) -> str:
@@ -583,30 +636,59 @@ class override:
 _Key = tuple[Provider, "int | None"]
 
 
+#: a generator provider's live generator: sync, or async (torn down on the loop)
+_Gen = Generator[Any, Any, Any] | AsyncGenerator[Any, Any]
+
+
 class CallScope:
     """One call's values: call-scoped ones and their teardowns."""
 
     def __init__(self, ctx: Context):
         self.ctx = ctx
         self.values: dict[Provider, Any] = {}
-        self.gens: list[tuple[Provider, Generator[Any, Any, Any]]] = []
+        self.gens: list[tuple[Provider, _Gen]] = []
 
     def close(self, exc: BaseException | None) -> None:
         """Tear the call's values down, last built first. With the call's
         exception, each generator gets it at its ``yield``; without, the
-        first teardown error raises once all have run."""
+        first teardown error raises once all have run. (An async generator's
+        teardown runs on the event loop, waited for.)"""
         first: BaseException | None = None
         for p, gen in reversed(self.gens):
             try:
-                _finish(p, gen, exc)
-            except Exception as e:  # noqa: BLE001
-                if exc is None and first is None:
-                    first = e
+                if isinstance(gen, Generator):
+                    _finish(p, gen, exc)
                 else:
-                    print(f"vuka: tearing down {p.label()}: {type(e).__name__}: {e}", file=sys.stderr)
+                    _aio.run(_afinish(p, gen, exc))
+            except Exception as e:  # noqa: BLE001
+                first = self._failed(p, e, exc, first)
         self.gens.clear()
         if first is not None:
             raise first
+
+    async def aclose(self, exc: BaseException | None) -> None:
+        """:meth:`close` on the event loop: async teardowns awaited."""
+        first: BaseException | None = None
+        for p, gen in reversed(self.gens):
+            try:
+                if isinstance(gen, Generator):
+                    _finish(p, gen, exc)
+                else:
+                    await _afinish(p, gen, exc)
+            except Exception as e:  # noqa: BLE001
+                first = self._failed(p, e, exc, first)
+        self.gens.clear()
+        if first is not None:
+            raise first
+
+    @staticmethod
+    def _failed(
+        p: Provider, e: Exception, exc: BaseException | None, first: BaseException | None
+    ) -> BaseException | None:
+        if exc is None and first is None:
+            return e
+        print(f"vuka: tearing down {p.label()}: {type(e).__name__}: {e}", file=sys.stderr)
+        return first
 
 
 def _finish(p: Provider, gen: Generator[Any, Any, Any], exc: BaseException | None) -> None:
@@ -625,16 +707,33 @@ def _finish(p: Provider, gen: Generator[Any, Any, Any], exc: BaseException | Non
     raise VukaError(f"{p.where()}: the provider {p.qualname} yielded twice; a provider yields its value once")
 
 
+async def _afinish(p: Provider, gen: AsyncGenerator[Any, Any], exc: BaseException | None) -> None:
+    try:
+        if exc is None:
+            await gen.__anext__()
+        else:
+            await gen.athrow(exc)
+    except StopAsyncIteration:
+        return
+    except BaseException as e:
+        if e is exc:
+            return
+        raise
+    await gen.aclose()
+    raise VukaError(f"{p.where()}: the provider {p.qualname} yielded twice; a provider yields its value once")
+
+
 class Container:
     """A graph's built values; see the module docstring."""
 
     def __init__(self, graph: Graph, *, previous: Container | None = None):
         self.graph = graph
         self._lock = threading.Lock()
-        self._locks = {p: threading.Lock() for p in graph.providers.values() if p.scope == "singleton"}
         self._values: dict[_Key, Any] = {}
+        #: the values being built, each with the future its other askers wait on
+        self._building: dict[_Key, concurrent.futures.Future[Any]] = {}
         #: built values in construction order, for teardown: (provider, key, generator or None)
-        self._built: list[tuple[Provider, _Key, Generator[Any, Any, Any] | None]] = []
+        self._built: list[tuple[Provider, _Key, _Gen | None]] = []
         if previous is not None:
             self._adopt(previous)
 
@@ -683,31 +782,9 @@ class Container:
         plan = self.graph.plan(spec, func)
         scope = CallScope(ctx)
         try:
-            wire = list(args)
-            if plan.event is not None:
-                wire = _live.bind_args(spec.name, plan.event, wire)
-            pos: list[Any] = [inst]
-            kw: dict[str, Any] = {}
-            gap = False
-            i = 0
-            for prm, tp in plan.slots:
-                if prm.kind == prm.VAR_POSITIONAL:
-                    pos.extend(wire[i:])
-                    i = len(wire)
-                    continue
-                if prm.kind == prm.VAR_KEYWORD:
-                    continue
-                if tp is not None:
-                    v = self._resolve(tp, scope)
-                elif i < len(wire):
-                    v, i = wire[i], i + 1
-                else:
-                    gap = True  # its default; later ones go by name
-                    continue
-                if gap or prm.kind == prm.KEYWORD_ONLY:
-                    kw[prm.name] = v
-                else:
-                    pos.append(v)
+            wire = _wire(spec, plan, args)
+            injected = {i: self._resolve(tp, scope) for i, tp in _injected(plan)}
+            pos, kw = _bind(plan, inst, wire, injected)
             result = func(*pos, **kw)
         except BaseException as e:
             scope.close(e)
@@ -715,7 +792,41 @@ class Container:
         scope.close(None)
         return result
 
+    async def acall(
+        self, spec: _live.ComponentSpec, inst: Any, func: Any, ctx: Context, args: Iterable[Any] = ()
+    ) -> Any:
+        """:meth:`call` on the event loop: services awaited, the handler awaited."""
+        plan = self.graph.plan(spec, func)
+        scope = CallScope(ctx)
+        try:
+            wire = _wire(spec, plan, args)
+            injected = {i: await self._aresolve(tp, scope) for i, tp in _injected(plan)}
+            pos, kw = _bind(plan, inst, wire, injected)
+            result = func(*pos, **kw)
+            if inspect.isawaitable(result):
+                result = await result
+        except BaseException as e:
+            await scope.aclose(e)
+            raise
+        await scope.aclose(None)
+        return result
+
+    def _provider(self, tp: Any) -> Provider:
+        p = self.graph.providers.get(tp)
+        if p is None:
+            raise VukaError(self.graph._missing(tp))
+        return p
+
+    def _per_call(self, p: Provider, scope: CallScope | None) -> bool:
+        """Whether ``p``'s value lives in the call: call-scoped, or built from an overridden type."""
+        return scope is not None and (p.scope == "call" or bool(self.graph.closure[p] & overrides.types))
+
+    @staticmethod
+    def _key(p: Provider) -> _Key:
+        return (p, None if p.scope == "singleton" else threading.get_ident())
+
     def _resolve(self, tp: Any, scope: CallScope | None) -> Any:
+        """``tp``'s value for code on a thread that may wait (not the event loop's)."""
         if tp is Context:
             if scope is None:
                 raise VukaError("vuka.Context exists only during a call")
@@ -723,10 +834,9 @@ class Container:
         get = overrides.lookup(tp)
         if get is not None:
             return get()
-        p = self.graph.providers.get(tp)
-        if p is None:
-            raise VukaError(self.graph._missing(tp))
-        if scope is not None and (p.scope == "call" or self.graph.closure[p] & overrides.types):
+        p = self._provider(tp)
+        if self._per_call(p, scope):
+            assert scope is not None
             v = scope.values.get(p, _NONE)
             if v is _NONE:
                 v, gen = self._make(p, scope)
@@ -734,26 +844,96 @@ class Container:
                 if gen is not None:
                     scope.gens.append((p, gen))
             return v
-        key: _Key = (p, None if p.scope == "singleton" else threading.get_ident())
+        key = self._key(p)
         v = self._values.get(key, _NONE)
         if v is not _NONE:
             return v
-        if p.scope == "singleton":
-            with self._locks[p]:
-                v = self._values.get(key, _NONE)
-                if v is _NONE:
-                    v = self._store(p, key, scope)
+        v, fut, owner = self._claim(key)
+        if v is not _NONE:
             return v
-        return self._store(p, key, scope)
+        if not owner:
+            return fut.result()  # another thread, or the loop, is building it
+        try:
+            v, gen = self._make(p, scope)
+        except BaseException as e:
+            self._failed(key, fut, e)
+            raise
+        self._store(p, key, v, gen, fut)
+        return v
 
-    def _store(self, p: Provider, key: _Key, scope: CallScope | None) -> Any:
-        v, gen = self._make(p, scope)
+    async def _aresolve(self, tp: Any, scope: CallScope | None) -> Any:
+        """``tp``'s value on the event loop: what is built elsewhere is awaited, never waited on."""
+        if tp is Context:
+            if scope is None:
+                raise VukaError("vuka.Context exists only during a call")
+            return scope.ctx
+        get = overrides.lookup(tp)
+        if get is not None:
+            return get()
+        p = self._provider(tp)
+        if self._per_call(p, scope):
+            assert scope is not None
+            v = scope.values.get(p, _NONE)
+            if v is _NONE:
+                v, gen = await self._amake(p, scope)
+                if p in scope.values:  # another task of the call built it meanwhile: keep the first
+                    if gen is not None:
+                        scope.gens.append((p, gen))
+                    return scope.values[p]
+                scope.values[p] = v
+                if gen is not None:
+                    scope.gens.append((p, gen))
+            return v
+        key = self._key(p)
+        v = self._values.get(key, _NONE)
+        if v is not _NONE:
+            return v
+        v, fut, owner = self._claim(key)
+        if v is not _NONE:
+            return v
+        if not owner:
+            # shielded: a cancelled asker must not cancel the build the others wait for
+            return await asyncio.shield(asyncio.wrap_future(fut))
+        try:
+            v, gen = await self._amake(p, scope)
+        except BaseException as e:
+            self._failed(key, fut, e)
+            raise
+        self._store(p, key, v, gen, fut)
+        return v
+
+    def _claim(self, key: _Key) -> tuple[Any, concurrent.futures.Future[Any] | None, bool]:
+        """(value, None, False) when built; else the build's future, and
+        whether the caller owns the build (it claimed it now)."""
+        with self._lock:
+            v = self._values.get(key, _NONE)
+            if v is not _NONE:
+                return v, None, False
+            fut = self._building.get(key)
+            if fut is not None:
+                return _NONE, fut, False
+            fut = self._building[key] = concurrent.futures.Future()
+            return _NONE, fut, True
+
+    def _store(
+        self, p: Provider, key: _Key, v: Any, gen: _Gen | None, fut: concurrent.futures.Future[Any] | None
+    ) -> None:
         with self._lock:
             self._values[key] = v
             self._built.append((p, key, gen))
-        return v
+            self._building.pop(key, None)
+        if fut is not None:
+            fut.set_result(v)
 
-    def _make(self, p: Provider, scope: CallScope | None) -> tuple[Any, Generator[Any, Any, Any] | None]:
+    def _failed(self, key: _Key, fut: concurrent.futures.Future[Any], e: BaseException) -> None:
+        with self._lock:
+            self._building.pop(key, None)
+        fut.set_exception(e)
+
+    def _make(self, p: Provider, scope: CallScope | None) -> tuple[Any, _Gen | None]:
+        """``p``'s value from a thread that may wait: an async provider's built on the loop."""
+        if p.asynchronous:
+            return _aio.run(self._amake(p, scope))
         pos: list[Any] = []
         kw: dict[str, Any] = {}
         for prm, tp in self.graph.deps[p]:
@@ -762,20 +942,90 @@ class Container:
                 kw[prm.name] = v
             else:
                 pos.append(v)
+        return _construct(p, pos, kw)
+
+    async def _amake(self, p: Provider, scope: CallScope | None) -> tuple[Any, _Gen | None]:
+        pos: list[Any] = []
+        kw: dict[str, Any] = {}
+        for prm, tp in self.graph.deps[p]:
+            v = await self._aresolve(tp, scope)
+            if prm.kind == prm.KEYWORD_ONLY:
+                kw[prm.name] = v
+            else:
+                pos.append(v)
+        if not p.asynchronous:
+            return _construct(p, pos, kw)
         if not p.generator:
-            return p.func(*pos, **kw), None
+            return await p.func(*pos, **kw), None
         gen = p.func(*pos, **kw)
         try:
-            return next(gen), gen
-        except StopIteration:
+            return await gen.__anext__(), gen
+        except StopAsyncIteration:
             raise VukaError(f"{p.where()}: the provider {p.qualname} returned without yielding its value") from None
 
 
-def _teardown(built: list[tuple[Provider, _Key, Generator[Any, Any, Any] | None]]) -> None:
+def _construct(p: Provider, pos: list[Any], kw: dict[str, Any]) -> tuple[Any, _Gen | None]:
+    """A plain provider called: its value, and its generator when it yields."""
+    if not p.generator:
+        return p.func(*pos, **kw), None
+    gen = p.func(*pos, **kw)
+    try:
+        return next(gen), gen
+    except StopIteration:
+        raise VukaError(f"{p.where()}: the provider {p.qualname} returned without yielding its value") from None
+
+
+def _wire(spec: _live.ComponentSpec, plan: Plan, args: Iterable[Any]) -> list[Any]:
+    wire = list(args)
+    if plan.event is not None:
+        wire = _live.bind_args(spec.name, plan.event, wire)
+    return wire
+
+
+def _injected(plan: Plan) -> list[tuple[int, Any]]:
+    """The injected slots, in signature order: (index, type)."""
+    return [
+        (i, tp)
+        for i, (prm, tp) in enumerate(plan.slots)
+        if tp is not None and prm.kind not in (prm.VAR_POSITIONAL, prm.VAR_KEYWORD)
+    ]
+
+
+def _bind(plan: Plan, inst: Any, wire: list[Any], injected: dict[int, Any]) -> tuple[list[Any], dict[str, Any]]:
+    """The handler's arguments: ``inst``, then each slot injected or the next wire argument."""
+    pos: list[Any] = [inst]
+    kw: dict[str, Any] = {}
+    gap = False
+    i = 0
+    for n, (prm, tp) in enumerate(plan.slots):
+        if prm.kind == prm.VAR_POSITIONAL:
+            pos.extend(wire[i:])
+            i = len(wire)
+            continue
+        if prm.kind == prm.VAR_KEYWORD:
+            continue
+        if tp is not None:
+            v = injected[n]
+        elif i < len(wire):
+            v, i = wire[i], i + 1
+        else:
+            gap = True  # its default; later ones go by name
+            continue
+        if gap or prm.kind == prm.KEYWORD_ONLY:
+            kw[prm.name] = v
+        else:
+            pos.append(v)
+    return pos, kw
+
+
+def _teardown(built: list[tuple[Provider, _Key, _Gen | None]]) -> None:
     for p, _, gen in reversed(built):
         if gen is None:
             continue
         try:
-            _finish(p, gen, None)
+            if isinstance(gen, Generator):
+                _finish(p, gen, None)
+            else:
+                _aio.run(_afinish(p, gen, None))
         except Exception as e:  # noqa: BLE001 — one failing teardown doesn't skip the others
             print(f"vuka: tearing down {p.label()}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)

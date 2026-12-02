@@ -11,12 +11,17 @@ their replies, and hands the engine's requests to a worker pool
 (``_pool``): ``workers`` threads, two calls of one session never running
 at once or out of arrival order, calls of different sessions side by
 side. With one worker every request runs in arrival order, one at a time.
+A handler returning a future (an ``async def`` handler, running on the
+event loop: ``_aio``) is answered when the future completes, from the
+thread completing it; its session stays held until then (``_pool.Deferred``),
+while the worker goes back to the pool.
 Writes are serialized by a lock; a reply may go out while a call of ours
 waits.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import socket
 import struct
@@ -27,7 +32,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ._errors import HandlerError, ProtocolError, RemoteError
-from ._pool import Pool, session_key
+from ._pool import Deferred, Pool, session_key
 
 MAX_FRAME = 64 << 20
 
@@ -227,24 +232,41 @@ class Connection:
         else:
             p.finish(frame.get("r"), None)
 
-    def _work(self, fid: int, method: str, params: Any) -> None:
+    def _work(self, fid: int, method: str, params: Any) -> Deferred | None:
         handler = self._handler
         if handler is None:
             self._send_reply(fid, None, HandlerError("unknown_method", f"no method {method}"))
-            return
-        self._answer(fid, lambda: handler(method, params))
+            return None
+        return self._answer(fid, lambda: handler(method, params))
 
-    def _answer(self, fid: int, run: Callable[[], Any]) -> None:
+    def _answer(self, fid: int, run: Callable[[], Any]) -> Deferred | None:
+        """Reply with ``run()``'s result; a future result is replied to when it
+        completes, the returned Deferred finishing after the reply."""
         try:
             result = run()
         except HandlerError as e:
             self._send_reply(fid, None, e)
-            return
+            return None
         except Exception as e:  # noqa: BLE001 — a handler's exception is an internal err frame
             traceback.print_exc(file=sys.stderr)
             self._send_reply(fid, None, HandlerError("internal", self._error_message(e)))
-            return
+            return None
+        if isinstance(result, concurrent.futures.Future):
+            return self._later(fid, result)
         self._send_reply(fid, {} if result is None else result, None)
+        return None
+
+    def _later(self, fid: int, fut: concurrent.futures.Future[Any]) -> Deferred:
+        deferred = Deferred()
+
+        def done(f: concurrent.futures.Future[Any]) -> None:
+            try:
+                self._answer(fid, f.result)
+            finally:
+                deferred.finish()
+
+        fut.add_done_callback(done)
+        return deferred
 
     def _send_reply(self, fid: int, result: Any, err: HandlerError | None) -> None:
         frame: dict[str, Any] = {"id": fid}

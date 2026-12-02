@@ -32,6 +32,8 @@ query, each parameter's first value. Parameters after it are bound by
 name from ``state`` (the URL-bound fields, converted to their kinds),
 then ``params`` (the route's path parameters, as text).
 
+A guard may be an ``async def``: it runs on the event loop (``vuka._aio``).
+
 Dependency injection is not wired into guards yet: the signature keeps
 the context first so that injected services can join as parameters
 later without changing existing guards.
@@ -39,6 +41,7 @@ later without changing existing guards.
 
 from __future__ import annotations
 
+import concurrent.futures
 import inspect
 import types
 from dataclasses import dataclass
@@ -46,6 +49,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from . import _aio
 from ._errors import HandlerError, VukaError, did_you_mean
 
 
@@ -78,8 +82,9 @@ class GuardSpec:
     defaults: dict[str, Any]
     source: str  # where it was declared, for duplicate checks and messages
 
-    def call(self, req: dict[str, Any]) -> dict[str, Any]:
-        """The guard's answer to the engine's guard call, as its result."""
+    def call(self, req: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
+        """The guard's answer to the engine's guard call, as its result (an
+        ``async def`` guard's on the event loop: a future of it)."""
         ctx = dict(req)
         state = req.get("state") or {}
         params = req.get("params") or {}
@@ -99,8 +104,17 @@ class GuardSpec:
                     f"guard {self.name}: its parameter {p!r} is neither a URL-bound field of "
                     f"{req.get('component')} nor a path parameter of {req.get('route')}",
                 )
+        if _aio.is_async(self.func):
+            return _aio.submit(self._acall(ctx, args))
         try:
             out = self.func(ctx, *args)
+        except (Redirect, Refuse) as e:
+            out = e
+        return answer(self.name, out)
+
+    async def _acall(self, ctx: dict[str, Any], args: list[Any]) -> dict[str, Any]:
+        try:
+            out = await self.func(ctx, *args)
         except (Redirect, Refuse) as e:
             out = e
         return answer(self.name, out)
@@ -139,8 +153,8 @@ def guard(func: Any = None, *, name: str | None = None):
     gname = name or func.__name__
     if not _is_name(gname):
         raise VukaError(f"@vuka.guard on {func.__name__}: {gname!r} isn't a guard's name (letters, digits, _, - and /)")
-    if inspect.iscoroutinefunction(func):
-        raise VukaError(f"@vuka.guard on {gname}: it is async; guards are plain functions")
+    if inspect.isasyncgenfunction(func):
+        raise VukaError(f"@vuka.guard on {gname}: it is an async generator; a guard is a def or an async def")
     sig = inspect.signature(func)
     ps = list(sig.parameters.values())
     if not ps or ps[0].kind not in (ps[0].POSITIONAL_ONLY, ps[0].POSITIONAL_OR_KEYWORD):
