@@ -14,19 +14,37 @@ through the vuka engine::
             self.count += n
 
 The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
-:func:`run`.
+:func:`run`. Plain request/response endpoints beside the pages:
+:func:`get`, :func:`post`, :func:`put`, :func:`patch`, :func:`delete`
+(:class:`Request`, :class:`Response`).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
 from ._fields import Url
 from ._live import Live, live
 from ._run import publish, run
 
-__all__ = ["Live", "Url", "VukaError", "live", "publish", "run"]
+__all__ = [
+    "Live",
+    "Request",
+    "Response",
+    "Url",
+    "VukaError",
+    "delete",
+    "get",
+    "live",
+    "patch",
+    "post",
+    "publish",
+    "put",
+    "route",
+    "run",
+]
 
 __version__ = "0.1.0"
 

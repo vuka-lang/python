@@ -1,0 +1,463 @@
+"""Endpoints: plain request/response routes beside the live pages.
+
+A module function decorated with ``@vuka.get(path)`` (``post``, ``put``,
+``patch``, ``delete``) answers that route itself — a JSON API, a CSV
+export, a webhook::
+
+    @vuka.get("/api/items/{id}")
+    def item(id: int, full: bool = False):
+        return {"id": id, "full": full}
+
+    @vuka.post("/api/items")
+    def create(body: NewItem):
+        return vuka.Response(201, {"id": 9}, {"Location": "/api/items/9"})
+
+The engine routes each hit and makes one ``request`` call (the
+``endpoints`` capability of the host protocol). Arguments come from the
+request by parameter: a path parameter by its name (its annotation gives
+the manifest its kind), a parameter annotated :class:`Request` the request
+itself, a parameter named ``body`` or annotated with a dataclass the
+request's body, and any other parameter a query parameter (a
+``list[...]`` annotation takes every value). A value that doesn't convert
+answers 422. The return value is the response: a :class:`Response`, else
+``None`` (204), ``bytes`` (application/octet-stream), ``str``
+(text/plain) or any JSON value (application/json).
+
+Bodies are capped at :data:`MAX_BODY` bytes each way (1 MiB); endpoints
+don't stream. Headers are an allowlisted subset both ways
+(:data:`RESPONSE_HEADERS` for a response).
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import inspect
+import json
+import re
+import sys
+import typing
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Annotated, Any
+
+from ._errors import HandlerError, VukaError
+from ._live import KINDS, coerce, to_json
+
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+
+#: The cap on a request's and a response's body, in bytes (the engine's).
+MAX_BODY = 1 << 20
+
+#: The headers a response may set (lower-case), the engine's allowlist.
+RESPONSE_HEADERS = frozenset(
+    {
+        "cache-control",
+        "content-disposition",
+        "content-language",
+        "content-type",
+        "etag",
+        "expires",
+        "last-modified",
+        "location",
+        "retry-after",
+        "vary",
+    }
+)
+
+_PARAM = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+class Request:
+    """The request an endpoint answers.
+
+    ``method`` and ``endpoint`` are the endpoint's (its declared method and
+    path), ``url`` the path and query as sent, ``params`` the path
+    parameters, ``query`` the query's values by name, ``headers`` the
+    allowlisted request headers by lower-case name, and ``body`` the body:
+    a JSON value (``kind`` "json"), a ``str`` ("text"), ``bytes``
+    ("base64"), or ``None`` when the request has none.
+    """
+
+    def __init__(
+        self,
+        method: str,
+        endpoint: str,
+        url: str,
+        params: dict[str, Any],
+        query: dict[str, list[str]],
+        headers: dict[str, str],
+        body: Any = None,
+        kind: str | None = None,
+    ):
+        self.method = method
+        self.endpoint = endpoint
+        self.url = url
+        self.params = params
+        self.query = query
+        self.headers = headers
+        self.body = body
+        self.kind = kind
+
+    def __repr__(self) -> str:
+        return f"<vuka.Request {self.method} {self.url}>"
+
+
+class Response:
+    """An endpoint's response, for control of its status and headers.
+
+    ``body`` is as a returned value: ``None`` (no body), ``bytes``,
+    ``str`` or a JSON value. ``headers`` may name only
+    :data:`RESPONSE_HEADERS`; Content-Type defaults by the body.
+    """
+
+    def __init__(self, status: int = 200, body: Any = None, headers: dict[str, str] | None = None):
+        if not isinstance(status, int) or isinstance(status, bool) or not 200 <= status <= 599:
+            raise TypeError(f"vuka.Response: status {status!r}, not 200–599")
+        headers = dict(headers or {})
+        for name, value in headers.items():
+            if not isinstance(name, str) or name.lower() not in RESPONSE_HEADERS:
+                raise TypeError(
+                    f"vuka.Response: header {name!r} isn't one an endpoint can set "
+                    f"({', '.join(sorted(RESPONSE_HEADERS))})"
+                )
+            if not isinstance(value, str):
+                raise TypeError(f"vuka.Response: header {name}: {value!r} isn't a string")
+        self.status = status
+        self.body = body
+        self.headers = headers
+
+    def __repr__(self) -> str:
+        return f"<vuka.Response {self.status}>"
+
+
+@dataclass
+class _Arg:
+    name: str
+    source: str  # "path", "query", "body", "request"
+    annotation: Any
+    default: Any
+    many: bool = False  # a query parameter taking every value
+
+
+@dataclass
+class EndpointSpec:
+    method: str
+    path: str
+    fn: Callable[..., Any]
+    args: list[_Arg]
+    params: dict[str, str] = field(default_factory=dict)  # path parameter -> kind
+    where: str = ""
+
+    def manifest(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"method": self.method, "path": self.path}
+        typed = {k: v for k, v in self.params.items() if v != "string"}
+        if typed:
+            out["params"] = typed
+        return out
+
+
+#: Registered endpoints by (method, path); later registrations of the same
+#: function (a module loaded again) replace earlier ones.
+_registry: dict[tuple[str, str], EndpointSpec] = {}
+
+
+def route(method: str, path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.route("GET", "/api/x")``: the function answers ``method path``."""
+    if method not in METHODS:
+        raise VukaError(f"vuka.route: method {method!r}, not one of {', '.join(METHODS)}")
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_filename == __file__:
+        frame = frame.f_back
+    where = f"{frame.f_code.co_filename}:{frame.f_lineno}" if frame is not None else ""
+    names = _path_params(path, where, method)
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        spec = _spec(method, path, names, fn, where)
+        key = (method, _shape(path))
+        old = _registry.get(key)
+        if old is not None and not _same_function(old.fn, fn):
+            raise VukaError(f"{where}: {method} {path} is taken by {old.fn.__qualname__} ({old.where})")
+        _registry[key] = spec
+        return fn
+
+    return decorate
+
+
+def get(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.get("/api/x")``: the function answers GET (and HEAD) on ``path``."""
+    return route("GET", path)
+
+
+def post(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.post("/api/x")``: the function answers POST on ``path``."""
+    return route("POST", path)
+
+
+def put(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.put("/api/x")``: the function answers PUT on ``path``."""
+    return route("PUT", path)
+
+
+def patch(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.patch("/api/x")``: the function answers PATCH on ``path``."""
+    return route("PATCH", path)
+
+
+def delete(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.delete("/api/x")``: the function answers DELETE on ``path``."""
+    return route("DELETE", path)
+
+
+def _same_function(a: Callable[..., Any], b: Callable[..., Any]) -> bool:
+    return (getattr(a, "__module__", None), getattr(a, "__qualname__", None)) == (
+        getattr(b, "__module__", None),
+        getattr(b, "__qualname__", None),
+    )
+
+
+def _path_params(path: Any, where: str, method: str) -> list[str]:
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise VukaError(f"{where}: vuka.{method.lower()}({path!r}): a path starts with /")
+    names: list[str] = []
+    for seg in path[1:].split("/"):
+        m = _PARAM.match(seg)
+        if m:
+            if m.group(1) in names:
+                raise VukaError(f"{where}: {method} {path}: parameter {{{m.group(1)}}} twice")
+            names.append(m.group(1))
+        elif "{" in seg or "}" in seg:
+            raise VukaError(f"{where}: {method} {path}: a segment is a literal or a parameter, {{name}}, alone")
+    return names
+
+
+def _shape(path: str) -> str:
+    return "/".join("{}" if _PARAM.match(s) else s for s in path.split("/"))
+
+
+def _strip(tp: Any) -> Any:
+    if typing.get_origin(tp) is Annotated:
+        return typing.get_args(tp)[0]
+    return tp
+
+
+def _optional_of(tp: Any) -> Any:
+    """``X`` for ``X | None``, else ``tp``."""
+    args = typing.get_args(tp)
+    if args and type(None) in args:
+        rest = [a for a in args if a is not type(None)]
+        if len(rest) == 1:
+            return rest[0]
+    return tp
+
+
+def _spec(method: str, path: str, names: list[str], fn: Callable[..., Any], where: str) -> EndpointSpec:
+    label = f"{where}: {method} {path}"
+    if not callable(fn) or isinstance(fn, type):
+        raise VukaError(f"{label}: decorate a function, not {fn!r}")
+    if inspect.iscoroutinefunction(fn):
+        raise VukaError(f"{label}: {fn.__qualname__} is async; endpoints are plain functions in this version")
+    try:
+        hints = typing.get_type_hints(fn, include_extras=True)
+    except Exception as e:  # noqa: BLE001 — an annotation that doesn't resolve
+        raise VukaError(f"{label}: {fn.__qualname__}'s annotations: {e}") from None
+    spec = EndpointSpec(method=method, path=path, fn=fn, args=[], where=where)
+    seen: set[str] = set()
+    for p in inspect.signature(fn).parameters.values():
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            raise VukaError(f"{label}: {fn.__qualname__}(*{p.name}): every parameter is a named one")
+        if p.kind is p.POSITIONAL_ONLY:
+            raise VukaError(f"{label}: {fn.__qualname__}({p.name}, /): parameters are passed by name")
+        tp = hints.get(p.name, inspect.Parameter.empty)
+        base = _strip(tp)
+        if p.name in names:
+            kind = "string" if base in (inspect.Parameter.empty, Any) else KINDS.get(base)
+            if kind is None:
+                raise VukaError(
+                    f"{label}: path parameter {p.name}: {getattr(base, '__name__', base)} isn't str, int, float or bool"
+                )
+            spec.params[p.name] = kind
+            spec.args.append(_Arg(p.name, "path", tp, p.default))
+        elif base is Request:
+            spec.args.append(_Arg(p.name, "request", tp, p.default))
+        elif p.name == "body" or (
+            dataclasses.is_dataclass(_optional_of(base)) and isinstance(_optional_of(base), type)
+        ):
+            spec.args.append(_Arg(p.name, "body", tp, p.default))
+        else:
+            inner = _optional_of(base)
+            many = inner in (list, tuple) or typing.get_origin(inner) in (list, tuple)
+            spec.args.append(_Arg(p.name, "query", tp, p.default, many))
+        seen.add(p.name)
+    missing = [n for n in names if n not in seen]
+    if missing:
+        raise VukaError(f"{label}: {fn.__qualname__} takes no parameter {missing[0]}, the path's {{{missing[0]}}}")
+    for n in names:
+        spec.params.setdefault(n, "string")
+    return spec
+
+
+# -- the app's side -------------------------------------------------------
+
+
+def endpoints() -> list[EndpointSpec]:
+    """The registered endpoints, in registration order."""
+    return list(_registry.values())
+
+
+def manifest() -> list[dict[str, Any]]:
+    """The manifest's ``endpoints``."""
+    return [e.manifest() for e in _registry.values()]
+
+
+def forget(module: str) -> None:
+    """Drop the endpoints of ``module``: it is about to load again (the dev loop)."""
+    for k, e in list(_registry.items()):
+        if getattr(e.fn, "__module__", None) == module:
+            del _registry[k]
+
+
+def check_routes(routes: dict[str, Any]) -> None:
+    """A GET endpoint taking a page route's paths is a startup error."""
+    shapes = {_shape(r): r for r in routes}
+    for e in _registry.values():
+        if e.method == "GET" and _shape(e.path) in shapes:
+            raise VukaError(f"{e.where}: GET {e.path} takes the requests of the page route {shapes[_shape(e.path)]}")
+
+
+# -- the request call -----------------------------------------------------
+
+
+def handle(params: dict[str, Any]) -> dict[str, Any]:
+    """The engine's ``request`` call: run the endpoint, answer its response."""
+    method, path = params.get("method"), params.get("endpoint")
+    if not isinstance(method, str) or not isinstance(path, str):
+        raise HandlerError("bad_params", "request: method and endpoint must be strings")
+    spec = _registry.get((method, _shape(path)))
+    if spec is None:
+        raise HandlerError("not_found", f"no endpoint {method} {path}")
+    req = _request(params)
+    kwargs: dict[str, Any] = {}
+    for a in spec.args:
+        v = _arg(spec, a, req)
+        if v is not _OMIT:
+            kwargs[a.name] = v
+    return _response(spec.fn(**kwargs))
+
+
+_OMIT = object()
+
+
+def _request(params: dict[str, Any]) -> Request:
+    def obj(name: str) -> dict[str, Any]:
+        v = params.get(name)
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise HandlerError("bad_params", f"request: {name} must be an object")
+        return v
+
+    body, kind = None, None
+    raw = params.get("body")
+    if raw is not None:
+        if not isinstance(raw, dict) or raw.get("kind") not in ("json", "text", "base64"):
+            raise HandlerError("bad_params", "request: body must be {kind: json|text|base64, data}")
+        kind, data = raw["kind"], raw.get("data")
+        if kind == "json":
+            body = data
+        elif not isinstance(data, str):
+            raise HandlerError("bad_params", f"request: a {kind} body's data must be a string")
+        elif kind == "text":
+            body = data
+        else:
+            try:
+                body = base64.b64decode(data, validate=True)
+            except ValueError:
+                raise HandlerError("bad_params", "request: a base64 body's data doesn't decode") from None
+    return Request(
+        method=params["method"],
+        endpoint=params["endpoint"],
+        url=params.get("url") or "",
+        params=obj("params"),
+        query=obj("query"),
+        headers=obj("headers"),
+        body=body,
+        kind=kind,
+    )
+
+
+def _invalid(name: str, why: str) -> HandlerError:
+    return HandlerError("invalid", f"{name}: {why}")
+
+
+def _arg(spec: EndpointSpec, a: _Arg, req: Request) -> Any:
+    where = f"{spec.fn.__qualname__}({a.name})"
+    if a.source == "request":
+        return req
+    if a.source == "path":
+        if a.name not in req.params:
+            raise HandlerError("bad_params", f"request: no path parameter {a.name}")
+        return _coerce(req.params[a.name], a, where)
+    if a.source == "body":
+        if req.body is None:
+            if a.default is not inspect.Parameter.empty:
+                return _OMIT
+            if _accepts_none(a.annotation):
+                return None
+            raise _invalid(a.name, "the request has no body")
+        if _strip(_optional_of(_strip(a.annotation))) is bytes:
+            b = req.body
+            if req.kind == "json":
+                return json.dumps(b).encode()
+            return b.encode() if isinstance(b, str) else b
+        if isinstance(req.body, bytes) and a.annotation not in (inspect.Parameter.empty, Any):
+            raise _invalid(
+                a.name, f"the body ({req.headers.get('content-type') or 'no content type'}) isn't text or JSON"
+            )
+        return _coerce(req.body, a, where)
+    values = req.query.get(a.name)
+    if not values:
+        if a.default is not inspect.Parameter.empty:
+            return _OMIT
+        if _accepts_none(a.annotation):
+            return None
+        raise _invalid(a.name, "a required query parameter")
+    return _coerce(list(values) if a.many else values[0], a, where)
+
+
+def _accepts_none(tp: Any) -> bool:
+    return type(None) in typing.get_args(_strip(tp))
+
+
+def _coerce(value: Any, a: _Arg, where: str) -> Any:
+    try:
+        return coerce(value, a.annotation, where)
+    except HandlerError as e:
+        raise _invalid(a.name, e.message.split(": ", 1)[-1]) from None
+
+
+def _response(v: Any) -> dict[str, Any]:
+    status, headers, body = 200, {}, v
+    if isinstance(v, Response):
+        status, headers, body = v.status, v.headers, v.body
+    elif v is None:
+        return {"status": 204}
+    out: dict[str, Any] = {"status": status}
+    if headers:
+        out["headers"] = dict(headers)
+    if body is None:
+        return out
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        data = bytes(body)
+        size = len(data)
+        out["body"] = {"kind": "base64", "data": base64.b64encode(data).decode("ascii")}
+    elif isinstance(body, str):
+        size = len(body.encode())
+        out["body"] = {"kind": "text", "data": body}
+    else:
+        value = to_json(body, "the endpoint's response")
+        size = len(json.dumps(value, separators=(",", ":")).encode())
+        out["body"] = {"kind": "json", "data": value}
+    if size > MAX_BODY:
+        raise ValueError(f"the endpoint's response body is {size} bytes, over the {MAX_BODY}-byte cap")
+    return out
