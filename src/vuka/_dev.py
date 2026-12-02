@@ -81,7 +81,7 @@ class Rebuild:
 
 def describe(e: BaseException) -> str:
     """A rebuild error as the console shows it: ``file:line: message`` where known."""
-    if isinstance(e, VukaError):
+    if isinstance(e, (VukaError, MainCheckError)):
         return f"vuka: {e}"
     if isinstance(e, SyntaxError) and e.filename:
         where = f"{display_path(Path(e.filename))}:{e.lineno}" if e.lineno else display_path(Path(e.filename))
@@ -168,6 +168,7 @@ class DevLoop:
                 new = self.reimport()
             if p.kind == "restart" and self.main_file is not None:
                 compile(self.main_file.read_text(encoding="utf-8"), str(self.main_file), "exec", dont_inherit=True)
+                check_main(self.main_file)
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good build serving
             _di.registry.restore(providers)
             self.console.error(describe(e))
@@ -231,3 +232,44 @@ class DevLoop:
                 r = self.rebuild(None, Plan("restart" if p.kind == "restart" else "modules", p.pages, p.files))
             if r.app is not None:
                 return r
+
+
+class MainCheckError(Exception):
+    """An edited app.py failed its trial run: the running build keeps serving."""
+
+
+#: How long a trial run of app.py may take before it counts as failed.
+MAIN_CHECK_TIMEOUT = 30.0
+
+
+def check_main(main_file: Path) -> None:
+    """Run the edited script in a separate process up to its ``vuka.run()``.
+
+    The process the dev loop restarts into replaces this one, so a script
+    that fails to import (a bad import, an error at module level) would
+    leave nothing serving. The trial run catches that first: on failure the
+    error is raised here, printed, and the last good build keeps serving
+    until the next save. Top-level code runs once more in the trial process.
+    """
+    import subprocess
+
+    from ._run import CHECK_ENV
+
+    env = dict(os.environ, **{CHECK_ENV: "1"})
+    try:
+        done = subprocess.run(
+            [sys.executable, str(main_file)],
+            cwd=str(main_file.parent),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=MAIN_CHECK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise MainCheckError(
+            f"{display_path(main_file)}: still running after {MAIN_CHECK_TIMEOUT:.0f}s without reaching vuka.run()"
+        ) from None
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        raise MainCheckError(f"{display_path(main_file)} failed to start:\n{detail}")

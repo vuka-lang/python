@@ -178,6 +178,11 @@ LIVE_KEY_ENV = "VUKA_DEV_LIVE_KEY"
 _PINNED_ADDR_ENV = "_VUKA_DEV_ADDR"
 
 
+#: Set by the dev loop when it trial-runs an edited app.py: run() exits at once,
+#: so only the script's imports and top-level code are checked.
+CHECK_ENV = "VUKA_DEV_CHECK"
+
+
 def run(
     pages: str | os.PathLike[str] = "pages",
     *,
@@ -200,6 +205,9 @@ def run(
     line and exit with status 1 (in development the app waits for a fix
     instead); Ctrl-C stops the engine and returns.
     """
+    if os.environ.get(CHECK_ENV) == "1":
+        # the dev loop's trial run of an edited app.py: it imported cleanly
+        raise SystemExit(0)
     base = _app_dir()
     pages_dir = Path(pages)
     if not pages_dir.is_absolute():
