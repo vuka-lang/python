@@ -107,6 +107,7 @@ def load_app(
         if not reused:
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
             _ir.check(spec, spec.ir, page.display, page.header.markup)
+            _compile_texts(spec, compile_ir, page)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
@@ -114,6 +115,7 @@ def load_app(
     layouts = _layouts.load_layouts(
         _layouts.layouts_dir(pages_dir), compile_ir, previous=previous.layouts if previous is not None else None
     )
+    document = _layouts.load_head(_layouts.layouts_dir(pages_dir), layouts, getattr(compile_ir, "head", None))
     chains: dict[str, tuple[str, ...]] = {}
     guards: dict[str, _guard.GuardSpec] = {}
     for page in pages:
@@ -132,7 +134,7 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, document=document),
         layouts=layouts,
         guards=guards,
         chains=chains,
@@ -147,6 +149,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    document: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -172,4 +175,18 @@ def manifest_of(
         m["endpoints"] = endpoints
     if css is not None:
         m["css"] = str(css)
+    m.update(document or {})
     return m
+
+
+def _compile_texts(spec: ComponentSpec, compile_ir: Compiler, page: _pages.Page) -> None:
+    """The page's title and crumbs compiled (``vuka ir -text``) for its manifest."""
+    texts = spec.texts()
+    if not texts:
+        spec.set_texts([])
+        return
+    compile_texts = getattr(compile_ir, "texts", None)
+    where = f"{page.display}:{spec.source_line}" if spec.source_line else page.display
+    if compile_texts is None:
+        raise VukaError(f"{where}: {spec.name}'s title compiles with vuka ir -text, which this compiler hasn't")
+    spec.set_texts(compile_texts(texts, where))

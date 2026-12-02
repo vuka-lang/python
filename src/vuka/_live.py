@@ -26,7 +26,10 @@ from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
-LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
+LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount", "title"})
+
+#: The methods ``vuka.Live`` gives a page: never events.
+PUSHES = frozenset({"navigate", "patch", "push_event"})
 
 #: Python types with a manifest kind of their own; anything else is "any".
 KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
@@ -52,6 +55,7 @@ class Live:
     _vuka_topics: list[str]
     _vuka_phase: str
     _vuka_resubscribe: bool
+    _vuka_pushes: dict[str, Any]
 
     def subscribe(self, *topics: str) -> None:
         """Subscribe this page to ``topics``, computed ones beside ``subscribe=``.
@@ -76,6 +80,59 @@ class Live:
             )
             return
         self._vuka_topics.extend(topics)
+
+    # -- pushes: what the page does in the browser once the reply is applied
+
+    def navigate(self, url: str, *, replace: bool = False) -> None:
+        """Move the browser to another page, ``url``, once this call's reply is applied.
+
+        Go's ``PushNavigate``: the page at ``url`` mounts, over the live
+        socket when it is one of the app's. ``replace`` takes the current
+        history entry's place. A URL a script mustn't load (``javascript:``,
+        ``data:``…) fails the call. In an event, ``info`` or ``update``;
+        once per call, ``navigate`` or :meth:`patch`.
+        """
+        self._move("navigate", url, {"url": url, **({"replace": True} if replace else {})})
+
+    def patch(self, url: str) -> None:
+        """Move the page to another URL of its own route, keeping it: Go's ``PushPatch``.
+
+        The page's ``Url`` fields are bound from ``url`` and its ``update``
+        hook runs, as on a patch link.
+        """
+        self._move("patch", url, {"url": url})
+
+    def push_event(self, name: str, detail: Any = None) -> None:
+        """Fire the event ``name`` in the browser once the reply is applied: Go's ``PushEvent``.
+
+        It is a ``CustomEvent`` of that name, bubbling from the page's
+        root, its ``detail`` the value given (JSON), so a script's
+        ``window.addEventListener(name, …)`` hears it.
+        """
+        if not isinstance(name, str) or not name:
+            raise TypeError(f"push_event: the name is a non-empty string, not {name!r}")
+        pushes = self._pushes("push_event")
+        pushes.setdefault("events", []).append({"name": name, "detail": to_json(detail, f"push_event({name!r})")})
+
+    def _move(self, kind: str, url: str, move: dict[str, Any]) -> None:
+        if not isinstance(url, str) or not url:
+            raise TypeError(f"{kind}: the URL is a non-empty string, not {url!r}")
+        pushes = self._pushes(kind)
+        for other in ("navigate", "patch"):
+            if other in pushes:
+                raise VukaError(f"{kind}({url!r}): this call already moves the page ({other}); a call moves it once")
+        pushes[kind] = move
+
+    def _pushes(self, what: str) -> dict[str, Any]:
+        phase = getattr(self, "_vuka_phase", "event")
+        if phase == "mount":
+            raise VukaError(
+                f"{type(self).__name__}.{what} in mount: a page moves or fires events from an event, info or update; "
+                "a page that mustn't be seen is a guard's to redirect (@vuka.guard)"
+            )
+        if not hasattr(self, "_vuka_pushes"):
+            self._vuka_pushes = {}
+        return self._vuka_pushes
 
 
 @dataclass
@@ -128,6 +185,13 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the page's title, a template over its Url fields ("Room {room}"); None: the app's name
+    title: str | None = None
+    #: the page's breadcrumbs, (label, href or None) templates
+    crumbs: tuple[tuple[str, str | None], ...] = ()
+    #: title and crumbs compiled (vuka ir -text), for the manifest
+    title_ir: Any = None
+    crumbs_ir: Any = None
 
     # -- instances ----------------------------------------------------
 
@@ -135,6 +199,7 @@ class ComponentSpec:
         """An instance with its fields from ``state``, defaults for the rest."""
         inst = self.cls.__new__(self.cls)
         inst._vuka_topics = []
+        inst._vuka_pushes = {}
         inst._vuka_phase = phase
         inst._vuka_resubscribe = resubscribe
         state = state or {}
@@ -188,7 +253,32 @@ class ComponentSpec:
         }
         if self.key is not None:
             out["key"] = {"const": self.key}
+        if self.title_ir is not None:
+            out["title"] = self.title_ir
+        if self.crumbs_ir:
+            out["crumbs"] = self.crumbs_ir
         return out
+
+    def texts(self) -> list[str]:
+        """The title and crumbs templates, in the order the manifest takes them (set_texts)."""
+        out = [self.title] if self.title is not None else []
+        for label, href in self.crumbs:
+            out.append(label)
+            if href is not None:
+                out.append(href)
+        return out
+
+    def set_texts(self, compiled: list[Any]) -> None:
+        """Take what ``vuka ir -text`` compiled :meth:`texts` to."""
+        it = iter(compiled)
+        self.title_ir = next(it) if self.title is not None else None
+        crumbs = []
+        for _label, href in self.crumbs:
+            c = {"label": next(it)}
+            if href is not None:
+                c["href"] = next(it)
+            crumbs.append(c)
+        self.crumbs_ir = crumbs
 
     def where(self) -> str:
         if self.page is None:
@@ -211,6 +301,8 @@ def live(
     subscribe: str | tuple[str, ...] | list[str] | None = None,
     layout: Any = DEFAULT_LAYOUT,
     guards: Any = (),
+    title: str | None = None,
+    crumbs: Any = (),
 ):
     """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())``.
 
@@ -227,6 +319,15 @@ def live(
     ``layouts/default.vuka.html`` when there is one, ``None`` in none.
     ``guards`` are functions decorated with ``@vuka.guard`` (or their
     names), asked in order before the page mounts.
+    ``title`` titles the document, a template over the page's ``Url``
+    fields (``"Room {room}"``) — read from the URL before the page mounts,
+    as a Go page's ``Title()`` is, and again on each navigation; a
+    ``title(self)`` method returning such a string, an f-string of
+    ``self.<field>``, or a field, is the same, lowered at startup.
+    Without either, the page is titled with the app's name. ``crumbs`` are
+    its breadcrumbs, each ``(label, href)`` (or a label alone: the page
+    itself), templates as ``title``'s; a layout reads both as
+    ``ui.PageTitle(ctx)`` and ``ui.PageCrumbs(ctx)``.
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -234,6 +335,7 @@ def live(
     def decorate(cls: type) -> type:
         spec = build_spec(cls, path, key, subscribe)
         spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards)
+        spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line
@@ -309,6 +411,138 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_info=has_info,
         has_update=has_update,
     )
+
+
+def _title_arg(cls: type, spec: ComponentSpec, title: Any) -> str | None:
+    """The page's title template: title=, or a title(self) method lowered."""
+    method = _find_attr(cls, "title")
+    if "title" in spec.fields:
+        method = _MISSING  # a field named title is state, as any field
+    if method is not _MISSING and title is not None:
+        raise VukaError(
+            f"@vuka.live on {spec.name}: a title= and a title(self) method; one title, one place (the decorator's or the method)"
+        )
+    if method is not _MISSING:
+        title = _lower_title(spec, method)
+    if title is None:
+        return None
+    if not isinstance(title, str):
+        raise VukaError(f'@vuka.live on {spec.name}: title is a string template ("Room {{room}}"), not {title!r}')
+    _check_text(spec, "title", title)
+    return title
+
+
+def _crumbs_arg(spec: ComponentSpec, crumbs: Any) -> tuple[tuple[str, str | None], ...]:
+    if crumbs is None:
+        return ()
+    if not isinstance(crumbs, (tuple, list)):
+        raise VukaError(f"@vuka.live on {spec.name}: crumbs is a list of (label, href) pairs, not {crumbs!r}")
+    out = []
+    for c in crumbs:
+        label: Any = None
+        href: Any = None
+        if isinstance(c, str):
+            label = c
+        elif isinstance(c, (tuple, list)) and len(c) == 2:
+            label, href = c
+        if not isinstance(label, str) or not (href is None or isinstance(href, str)):
+            raise VukaError(
+                f"@vuka.live on {spec.name}: a crumb is a label, or a (label, href) pair of strings, not {c!r}"
+            )
+        _check_text(spec, "a crumb", label)
+        if href is not None:
+            _check_text(spec, "a crumb", href)
+        out.append((label, href))
+    return tuple(out)
+
+
+def _check_text(spec: ComponentSpec, what: str, tmpl: str) -> None:
+    """A title's or a crumb's template reads Url fields alone, by name."""
+    try:
+        parts = list(string.Formatter().parse(tmpl))
+    except ValueError as e:
+        raise VukaError(f"@vuka.live on {spec.name}: {what} {tmpl!r}: {e}") from e
+    for _, fname, spec_, conv in parts:
+        if fname is None:
+            continue
+        if spec_ or conv:
+            raise VukaError(f"@vuka.live on {spec.name}: {what} {tmpl!r}: {{{fname}}} takes no format or conversion")
+        root = fname.split(".", 1)[0]
+        f = spec.fields.get(root)
+        if f is None:
+            raise VukaError(
+                f"@vuka.live on {spec.name}: {what} {tmpl!r} reads {{{root}}}, which isn't a field of "
+                f"{spec.name}{did_you_mean(root, spec.fields)}"
+            )
+        if f.url is None:
+            raise VukaError(
+                f"@vuka.live on {spec.name}: {what} {tmpl!r} reads {{{root}}}, which isn't a vuka.Url field: "
+                "a page's title and crumbs are read from its URL before it mounts, as a Go page's Title() is"
+            )
+
+
+def _lower_title(spec: ComponentSpec, method: Any) -> str:
+    """A title(self) method as the template it returns: a string, an
+    f-string of ``self.<field>`` holes, or ``self.<field>`` — or a startup
+    error saying why it isn't one."""
+    import ast
+    import textwrap
+
+    where = f"{spec.name}.title"
+    shape = 'return "Rooms", return f"Room {self.room}" or return self.room'
+
+    def fail(why: str) -> VukaError:
+        return VukaError(
+            f"{where}: {why}; the engine reads a page's title from its URL before it mounts, so title(self) is one "
+            f'{shape} over its vuka.Url fields — or say it with @vuka.live(title="Room {{room}}")'
+        )
+
+    if not isinstance(method, types.FunctionType):
+        raise fail("it isn't a plain method")
+    try:
+        src = textwrap.dedent(inspect.getsource(method))
+        fn = ast.parse(src).body[0]
+    except (OSError, TypeError, SyntaxError, IndexError) as e:
+        raise fail(f"its source can't be read ({e})") from None
+    body = [
+        s
+        for s in getattr(fn, "body", [])
+        if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))
+    ]
+    if len(body) != 1 or not isinstance(body[0], ast.Return) or body[0].value is None:
+        raise fail("it does more than return a value")
+
+    def field(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+            return node.attr
+        return None
+
+    def esc(s: str) -> str:
+        return s.replace("{", "{{").replace("}", "}}")
+
+    v = body[0].value
+    if isinstance(v, ast.Constant) and isinstance(v.value, str):
+        return esc(v.value)
+    if (name := field(v)) is not None:
+        return "{" + name + "}"
+    if isinstance(v, ast.JoinedStr):
+        out = []
+        for part in v.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                out.append(esc(part.value))
+            elif (
+                isinstance(part, ast.FormattedValue)
+                and part.conversion == -1
+                and part.format_spec is None
+                and (name := field(part.value))
+            ):
+                out.append("{" + name + "}")
+            else:
+                raise fail(
+                    f"its f-string has {{{ast.unparse(part.value) if isinstance(part, ast.FormattedValue) else ast.unparse(part)}}}, which isn't a field read"
+                )
+        return "".join(out)
+    raise fail(f"it returns {ast.unparse(v)}")
 
 
 def _layouts_arg(name: str, layout: Any) -> tuple[str, ...] | None:
@@ -430,6 +664,11 @@ def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
         for mname, obj in vars(base).items():
             if mname.startswith("_") or mname in LIFECYCLE:
                 continue
+            if mname in PUSHES:
+                raise VukaError(
+                    f"{cls.__name__}.{mname} is vuka.Live's own (self.{mname}(…) moves the page or fires an event): "
+                    "name the event otherwise"
+                )
             if isinstance(obj, (staticmethod, classmethod, property)) or not isinstance(obj, types.FunctionType):
                 out.pop(mname, None)
                 continue

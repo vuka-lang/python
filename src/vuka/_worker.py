@@ -13,6 +13,12 @@ or, for ``update``, always when the page has templates (the engine bound
 the new URL into the state before the call, so the topics the page had
 are not the sent state's).
 
+With an engine taking pushes (``push`` in ready's caps), a reply to
+``event``, ``info`` or ``update`` carries what the handler pushed —
+``navigate``, ``patch`` (``self.navigate``, ``self.patch``) and ``events``
+(``self.push_event``) — and an event's reply its handler's return value as
+``result``, which a push's Success reads.
+
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
 
@@ -26,19 +32,20 @@ thread is free meanwhile.
 from __future__ import annotations
 
 import concurrent.futures
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from . import _aio, _di, _endpoints
 from ._errors import HandlerError, did_you_mean
 from ._guard import GuardSpec
-from ._live import ComponentSpec
+from ._live import ComponentSpec, to_json
 
 #: A call's reply: built, or a future of it (an async handler's, on the event loop).
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "push")
 
 
 class Worker:
@@ -60,6 +67,8 @@ class Worker:
         self.dev = dev
         #: the guards the guard call runs, by name
         self.guards = guards or {}
+        #: whether replies may carry pushes and an event's result: the engine listed the cap
+        self.push = True
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -175,14 +184,31 @@ class Worker:
         ctx = _di.context_of(call, params, event, dev=self.dev)
         container = self.container
         if not _aio.is_async(func):
-            container.call(spec, inst, func, ctx, args)
+            inst._vuka_result = container.call(spec, inst, func, ctx, args)
             return reply()
 
         async def run() -> dict[str, Any]:
-            await container.acall(spec, inst, func, ctx, args)
+            inst._vuka_result = await container.acall(spec, inst, func, ctx, args)
             return reply()
 
         return _aio.submit(run())
+
+    def _pushes(self, spec: ComponentSpec, inst: Any, out: dict[str, Any]) -> None:
+        """What the call pushed, and an event's return value as its result, into the reply ``out``."""
+        pushes = dict(getattr(inst, "_vuka_pushes", None) or {})
+        result = getattr(inst, "_vuka_result", None)
+        if inst._vuka_phase == "event" and result is not None:
+            pushes["result"] = to_json(result, f"{spec.name}'s event's return value")
+        if not pushes:
+            return
+        if not self.push:
+            print(
+                f"vuka: {spec.name}: {', '.join(sorted(pushes))} ignored (the engine doesn't take pushes: "
+                "it didn't list the push cap)",
+                file=sys.stderr,
+            )
+            return
+        out.update(pushes)
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)
@@ -192,6 +218,7 @@ class Worker:
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
         out: dict[str, Any] = {"state": spec.dump(inst)}
+        self._pushes(spec, inst, out)
         if not self.resubscribe:
             return out
         changed = bool(inst._vuka_topics)

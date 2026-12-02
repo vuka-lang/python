@@ -21,35 +21,63 @@ from ._live import LIFECYCLE, ComponentSpec
 
 
 class CliCompiler:
-    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``)."""
+    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``).
+
+    :meth:`texts` compiles title and crumb templates (``vuka ir -text``),
+    :meth:`head` the document's head (``vuka ir -head``).
+    """
 
     def __init__(self, vuka_bin: str):
         self.vuka_bin = vuka_bin
 
     def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
+        return self._file(["-layout"] if layout else [], markup, filename, display)
+
+    def head(self, markup: str, filename: str, display: str) -> Any:
+        """The document a head file or a root layout compiles to: ``{"head", "lang"}``."""
+        return self._file(["-head"], markup, filename, display)
+
+    def texts(self, templates: list[str], display: str) -> list[Any]:
+        """Title and crumb templates (``"Room {room}"``) compiled to the manifest's texts, in order."""
+        if not templates:
+            return []
+        args = [a for t in templates for a in ("-text", t)]
+        out = self._run(args, display, lambda s: s)
+        if not isinstance(out, list) or len(out) != len(templates):
+            raise VukaError(f"{display}: vuka ir -text printed {out!r}, not one text per template")
+        return out
+
+    def _file(self, flags: list[str], markup: str, filename: str, display: str) -> Any:
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
-            try:
-                r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-            except OSError as e:
-                raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
-            if r.returncode != 0:
-                out = (r.stderr or r.stdout).replace(str(tmp), display).rstrip()
-                if "unknown command" in out.lower():
-                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
-                elif layout and "-layout" in out:
-                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
-                raise VukaError(out)
-            try:
-                return json.loads(r.stdout)
-            except json.JSONDecodeError as e:
-                raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
+            return self._run([*flags, str(tmp)], display, lambda s: s.replace(str(tmp), display))
+
+    def _run(self, args: list[str], display: str, place: Any) -> Any:
+        try:
+            r = subprocess.run(
+                [self.vuka_bin, "ir", "-compact", *args],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except OSError as e:
+            raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
+        if r.returncode != 0:
+            out = place(r.stderr or r.stdout).rstrip()
+            if "unknown command" in out.lower():
+                out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
+            else:
+                for flag in ("-layout", "-head", "-text"):
+                    if flag in args and f"flag provided but not defined: {flag}" in out:
+                        out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes {flag}?)"
+            if "-text" in args:
+                out = f"{display}: {out}"
+            raise VukaError(out)
+        try:
+            return json.loads(r.stdout)
+        except json.JSONDecodeError as e:
+            raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
 
 
 # -- reading the IR -------------------------------------------------------
@@ -83,8 +111,12 @@ def _operand(op: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield from _path(op["p"], scope)
 
 
+#: The root of the paths reading the page's title and crumbs (ui.PageTitle(ctx), ui.PageCrumbs(ctx)).
+PAGE_ROOT = "$page"
+
+
 def _path(p: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
-    if isinstance(p, list) and p and p[0] not in scope:
+    if isinstance(p, list) and p and p[0] not in scope and p[0] != PAGE_ROOT:
         yield ("path", p)
 
 

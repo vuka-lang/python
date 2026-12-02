@@ -13,6 +13,12 @@ there is one, and ``layout=None`` renders it in none.
 
 Layouts compile with ``vuka ir -layout``; the manifest carries them and
 each route's chain, and the engine renders the chain around the page.
+
+The document's head: ``layouts/head.vuka.html`` is markup every page's
+``<head>`` holds (no layout), or a root layout writes the document —
+``<html lang="…"><head>…</head><body>…{children}…</body></html>`` — its
+``<body>`` the layout, its ``<head>`` and lang the document's. Both
+compile with ``vuka ir -head``; an app has one head.
 Layouts with state of their own, a load step or events come later.
 """
 
@@ -29,6 +35,11 @@ from ._pages import SUFFIX, discover, display_path
 
 #: A page without layout= renders in this layout, when the app has it.
 DEFAULT = "default"
+
+#: layouts/head.vuka.html: the document's head, not a layout.
+HEAD = "head"
+
+_DOCUMENT = re.compile(r"<html[\s>]", re.IGNORECASE)
 
 _SCRIPT = re.compile(r"""\A\s*<script\b[^>]*\blang\s*=\s*["']?python""", re.IGNORECASE)
 
@@ -48,6 +59,10 @@ class Layout:
     def manifest(self) -> dict[str, Any]:
         return {"name": self.name, "ir": self.ir}
 
+    def is_document(self) -> bool:
+        """Whether the layout writes the document, ``<html>`` and its ``<head>``: a root layout."""
+        return bool(_DOCUMENT.search(self.source))
+
 
 def layouts_dir(pages_dir: Path) -> Path:
     """Where an app's layouts are: ``layouts/`` beside its ``pages/``."""
@@ -62,6 +77,8 @@ def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | No
     for path in discover(dir):
         rel = PurePosixPath(path.resolve().relative_to(dir.resolve()).as_posix())
         name = str(rel)[: -len(SUFFIX)]
+        if name == HEAD:
+            continue  # the document's head (load_head)
         display = display_path(path)
         source = path.read_text(encoding="utf-8")
         old = (previous or {}).get(name)
@@ -78,6 +95,31 @@ def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | No
         _check_slot(layout)
         out[name] = layout
     return out
+
+
+def load_head(dir: Path, layouts: dict[str, Layout], compile_head: Any) -> dict[str, Any]:
+    """The document's head and lang, ``{"head", "lang"}`` (either absent):
+    ``layouts/head.vuka.html``'s, or the root layout's; {} with neither."""
+    sources = []
+    head = dir / (HEAD + SUFFIX)
+    if head.is_file():
+        sources.append((head.read_text(encoding="utf-8"), head.name, display_path(head)))
+    for n in sorted(layouts):
+        if layouts[n].is_document():
+            sources.append((layouts[n].source, layouts[n].path.name, layouts[n].display))
+    if not sources:
+        return {}
+    if compile_head is None:
+        raise VukaError(f"{sources[0][2]}: the document's head compiles with vuka ir -head, which this compiler hasn't")
+    docs = [(compile_head(src, fname, display) or {}, display) for src, fname, display in sources]
+    first, where = docs[0]
+    for d, display in docs[1:]:
+        if d != first:
+            raise VukaError(
+                f"{display}: a second document head (beside {where}): an app's pages share one <head> and lang, "
+                "layouts/head.vuka.html or one root layout's"
+            )
+    return {k: v for k, v in first.items() if k in ("head", "lang") and v}
 
 
 def _check_slot(layout: Layout) -> None:
