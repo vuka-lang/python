@@ -350,8 +350,8 @@ def _find_attr(cls: type, attr: str) -> Any:
 def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> None:
     if not isinstance(func, types.FunctionType):
         raise VukaError(f"{cls_name}.{meth} must be a plain method: {shape}")
-    if inspect.iscoroutinefunction(func):
-        raise VukaError(f"{cls_name}.{meth} is async; v0 handlers are plain functions: {shape}")
+    if inspect.isasyncgenfunction(func):
+        raise VukaError(f"{cls_name}.{meth} is an async generator; a handler is a def or an async def: {shape}")
     # parameters that may be injected are checked once the providers are
     # known (vuka._di.Graph); here only the wire arguments count
     try:
@@ -435,8 +435,10 @@ def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
                 continue
             if mname in fields:
                 raise VukaError(f"{cls.__name__}.{mname} is both a field and a method")
-            if inspect.iscoroutinefunction(obj):
-                raise VukaError(f"{cls.__name__}.{mname} is async; v0 event handlers are plain methods")
+            if inspect.isasyncgenfunction(obj):
+                raise VukaError(
+                    f"{cls.__name__}.{mname} is an async generator; an event handler is a def or an async def"
+                )
             out[mname] = EventSpec(mname, obj, _params_of(cls, obj))
     return out
 

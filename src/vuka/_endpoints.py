@@ -21,7 +21,8 @@ request's body, and any other parameter a query parameter (a
 ``list[...]`` annotation takes every value). A value that doesn't convert
 answers 422. The return value is the response: a :class:`Response`, else
 ``None`` (204), ``bytes`` (application/octet-stream), ``str``
-(text/plain) or any JSON value (application/json).
+(text/plain) or any JSON value (application/json). An endpoint may be an
+``async def``: it runs on the event loop (``vuka._aio``).
 
 Bodies are capped at :data:`MAX_BODY` bytes each way (1 MiB); endpoints
 don't stream. Headers are an allowlisted subset both ways
@@ -31,6 +32,7 @@ don't stream. Headers are an allowlisted subset both ways
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import dataclasses
 import inspect
 import json
@@ -41,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
+from . import _aio
 from ._errors import HandlerError, VukaError
 from ._live import KINDS, coerce, to_json
 
@@ -255,8 +258,8 @@ def _spec(method: str, path: str, names: list[str], fn: Callable[..., Any], wher
     label = f"{where}: {method} {path}"
     if not callable(fn) or isinstance(fn, type):
         raise VukaError(f"{label}: decorate a function, not {fn!r}")
-    if inspect.iscoroutinefunction(fn):
-        raise VukaError(f"{label}: {fn.__qualname__} is async; endpoints are plain functions in this version")
+    if inspect.isasyncgenfunction(fn):
+        raise VukaError(f"{label}: {fn.__qualname__} is an async generator; an endpoint is a def or an async def")
     try:
         hints = typing.get_type_hints(fn, include_extras=True)
     except Exception as e:  # noqa: BLE001 — an annotation that doesn't resolve
@@ -328,8 +331,9 @@ def check_routes(routes: dict[str, Any]) -> None:
 # -- the request call -----------------------------------------------------
 
 
-def handle(params: dict[str, Any]) -> dict[str, Any]:
-    """The engine's ``request`` call: run the endpoint, answer its response."""
+def handle(params: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
+    """The engine's ``request`` call: run the endpoint, answer its response
+    (an ``async def`` endpoint's on the event loop: a future of it)."""
     method, path = params.get("method"), params.get("endpoint")
     if not isinstance(method, str) or not isinstance(path, str):
         raise HandlerError("bad_params", "request: method and endpoint must be strings")
@@ -342,6 +346,13 @@ def handle(params: dict[str, Any]) -> dict[str, Any]:
         v = _arg(spec, a, req)
         if v is not _OMIT:
             kwargs[a.name] = v
+    if _aio.is_async(spec.fn):
+        fn = spec.fn
+
+        async def run() -> dict[str, Any]:
+            return _response(await fn(**kwargs))
+
+        return _aio.submit(run())
     return _response(spec.fn(**kwargs))
 
 

@@ -28,6 +28,24 @@ it never takes more than one worker; the other sessions run on the rest.
 With one worker there is nothing to key: every call goes on the run queue
 in arrival order and runs one at a time — the v0 model, unchanged.
 
+**A call may finish later than its job** (an ``async def`` handler,
+``vuka._aio``): the job then returns a :class:`Deferred` and the worker is
+free at once, while the session stays held — through the await, until the
+deferred is finished (from the event loop, after the reply is sent). Its
+completion releases the session the way a returning job does: the
+session's next parked call goes on the run queue, still the session's
+owner, or the session is let go when nothing is parked. No thread waits for
+the loop, and a session's calls stay one at a time in arrival order
+whichever mix of sync and async they are. With one worker, calls go on the
+run queue unclaimed (so the v0 order holds for sync calls), and a session
+is held only while one of its calls is deferred: a call of it the worker
+takes off the run queue meanwhile is parked instead of run. The one
+worker takes calls in arrival order, so the parked calls are in arrival
+order, and each arrived before any call of the session still on the run
+queue; the released call goes on the run queue's end holding the session,
+so the session's calls ahead of it there are parked behind the backlog
+when taken — the order stays the arrival order.
+
 **Workers wake when calls stall, not per call.** One worker (the primary)
 always takes from the run queue; the others are helpers that sleep until a
 monitor thread wakes them. The monitor looks while calls are queued: when a
@@ -68,7 +86,34 @@ DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
 #: not computing.
 STALL = 0.0005
 
-Job = Callable[[], None]
+Job = Callable[[], Any]
+
+
+class Deferred:
+    """A job's result when its work finishes later: the pool holds the
+    job's key, with the worker free, until :meth:`finish` is called."""
+
+    __slots__ = ("_lock", "_done", "_then")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._done = False
+        self._then: Callable[[], None] | None = None
+
+    def finish(self) -> None:
+        with self._lock:
+            self._done = True
+            then, self._then = self._then, None
+        if then is not None:
+            then()
+
+    def defer(self, then: Callable[[], None]) -> bool:
+        """Call ``then`` on :meth:`finish`; False (and no call) when it finished already."""
+        with self._lock:
+            if self._done:
+                return False
+            self._then = then
+            return True
 
 
 class Pool:
@@ -79,7 +124,8 @@ class Pool:
             raise ValueError(f"a worker pool needs at least one thread, not {size}")
         self.size = size
         self._stall = stall
-        self._ready: queue.SimpleQueue[tuple[Hashable | None, Job] | None] = queue.SimpleQueue()
+        #: (key, job, owner): an owner holds its key already (claimed at submit, or released to it)
+        self._ready: queue.SimpleQueue[tuple[Hashable | None, Job, bool] | None] = queue.SimpleQueue()
         self._lock = threading.Lock()
         #: the keys held (a job queued or running), each with the jobs parked behind it
         self._held: dict[Hashable, deque[Job]] = {}
@@ -111,7 +157,9 @@ class Pool:
     def submit(self, key: Hashable | None, job: Job) -> None:
         """Run ``job`` after every earlier job of ``key`` (None: no ordering)."""
         if key is None or self.size == 1:
-            self._ready.put((None, job))
+            # one worker: unclaimed, the run queue's order is the order (a
+            # session is held only through a deferred call; see _chain)
+            self._ready.put((key, job, False))
         else:
             with self._lock:
                 backlog = self._held.get(key)
@@ -119,7 +167,7 @@ class Pool:
                     backlog.append(job)
                     return
                 self._held[key] = deque()
-                self._ready.put((key, job))
+                self._ready.put((key, job, True))
         if self._monitor is not None and not self._waiting.is_set():
             self._waiting.set()
 
@@ -154,12 +202,28 @@ class Pool:
             with self._lock:
                 self._dormant += 1
 
-    def _chain(self, key: Hashable | None, job: Job) -> None:
-        """``job``, then the jobs parked behind its key, oldest first."""
+    def _chain(self, key: Hashable | None, job: Job, owner: bool) -> None:
+        """``job``, then the jobs parked behind its key, oldest first; a
+        deferred job hands its key's release to its completion."""
+        if key is not None and not owner and key in self._held:
+            with self._lock:  # one worker: its session is held by a deferred call
+                backlog = self._held.get(key)
+                if backlog is not None:
+                    backlog.append(job)
+                    return
         while True:
-            _run(job)
+            result = _run(job)
             self._finished += 1
             if key is None:
+                return
+            if isinstance(result, Deferred):
+                if not owner:
+                    with self._lock:
+                        self._held[key] = deque()
+                    owner = True
+                if result.defer(lambda: self._release(key)):
+                    return
+            if not owner:
                 return
             with self._lock:
                 backlog = self._held[key]
@@ -167,6 +231,19 @@ class Pool:
                     del self._held[key]
                     return
                 job = backlog.popleft()
+
+    def _release(self, key: Hashable) -> None:
+        """A deferred job of ``key`` finished: its next parked job goes on the
+        run queue holding the key, or the key is let go."""
+        with self._lock:
+            backlog = self._held[key]
+            if not backlog:
+                del self._held[key]
+                return
+            job = backlog.popleft()
+        self._ready.put((key, job, True))
+        if self._monitor is not None and not self._waiting.is_set():
+            self._waiting.set()
 
     def _watch(self) -> None:
         """Wake a helper whenever jobs wait through a whole stall with none finishing."""
@@ -191,11 +268,12 @@ class Pool:
                 self._wake.put(True)
 
 
-def _run(job: Job) -> None:
+def _run(job: Job) -> Any:
     try:
-        job()
+        return job()
     except BaseException:  # noqa: BLE001 — a job answers its own errors; this keeps the worker alive
         traceback.print_exc()
+        return None
 
 
 def session_key(params: Any) -> str | None:
