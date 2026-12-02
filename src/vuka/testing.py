@@ -48,7 +48,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
-from . import _markup, _run
+from . import _di, _markup, _run
 from ._app import load_app
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
@@ -434,6 +434,7 @@ class TestApp:
         self._lives: list[LivePage] = []
         self._added_path = False
         self._previous_conn: Connection | None = None
+        self._container: _di.Container | None = None
 
     def __repr__(self) -> str:
         return f"<TestApp {self.name} {self.base or '(not started)'}>"
@@ -472,7 +473,10 @@ class TestApp:
                 args.append("--dev")
             self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
             sock = self._accept()
-            worker = Worker(app.components)
+            # the app's services, as vuka.run builds them: eager singletons now, torn down at close
+            worker = Worker(app.components, container=_run._container(app), dev=self.dev)
+            self._container = worker.container
+            self._container.start()
             self._conn = Connection(
                 sock,
                 worker.handle,
@@ -527,6 +531,9 @@ class TestApp:
         if self._proc is not None or self._conn is not None:
             _run._stop_engine(self._proc, self._conn)
         self._proc = self._conn = None
+        if self._container is not None:
+            self._container.close()
+            self._container = None
         if self._listener is not None:
             self._listener.close()
             self._listener = None
