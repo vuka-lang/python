@@ -276,7 +276,9 @@ class Supervisor:
         self.dev = dev
         self.loop = loop
         self.workers = workers
-        self.worker = Worker(app.components, container=_container(app), dev=dev)
+        self.worker = Worker(
+            app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None)
+        )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
@@ -423,7 +425,10 @@ class Supervisor:
             workers=self.workers,
         ).start()
         try:
-            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": list(CAPS)}, timeout=READY_TIMEOUT)
+            # guards and layouts are declared only by an app using them, so an
+            # app without either works with an engine predating them
+            caps = list(CAPS) + (self.app.caps() if hasattr(self.app, "caps") else [])
+            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": caps}, timeout=READY_TIMEOUT)
         except RemoteError as e:
             raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
         except Exception as e:  # noqa: BLE001
@@ -471,6 +476,7 @@ class Supervisor:
             self.app = r.app
             container = _container(r.app, previous=self.worker.container)
             self.worker.components, self.worker.container = r.app.components, container
+            self.worker.guards = getattr(r.app, "guards", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -501,7 +507,10 @@ class Supervisor:
             raise
         self.app = r.app
         self.worker = Worker(
-            r.app.components, container=_container(r.app, previous=self.worker.container), dev=self.dev
+            r.app.components,
+            container=_container(r.app, previous=self.worker.container),
+            dev=self.dev,
+            guards=getattr(r.app, "guards", None),
         )
         self.worker.container.start()
         self._ready(sock)

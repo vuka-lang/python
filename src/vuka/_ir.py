@@ -21,18 +21,18 @@ from ._live import LIFECYCLE, ComponentSpec
 
 
 class CliCompiler:
-    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``)."""
+    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``)."""
 
     def __init__(self, vuka_bin: str):
         self.vuka_bin = vuka_bin
 
-    def __call__(self, markup: str, filename: str, display: str) -> Any:
+    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", str(tmp)],
+                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -43,6 +43,8 @@ class CliCompiler:
                 out = (r.stderr or r.stdout).replace(str(tmp), display).rstrip()
                 if "unknown command" in out.lower():
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
+                elif layout and "-layout" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
                 raise VukaError(out)
             try:
                 return json.loads(r.stdout)

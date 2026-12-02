@@ -1,0 +1,14 @@
+<script lang="python">
+import vuka
+
+
+@vuka.live(layout=("default", "panel"))
+class Home(vuka.Live):
+    title: str = "Shop"
+    count: int = 0
+
+    def inc(self):
+        self.count += 1
+</script>
+
+<p class="home">{count}<button class="inc" onClick={inc}>+</button></p>

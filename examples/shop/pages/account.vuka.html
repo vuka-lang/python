@@ -1,0 +1,12 @@
+<script lang="python">
+import vuka
+
+
+@vuka.live("/accounts/{id}", guards=["signed_in", "owner"])
+class Account(vuka.Live):
+    title: str = "Account"
+    count: int = 0
+    id: vuka.Url[int] = 0
+</script>
+
+<p class="account">account {id}</p>

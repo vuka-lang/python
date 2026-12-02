@@ -124,6 +124,10 @@ class ComponentSpec:
     route: str | None = None
     ir: Any = None
     source_line: int | None = None
+    #: the layout chain layout= names, outermost first; None: the default
+    layouts: tuple[str, ...] | None = None
+    #: the guards guards= names, in order
+    guards: tuple[str, ...] = ()
 
     # -- instances ----------------------------------------------------
 
@@ -196,8 +200,19 @@ class ComponentSpec:
 # -- the decorator ------------------------------------------------------
 
 
-def live(path: Any = None, *, key: str | None = None, subscribe: str | tuple[str, ...] | list[str] | None = None):
-    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None)``.
+#: layout= not given: the page renders in the default layout, if any.
+DEFAULT_LAYOUT: Any = object()
+
+
+def live(
+    path: Any = None,
+    *,
+    key: str | None = None,
+    subscribe: str | tuple[str, ...] | list[str] | None = None,
+    layout: Any = DEFAULT_LAYOUT,
+    guards: Any = (),
+):
+    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())``.
 
     ``path`` is the page's route; without it the route is the page file's
     folder route (``pages/rooms/view.vuka.html`` → ``/rooms/view``).
@@ -207,12 +222,18 @@ def live(path: Any = None, *, key: str | None = None, subscribe: str | tuple[str
     over the page's fields (``"room:{room}"``), expanded at mount and again
     after every call that changes the state: when the expansion changes,
     the page resubscribes (with an engine taking it; else only at mount).
+    ``layout`` names the page's layout chain under ``layouts/``, outermost
+    first: a name or a tuple of names; without it the page renders in
+    ``layouts/default.vuka.html`` when there is one, ``None`` in none.
+    ``guards`` are functions decorated with ``@vuka.guard`` (or their
+    names), asked in order before the page mounts.
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
 
     def decorate(cls: type) -> type:
         spec = build_spec(cls, path, key, subscribe)
+        spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards)
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line
@@ -288,6 +309,33 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_info=has_info,
         has_update=has_update,
     )
+
+
+def _layouts_arg(name: str, layout: Any) -> tuple[str, ...] | None:
+    if layout is DEFAULT_LAYOUT:
+        return None
+    if layout is None:
+        return ()
+    if isinstance(layout, str):
+        layout = (layout,)
+    if isinstance(layout, (tuple, list)) and all(isinstance(n, str) and n for n in layout):
+        return tuple(layout)
+    raise VukaError(
+        f"@vuka.live on {name}: layout is a layout's name, a tuple of them (outermost first) or None, not {layout!r}"
+    )
+
+
+def _guards_arg(name: str, guards: Any) -> tuple[str, ...]:
+    from ._guard import name_of
+
+    if guards is None:
+        return ()
+    if not isinstance(guards, (tuple, list)):
+        guards = (guards,)
+    out = tuple(name_of(g, f"@vuka.live on {name}") for g in guards)
+    if len(set(out)) != len(out):
+        raise VukaError(f"@vuka.live on {name}: a guard is named twice in guards={list(out)}")
+    return out
 
 
 def _find_attr(cls: type, attr: str) -> Any:

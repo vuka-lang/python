@@ -474,7 +474,7 @@ class TestApp:
             self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
             sock = self._accept()
             # the app's services, as vuka.run builds them: eager singletons now, torn down at close
-            worker = Worker(app.components, container=_run._container(app), dev=self.dev)
+            worker = Worker(app.components, container=_run._container(app), dev=self.dev, guards=app.guards)
             self._container = worker.container
             self._container.start()
             self._conn = Connection(
@@ -486,7 +486,7 @@ class TestApp:
             ).start()
             try:
                 res = self._conn.call(
-                    "ready", {"manifest": app.manifest, "caps": list(CAPS)}, timeout=_run.READY_TIMEOUT
+                    "ready", {"manifest": app.manifest, "caps": list(CAPS) + app.caps()}, timeout=_run.READY_TIMEOUT
                 )
             except RemoteError as e:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None

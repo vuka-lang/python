@@ -1,0 +1,117 @@
+"""Layouts: ``layouts/**/*.vuka.html`` beside ``pages/``, the markup around pages.
+
+A layout is markup alone — no ``<script lang="python">``: layouts are
+stateless in this version — with ``{children}`` where the page renders,
+once, outside any ``if`` or ``for``. It reads the state of the page it
+wraps by the same bare paths as the page's markup, so every field it reads
+must be one of each page it wraps; it binds no events. Its name is its
+path under ``layouts/`` without the suffix (``layouts/admin/panel.vuka.html``
+is ``admin/panel``). A page names its chain, outermost first, with
+``@vuka.live(layout="site")`` or ``layout=("site", "admin/panel")``;
+without ``layout=``, a page renders in ``layouts/default.vuka.html`` when
+there is one, and ``layout=None`` renders it in none.
+
+Layouts compile with ``vuka ir -layout``; the manifest carries them and
+each route's chain, and the engine renders the chain around the page.
+Layouts with state of their own, a load step or events come later.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from . import _ir
+from ._errors import VukaError, did_you_mean
+from ._pages import SUFFIX, discover, display_path
+
+#: A page without layout= renders in this layout, when the app has it.
+DEFAULT = "default"
+
+_SCRIPT = re.compile(r"""\A\s*<script\b[^>]*\blang\s*=\s*["']?python""", re.IGNORECASE)
+
+
+@dataclass
+class Layout:
+    name: str
+    path: Path
+    display: str
+    source: str
+    ir: Any = None
+
+    def reads(self) -> list[str]:
+        """The state fields the layout reads, sorted."""
+        return sorted({p[0] for p in _ir.paths(self.ir)})
+
+    def manifest(self) -> dict[str, Any]:
+        return {"name": self.name, "ir": self.ir}
+
+
+def layouts_dir(pages_dir: Path) -> Path:
+    """Where an app's layouts are: ``layouts/`` beside its ``pages/``."""
+    return Path(pages_dir).parent / "layouts"
+
+
+def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | None = None) -> dict[str, Layout]:
+    """Every layout under ``dir``, compiled (a layout whose source is unchanged since ``previous`` is kept)."""
+    out: dict[str, Layout] = {}
+    if not dir.is_dir():
+        return out
+    for path in discover(dir):
+        rel = PurePosixPath(path.resolve().relative_to(dir.resolve()).as_posix())
+        name = str(rel)[: -len(SUFFIX)]
+        display = display_path(path)
+        source = path.read_text(encoding="utf-8")
+        old = (previous or {}).get(name)
+        if old is not None and old.source == source and old.path == path.resolve():
+            out[name] = old
+            continue
+        if _SCRIPT.match(source):
+            raise VukaError(
+                f"{display}:1: a layout is markup alone: layouts are stateless, reading the state of "
+                'the page they wrap (no <script lang="python">)'
+            )
+        layout = Layout(name=name, path=path.resolve(), display=display, source=source)
+        layout.ir = compile_ir(source, path.name, display, layout=True)
+        _check_slot(layout)
+        out[name] = layout
+    return out
+
+
+def _check_slot(layout: Layout) -> None:
+    n = sum(1 for d in (layout.ir or {}).get("d") or [] if isinstance(d, dict) and d.get("t") == "slot")
+    if n != 1:
+        raise VukaError(f"{layout.display}: a layout renders the page where it writes {{children}}, once")
+
+
+def chain_of(spec: Any, layouts: dict[str, Layout], where: str) -> tuple[str, ...]:
+    """A page's layout chain, outermost first, its names checked."""
+    names = spec.layouts
+    if names is None:
+        return (DEFAULT,) if DEFAULT in layouts else ()
+    seen: set[str] = set()
+    for n in names:
+        if n not in layouts:
+            have = (
+                f" (layouts/ has {', '.join(sorted(layouts))})"
+                if layouts
+                else " (there is no layouts/ folder, or it is empty)"
+            )
+            raise VukaError(f"{where}: no layout named {n}{did_you_mean(n, layouts)}{have}")
+        if n in seen:
+            raise VukaError(f"{where}: layout {n} twice in the chain")
+        seen.add(n)
+    return tuple(names)
+
+
+def check_reads(spec: Any, chain: tuple[str, ...], layouts: dict[str, Layout], where: str) -> None:
+    """Every field a page's layouts read is one of the page's."""
+    for n in chain:
+        for f in layouts[n].reads():
+            if f not in spec.fields:
+                raise VukaError(
+                    f"{layouts[n].display}: the layout reads {f}, but {f} isn't a field of {spec.name} "
+                    f"({where}), which renders in it{did_you_mean(f, spec.fields)}"
+                )

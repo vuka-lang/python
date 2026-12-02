@@ -100,7 +100,7 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 ## The surface
 
 ```python
-@vuka.live(path=None, *, key=None, subscribe=None)
+@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
@@ -109,6 +109,9 @@ class Page(vuka.Live):
     def update(self): ...          # optional: the URL changed, the page kept
     def info(self, topic, data): ...   # optional: a broadcast arrived
     def add(self, n: int): ...     # an event: a public method
+
+@vuka.guard                        # a check before a page mounts
+def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(code, msg)
 
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.run()                         # serve the app
@@ -324,6 +327,69 @@ scripts and servers pass. Functions are plain, not `async`. A GET
 endpoint can't take a page's route. Services are injected into pages'
 handlers only, not into endpoint functions, in this version.
 
+## Layouts and guards
+
+**Layouts** live in `layouts/` beside `pages/`: markup alone (no
+`<script lang="python">`), with `{children}` where the page renders —
+once, outside any `if` or `for`. A layout is named by its path under
+`layouts/` without the suffix (`layouts/admin/panel.vuka.html` is
+`admin/panel`). A page names its chain, outermost first, with
+`layout="site"` or `layout=("site", "admin/panel")`; without `layout=` a
+page renders in `layouts/default.vuka.html` when there is one, and
+`layout=None` renders it in none.
+
+```html
+<!-- layouts/default.vuka.html -->
+<div class="site">
+  <header><h1>{title}</h1></header>
+  <main>{children}</main>
+</div>
+```
+
+Layouts are stateless in this version: a layout reads the state of the
+page it wraps by the same bare paths as the page's markup — every field
+it reads must be one of each page it wraps, a startup error otherwise —
+binds no events, and renders again with every render of the page. A
+layout with state of its own, a load step or events comes later.
+
+**Guards** are functions decorated with `@vuka.guard`, named in a page's
+`guards=[…]` (the functions, or their names) and asked in order before
+the page mounts: on its request, its live join and every navigation to
+it.
+
+```python
+@vuka.guard
+def signed_in(ctx):
+    if not ctx["query"].get("user"):
+        return vuka.Redirect("/login?next=" + quote(ctx["url"], safe=""))
+
+@vuka.guard
+def owner(ctx, id: int):
+    if id != 7:
+        raise vuka.Refuse("forbidden", "not your account")
+
+@vuka.live("/accounts/{id}", guards=[signed_in, owner])
+class Account(vuka.Live):
+    id: vuka.Url[int] = 0
+```
+
+`ctx` is `{"guard", "component", "route", "url", "params", "state",
+"query"}`: the route's path parameters as text, `state` the page's
+URL-bound fields converted to their kinds, `query` the URL's query (each
+parameter's first value). Parameters after `ctx` bind by name from
+`state`, then `params`. Returning `None` or `True` passes;
+`vuka.Redirect(url)` (returned or raised) sends the visitor there — a 302,
+or a live navigation's redirect; `vuka.Refuse(code, message)` refuses the
+page with the engine's error page — `not_found` 404, `unauthorized` 401,
+`bad_request` 400, any other code 403 — and `False` is
+`Refuse("forbidden")`. Anything else a guard raises is the page's error.
+Guard names are app-wide. Dependency injection is not wired into guards
+yet; `ctx` stays the first parameter, so injected services can join
+later without changing existing guards.
+
+An app using layouts or guards declares the `layouts` and `guards` caps in
+`ready`; an app using neither sends the manifest an older engine knows.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
@@ -493,6 +559,12 @@ vuka: serving counter on http://localhost:8080 (2 pages)
 
 `FEED_TICK=0` turns the ticker off; `VUKA_DEV=1` turns on development.
 
+[`examples/shop`](examples/shop) has layouts and guards: a `default`
+layout (the title, and a footer reading the page's count) around a
+`panel` layout around the home page, and an account page behind
+`signed_in` and `owner` (`/accounts/7?user=ann` passes, `/accounts/7`
+redirects to `/login`, `/accounts/8?user=ann` is refused).
+
 ## Tests
 
 ```console
@@ -507,6 +579,9 @@ Python stand-in for the engine. `tests/test_e2e.py` starts the example with
 clicks, posts to the feed, and stops it with SIGINT; it runs when
 `VUKA_ENGINE_BIN` and `VUKA_BIN` are set or when the installed package is a
 platform wheel, and is skipped otherwise.
+`tests/test_e2e_layouts.py` does the same with `examples/shop`: layouts
+around its pages, guards passing, redirecting and refusing, over HTTP
+and a live navigation.
 `tests/test_dev_e2e.py` runs a copy of the example with `--dev`, edits a
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
