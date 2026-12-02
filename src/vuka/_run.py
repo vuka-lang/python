@@ -95,15 +95,33 @@ def _log_publish_error(topic: str):
 
 def _binary(env: str, given: str | None, what: str) -> str:
     path = given or os.environ.get(env)
-    if not path:
-        raise VukaError(
-            f"{what} isn't set: point {env} at the binary (export {env}=/path/to/{what}). "
-            "The wheels will bundle it in a later milestone."
-        )
-    resolved = shutil.which(path) if os.sep not in path else path
-    if not resolved or not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
-        raise VukaError(f"{env}={path}: not an executable file")
-    return resolved
+    if path:
+        resolved = shutil.which(path) if os.sep not in path else path
+        if not resolved or not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
+            raise VukaError(f"{env}={path}: not an executable file")
+        return resolved
+    found = shutil.which(what)
+    if found:
+        return found
+    for d in _go_bins():
+        p = d / what
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    raise VukaError(
+        f"{what} not found on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
+        f"install it (go install, see the README) or point {env} at the binary. "
+        "The wheels will bundle it in a later milestone."
+    )
+
+
+def _go_bins() -> list[Path]:
+    """Where ``go install`` puts binaries: $GOBIN, else $GOPATH/bin, else ~/go/bin."""
+    gobin = os.environ.get("GOBIN")
+    if gobin:
+        return [Path(gobin)]
+    gopath = os.environ.get("GOPATH")
+    first = gopath.split(os.pathsep)[0] if gopath else "~/go"
+    return [Path(first).expanduser() / "bin"]
 
 
 def _app_dir() -> Path:

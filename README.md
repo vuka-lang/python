@@ -51,9 +51,18 @@ engine RFC, vuka-lang/vuka `docs/design/host-engine.md`.
 
 > **v0.** The SDK needs two binaries for now: the engine
 > (`vuka-engine`, from vuka-lang/web) and the compiler (`vuka`, from
-> vuka-lang/vuka, with the `ir` command). Point `VUKA_ENGINE_BIN` and
-> `VUKA_BIN` at them. The wheels will bundle both in a later milestone,
-> after which `pip install vuka` is the whole setup.
+> vuka-lang/vuka, with the `ir` command). `go install` both and the SDK
+> finds them by itself — on `PATH`, else in `$GOBIN` / `$GOPATH/bin` /
+> `~/go/bin`:
+>
+> ```console
+> $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
+> $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
+> ```
+>
+> `VUKA_ENGINE_BIN` and `VUKA_BIN` override the lookup. The wheels will
+> bundle both in a later milestone, after which `pip install vuka` is the
+> whole setup.
 
 ## Pages
 
@@ -145,8 +154,8 @@ a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 | where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
 | development (errors in responses, verbose engine logs) | `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
-| the engine binary | `VUKA_ENGINE_BIN` | required in v0 |
-| the compiler binary | `VUKA_BIN` | required in v0 |
+| the engine binary | `VUKA_ENGINE_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the compiler binary | `VUKA_BIN` | found on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 
 Startup is the compile step: every header runs (each `@vuka.live`
 validating its class), every markup compiles, and the markup is checked
