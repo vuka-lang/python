@@ -1,0 +1,15 @@
+engine-stub run 1: host calls: {"event":125000,"info":58300,"mount":114019,"unmount":112995}
+python run 1: host calls: {"mount": 119192, "event": 125000, "info": 58300}
+python run 1: handler seconds: {"mount": 0.532, "event": 1.2424, "info": 1.0125}
+engine-stub run 2: host calls: {"event":125000,"info":58300,"mount":205901,"unmount":204877}
+python run 2: host calls: {"mount": 117909, "event": 125000, "info": 58300}
+python run 2: handler seconds: {"mount": 0.5325, "event": 1.2476, "info": 1.0741}
+engine-stub run 3: host calls: {"event":125000,"info":58300,"mount":194945,"unmount":193921}
+python run 3: host calls: {"mount": 125686, "event": 125000, "info": 58300}
+python run 3: handler seconds: {"mount": 0.5555, "event": 1.0635, "info": 1.0333}
+engine-stub run 4: host calls: {"event":125000,"info":58300,"mount":193343,"unmount":192319}
+python run 4: host calls: {"mount": 124550, "event": 125000, "info": 58300}
+python run 4: handler seconds: {"mount": 0.5571, "event": 1.1058, "info": 1.0005}
+engine-stub run 5: host calls: {"event":125000,"info":58300,"mount":252442,"unmount":251418}
+python run 5: host calls: {"mount": 139617, "event": 125000, "info": 58300}
+python run 5: handler seconds: {"mount": 0.5489, "event": 1.0077, "info": 0.9934}
