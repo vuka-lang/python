@@ -414,6 +414,51 @@ later without changing existing guards.
 An app using layouts or guards declares the `layouts` and `guards` caps in
 `ready`; an app using neither sends the manifest an older engine knows.
 
+## Template variables
+
+A context processor computes values every page, layout and component
+reads by name, with no field passing them down — the site's title in a
+layout, the visitor's cart:
+
+```python
+@dataclasses.dataclass
+class Site:
+    title: str
+    year: int
+
+@vuka.context_processor
+def site() -> Site:
+    return Site("Shop", 2026)
+
+@vuka.context_processor("cart")
+def cart_of(ctx: vuka.Context, carts: Carts) -> dict:
+    return {"count": carts.count_for(ctx)}
+```
+
+```html
+<header>{site.title} <span>{cart.count}</span></header>
+```
+
+The variable is the function's name, or the decorator's. A processor takes
+what a handler takes — provided services and `vuka.Context` — and may be an
+`async def`. It returns a dataclass or a `TypedDict`, whose fields startup
+checks every read against (a typo is an error with its file and line and
+the nearest field), or a `dict`, whose members aren't checked; a page's
+field named like a variable wins the read. The engine runs a processor
+only when a render reads its variable, once per request or live event; the
+value never joins the page's state, `mount` or an event. On a live page it
+holds while the page stays on its URL: an event changing what a processor
+computes calls `vuka.refresh("cart")`, and the event's reply shows the new
+value. A processor reading who the visitor is (`ctx.visitor`, `ctx.user`) is
+personal, which keeps the pages reading it from sharing broadcast renders;
+`@vuka.context_processor(personal=True)` says so outright.
+
+The engine gives built-ins with no processor: `request` (`path`, `query` —
+each parameter's first value — and `params`), `csrfToken`, and `page`
+(`title` — `@vuka.live(title="…")`, else the app's name — `component` and
+`route`). A processor can't take one of their names. An app with
+processors declares the `context` cap in `ready`.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:

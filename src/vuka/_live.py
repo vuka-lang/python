@@ -128,6 +128,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the page's title (title=): its document's, and the template variable page.title
+    title: str | None = None
 
     # -- instances ----------------------------------------------------
 
@@ -211,8 +213,9 @@ def live(
     subscribe: str | tuple[str, ...] | list[str] | None = None,
     layout: Any = DEFAULT_LAYOUT,
     guards: Any = (),
+    title: str | None = None,
 ):
-    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())``.
+    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None)``.
 
     ``path`` is the page's route; without it the route is the page file's
     folder route (``pages/rooms/view.vuka.html`` → ``/rooms/view``).
@@ -227,6 +230,8 @@ def live(
     ``layouts/default.vuka.html`` when there is one, ``None`` in none.
     ``guards`` are functions decorated with ``@vuka.guard`` (or their
     names), asked in order before the page mounts.
+    ``title`` is the page's title: its document's ``<title>`` and the
+    template variable ``page.title`` (default: the app's name).
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -234,6 +239,9 @@ def live(
     def decorate(cls: type) -> type:
         spec = build_spec(cls, path, key, subscribe)
         spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards)
+        if title is not None and (not isinstance(title, str) or not title):
+            raise VukaError(f"@vuka.live on {spec.name}: title is a non-empty string, not {title!r}")
+        spec.title = title
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line

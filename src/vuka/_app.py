@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _di, _endpoints, _guard, _ir, _layouts, _pages
+from . import _context, _di, _endpoints, _guard, _ir, _layouts, _pages
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -32,14 +33,19 @@ class App:
     guards: dict[str, _guard.GuardSpec] = field(default_factory=dict)
     #: each page's layout chain, by route
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: the context processors, by the variable each gives
+    processors: dict[str, _context.ProcessorSpec] = field(default_factory=dict)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards and layouts, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts and
+        context, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if self.processors:
+            out.append("context")
         return out
 
 
@@ -86,6 +92,12 @@ def load_app(
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
+    processors = dict(_context.registry)
+    variables = _context.variables(processors)
+    context = json.dumps(_context.manifest(processors), separators=(",", ":"))
+    # the compiler checks the reads of the variables when the app has
+    # processors (a vuka taking -context); the SDK checks them either way
+    by_context = bool(processors) and getattr(compile_ir, "takes_context", False)
     for f in files:
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
         reused = page is not None
@@ -104,15 +116,26 @@ def load_app(
             raise VukaError(
                 f"{page.display}:{spec.source_line}: the route {spec.route} is also {routes[spec.route].display}'s"
             )
+        if reused and by_context and getattr(spec, "_vuka_context", None) != context:
+            reused = False  # compiled with other template variables
         if not reused:
-            spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
-            _ir.check(spec, spec.ir, page.display, page.header.markup)
+            if by_context:
+                spec.ir = compile_ir(
+                    page.header.markup, page.path.name, page.display, context=context, state=list(spec.fields)
+                )
+                spec._vuka_context = context  # type: ignore[attr-defined]
+            else:
+                spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
+        _ir.check(spec, spec.ir, page.display, page.header.markup, variables)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
 
     layouts = _layouts.load_layouts(
-        _layouts.layouts_dir(pages_dir), compile_ir, previous=previous.layouts if previous is not None else None
+        _layouts.layouts_dir(pages_dir),
+        compile_ir,
+        previous=previous.layouts if previous is not None else None,
+        context=context if by_context else None,
     )
     chains: dict[str, tuple[str, ...]] = {}
     guards: dict[str, _guard.GuardSpec] = {}
@@ -120,7 +143,7 @@ def load_app(
         spec = page.spec
         where = f"{page.display}:{spec.source_line}" if spec.source_line else page.display
         chain = _layouts.chain_of(spec, layouts, where)
-        _layouts.check_reads(spec, chain, layouts, where)
+        _layouts.check_reads(spec, chain, layouts, where, variables)
         _guard.check_names(spec.guards, where)
         chains[spec.route] = chain
         for g in spec.guards:
@@ -128,15 +151,17 @@ def load_app(
 
     _endpoints.check_routes(routes)
     graph = _di.Graph.build(components)
+    _context.plan(graph, processors)
     return App(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, processors=processors),
         layouts=layouts,
         guards=guards,
         chains=chains,
         graph=graph,
+        processors=processors,
     )
 
 
@@ -147,6 +172,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    processors: dict[str, _context.ProcessorSpec] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -159,6 +185,8 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
+        if p.spec.title:
+            r["title"] = p.spec.title
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -172,4 +200,6 @@ def manifest_of(
         m["endpoints"] = endpoints
     if css is not None:
         m["css"] = str(css)
+    if processors:
+        m["context"] = _context.manifest(processors)
     return m

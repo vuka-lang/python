@@ -27,7 +27,9 @@ The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
-``layouts/`` beside ``pages/`` for the markup around them.
+``layouts/`` beside ``pages/`` for the markup around them;
+:func:`context_processor` for template variables every template reads, and
+:func:`refresh` to recompute them after an event.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._context import context_processor, refresh
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
@@ -54,6 +57,7 @@ __all__ = [
     "Response",
     "Url",
     "VukaError",
+    "context_processor",
     "delete",
     "get",
     "guard",
@@ -64,6 +68,7 @@ __all__ = [
     "provide",
     "publish",
     "put",
+    "refresh",
     "route",
     "run",
 ]
