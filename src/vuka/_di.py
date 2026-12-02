@@ -65,7 +65,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio, _live
+from . import _aio, _flash, _live
 from ._errors import VukaError, did_you_mean
 
 #: A provider's lifetimes, shortest first.
@@ -100,6 +100,10 @@ class Context:
     call: str = "mount"
     event: str | None = None
     dev: bool = False
+
+    def flash(self, text: str, level: str = "info") -> None:
+        """Add a message for the visitor: :func:`vuka.flash`."""
+        _flash.flash(text, level)
 
     @property
     def user(self) -> Any:

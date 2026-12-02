@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ._errors import VukaError, did_you_mean
+from ._flash import ENGINE_VARS
 from ._live import LIFECYCLE, ComponentSpec
 
 
@@ -134,7 +135,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
     for p in paths(tree):
         root = p[0]
-        if root in spec.fields:
+        if root in spec.fields or root in ENGINE_VARS:
             continue
         line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
         where = f"{display}:{line}" if line else display

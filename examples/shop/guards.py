@@ -1,5 +1,6 @@
 """The shop's guards: a sign-in check by a ``user`` query parameter (a
-stand-in for a session), and an owner check on the account's id."""
+stand-in for a session) that flashes why it sends the visitor to sign in,
+and an owner check on the account's id."""
 
 from urllib.parse import quote
 
@@ -9,6 +10,7 @@ import vuka
 @vuka.guard
 def signed_in(ctx):
     if not ctx["query"].get("user"):
+        vuka.flash("Sign in first", level="warning")
         return vuka.Redirect("/login?next=" + quote(ctx["url"], safe=""))
 
 
