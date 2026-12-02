@@ -21,10 +21,14 @@ from ._live import LIFECYCLE, ComponentSpec
 
 
 class CliCompiler:
-    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``)."""
+    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``).
 
-    def __init__(self, vuka_bin: str):
+    ``islands``, the app's islands folder, is what its tags place (``-islands``).
+    """
+
+    def __init__(self, vuka_bin: str, islands: Path | None = None):
         self.vuka_bin = vuka_bin
+        self.islands = islands
 
     def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
@@ -32,7 +36,14 @@ class CliCompiler:
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
+                    [
+                        self.vuka_bin,
+                        "ir",
+                        "-compact",
+                        *(["-layout"] if layout else []),
+                        *(["-islands", str(self.islands)] if self.islands is not None and not layout else []),
+                        str(tmp),
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -113,6 +124,13 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    elif t == "island":
+        for op in (d.get("props") or {}).values():
+            yield from _operand(op, scope)
+        for ev in (d.get("events") or {}).values():
+            yield ("event", ev)
+        yield from _walk(d.get("fallback"), scope)
+        yield from _walk(d.get("children"), scope)
 
 
 # -- checking the IR against the class ------------------------------------

@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _css, _di
+from . import _aio, _css, _di, _islands
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
@@ -210,22 +210,38 @@ def run(
     except VukaError as e:
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
-    compiler = CliCompiler(vuka_bin)
+    islands = _islands.Islands.of(pages_dir, base, vuka_bin, dev=dev)
+    compiler = CliCompiler(vuka_bin, islands=islands.source if islands is not None else None)
     console = Console(dev=dev)
     css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
-    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css) if dev else None
+    loop = (
+        DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css, islands=islands)
+        if dev
+        else None
+    )
     if loop is not None:
         loop.build_css(announce=True)  # a failure prints; the next good build is linked as it lands
-    elif css is not None:
+        loop.build_islands(announce=True)  # likewise: the engine serves the next good build as it lands
+    else:
         try:
-            with console.stage("building", "css"):
-                css.build()
+            if css is not None:
+                with console.stage("building", "css"):
+                    css.build()
+            if islands is not None:
+                with console.stage("building", "islands"):
+                    islands.build()
         except VukaError as e:
             print(f"vuka: {e}", file=sys.stderr, flush=True)
             raise SystemExit(1) from None
     try:
         with console.compiling(pages_dir, compiler) as counted:
-            app = load_app(pages_dir, counted, name, css=css.output if css is not None else None)
+            app = load_app(
+                pages_dir,
+                counted,
+                name,
+                css=css.output if css is not None else None,
+                islands=islands.manifest() if islands is not None else None,
+            )
     except Exception as e:
         if loop is None:
             if not isinstance(e, VukaError):
@@ -297,9 +313,7 @@ class Supervisor:
         self.dev = dev
         self.loop = loop
         self.workers = workers
-        self.worker = Worker(
-            app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None)
-        )
+        self.worker = Worker(app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None))
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine

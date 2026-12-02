@@ -140,7 +140,7 @@ def project_modules(app_dir: Path) -> dict[str, Path]:
 
 def watched(pages_dir: Path, app_dir: Path, extra: Iterable[Path] = ()) -> list[Path]:
     """The files the dev loop watches: every page, every layout, every
-    project module, and ``extra`` (the stylesheet's inputs)."""
+    project module, and ``extra`` (the stylesheet's and the islands' inputs)."""
     pages = [p.resolve() for p in discover(pages_dir)] if pages_dir.is_dir() else []
     ldir = pages_dir.parent / "layouts"
     layouts = [p.resolve() for p in discover(ldir)] if ldir.is_dir() else []
@@ -157,24 +157,57 @@ class Plan:
     ``kind`` is ``"pages"`` (recompile the changed pages, rebuild the
     manifest), ``"modules"`` (re-import the project's modules and reload
     every page), ``"restart"`` (the script itself changed: start the
-    process again) or ``"css"`` (only the stylesheet's files changed:
-    build it again, the app as it is). ``pages`` are the page files to recompile; ``files``
-    every changed file, for the console.
+    process again), ``"css"`` (only the stylesheet's files changed:
+    build it again, the app as it is) or ``"islands"`` (only the islands'
+    files changed: build them again, the pages checked against them anew).
+    ``pages`` are the page files to recompile; ``files`` every changed
+    file, for the console; ``islands`` says an island's file is among them,
+    so the islands build again with whatever the plan rebuilds.
     """
 
     kind: str
     pages: frozenset[Path] = field(default_factory=frozenset)
     files: list[Path] = field(default_factory=list)
+    islands: bool = False
 
 
-def plan(changes: Changes, *, pages_dir: Path, main_file: Path | None, css: Collection[Path] = ()) -> Plan | None:
+def plan(
+    changes: Changes,
+    *,
+    pages_dir: Path,
+    main_file: Path | None,
+    css: Collection[Path] = (),
+    islands: Collection[Path] = (),
+    islands_dir: Path | None = None,
+) -> Plan | None:
     """The rebuild a batch of changes needs, or None for none.
 
     A page added, removed or edited is a page rebuild. A project module
     edited or deleted is a module rebuild; one merely appearing in the
     watched set (newly imported) is not a change. The script is a restart.
-    A batch changing only the stylesheet's files (``css``) is a css build.
+    A batch changing only the stylesheet's files (``css``) is a css build;
+    one changing only the islands' (``islands``, or any file under
+    ``islands_dir``, which catches a deleted one) an islands build.
     """
+    isl = frozenset(Path(p).resolve() for p in islands)
+    root = Path(islands_dir).resolve() if islands_dir is not None else None
+
+    def is_island(p: Path) -> bool:
+        return p in isl or root is not None and p.is_relative_to(root)
+
+    touched = sorted(p for p in changes.added | changes.removed | changes.modified if is_island(p))
+    if touched:
+        rest = Changes(
+            frozenset(p for p in changes.added if not is_island(p)),
+            frozenset(p for p in changes.removed if not is_island(p)),
+            frozenset(p for p in changes.modified if not is_island(p)),
+        )
+        p = plan(rest, pages_dir=pages_dir, main_file=main_file, css=css) if rest else None
+        if p is None:
+            return Plan("islands", files=touched, islands=True)
+        p.files = sorted(p.files + touched)
+        p.islands = True
+        return p
     styles = frozenset(Path(p).resolve() for p in css)
     sheets = sorted(p for p in changes.added | changes.removed | changes.modified if p in styles)
     if sheets:

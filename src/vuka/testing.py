@@ -48,7 +48,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
-from . import _di, _markup, _run
+from . import _di, _islands, _markup, _run
 from ._app import load_app
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
@@ -454,7 +454,16 @@ class TestApp:
             sys.path.insert(0, str(self.app_dir))
             self._added_path = True
         try:
-            app = load_app(self.pages_dir, CliCompiler(vuka_bin), self.name)
+            # the islands, as vuka.run builds them in development
+            islands = _islands.Islands.of(self.pages_dir, self.app_dir, vuka_bin, dev=True)
+            if islands is not None:
+                islands.build()
+            app = load_app(
+                self.pages_dir,
+                CliCompiler(vuka_bin, islands=islands.source if islands is not None else None),
+                self.name,
+                islands=islands.manifest() if islands is not None else None,
+            )
             self._tmp = Path(tempfile.mkdtemp(prefix="vkt"))
             sock_path = self._tmp / "host.sock"
             if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS

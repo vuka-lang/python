@@ -472,6 +472,100 @@ or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
 
+### Islands: browser components
+
+An island is a browser component placed in a page: the engine renders
+where it goes, and the browser mounts it there — a chart, a date picker,
+anything that needs JavaScript in the page. Islands live in `islands/`
+beside `pages/`, one file each, named by the file: `islands/Counter.ts`
+is `<Counter/>` in a page's markup. A `.ts`/`.js` module exporting
+`mount(el, props, ctx)` needs nothing installed; React (`.tsx`/`.jsx`),
+Vue (`.vue`) and Svelte (`.svelte`) components work too, with their
+packages in the app's `node_modules` (Vue and Svelte need Node, as for a
+Go app).
+
+```ts
+// islands/Counter.ts
+interface Props {
+  count: number
+  label: string
+  onPick?: (choice: { day: string; count: number }) => void
+}
+
+export function mount(el: HTMLElement, props: Props) {
+  let current = props
+  const button = document.createElement("button")
+  const show = () => { button.textContent = `${current.label}: ${current.count}` }
+  button.addEventListener("click", () => current.onPick?.({ day: "mon", count: current.count }))
+  el.replaceChildren(button)
+  show()
+  return {
+    update(next: Props) { current = next; show() },  // new props, no remount
+    unmount() {},
+  }
+}
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Board(vuka.Live):
+    count: int = 1
+    picked: str = ""
+
+    def inc(self):
+        self.count += 1
+
+    def pick(self, choice: dict):
+        self.picked = f"picked {choice['day']} at {choice['count']}"
+</script>
+
+<main>
+  <ui.Island>
+    <ui.Template fallback><p>Loading the counter…</p></ui.Template>
+    <Counter count={count} label="Clicks" onPick={pick} client:load />
+  </ui.Island>
+  <p>{picked}</p>
+  <button onClick={inc}>+1 from the server</button>
+</main>
+```
+
+The tag is the one a Go page writes for an imported component:
+
+- **Props** are attributes: a state path (`count={count}`), read when the
+  page renders, or a literal (`label="Clicks"`). They are checked at
+  startup against the props the component declares in its own types — a
+  prop it doesn't have, or a literal of the wrong type, is a compile error
+  with its `file:line` and a did-you-mean.
+- **Live props**: when an event or a broadcast changes the state, the
+  page's patch carries the island's new props and the mounted component
+  gets them through `update`, keeping its own state — it is never
+  remounted. `once` keeps the first render's props.
+- **Function props** (`onPick={pick}`, a Vue `defineEmits` too) name a
+  method of the page: calling the function in the browser runs it, with
+  the call's first argument as its one argument.
+- **Strategies**: `client:load`, `client:idle`, `client:visible` (the
+  default; `client:visible={"200px"}` widens it), `client:media={"(max-width:
+  600px)"}`, `client:only`. Content between the tags is the component's
+  own children; `<ui.Island>` with a `<ui.Template fallback>` adds what
+  shows until it mounts.
+
+The SDK builds the folder with the vuka CLI's `vuka islands` — the
+build `vuka build` and `vuka run` give a Go app's islands — into
+`.vuka/islands` (git-ignored), and the manifest's `islands` names it; the
+engine serves the chunks as a Go app's (outside development by their
+content's name, cached for good). The build runs once at startup
+(minified outside development; a failure exits with status 1). In
+development the dev loop builds it again when a file of `islands/`
+changes and checks every page against it anew; the engine follows the
+built folder without restarting, and the next load of a page mounts the
+new build. The CLI also writes `vuka-island.d.ts`, the types of the
+`vuka:island` helper module, beside the script.
+
 ### Development: the dev loop
 
 `python app.py --dev` (or `VUKA_DEV=1`) runs the app in development: the
@@ -504,8 +598,8 @@ development. Piped (or `TERM=dumb`), every line is plain and sequential —
 `vuka: serving counter on http://localhost:8080 (2 pages)` and the
 engine's lines as it wrote them. `NO_COLOR` turns colour off.
 
-**What is watched**: every `pages/**/*.vuka.html`, and every project
-module the app has imported — a module whose file is in the script's
+**What is watched**: every `pages/**/*.vuka.html`, every file of
+`islands/`, and every project module the app has imported — a module whose file is in the script's
 folder (installed packages, `site-packages` and hidden folders such as
 `.venv` excluded). The watcher polls modification times and sizes every
 0.25s (stdlib only, no dependency) and rebuilds once the files have been
@@ -518,6 +612,7 @@ calm for 0.1s, so an editor's multi-write save is one rebuild.
 | a page | that page's header runs again and its markup recompiles; the other pages are kept as compiled; the manifest is rebuilt |
 | a project module | every project module is dropped from `sys.modules`, every page loads afresh (so the headers import the new code) |
 | the script (`app.py`) | the same check, then the process starts again (`os.execv`, same pid and terminal) |
+| an island (a file of `islands/`) | the islands build again (`vuka islands`), every page is checked against them again; the engine serves the new build without a restart |
 
 A rebuild that fails — a Python error in a header or module, a template
 error, a markup/class mismatch — prints its error with `file:line` (red on
@@ -651,6 +746,10 @@ class Weather(vuka.Live):
   engine support (the manifest's "signal" kind); using it, or importing
   it, is a startup error saying so. `vuka.Prop[T]` is reserved for
   embedded components.
+- **Islands read no browser signals yet.** A `vuka.State[T]` prop (an
+  island reading and writing page state in the browser, Go's state props)
+  waits for browser signals; props are the page's server state, one way,
+  and function props call the page.
 - One routed live component per page.
 - The template language for host pages is the IR v0 subset: state paths
   and literals in holes, `if`/`else`, `for _, it := range items` loops,
@@ -671,6 +770,10 @@ vuka: serving counter on http://localhost:8080 (2 pages)
 ```
 
 `FEED_TICK=0` turns the ticker off; `VUKA_DEV=1` turns on development.
+
+[`examples/islands`](examples/islands) is the island above: a page placing
+`islands/Counter.ts`, whose count is the page's state and whose clicks
+call the page's `pick`.
 
 [`examples/shop`](examples/shop) has layouts and guards: a `default`
 layout (the title, and a footer reading the page's count) around a
@@ -703,6 +806,11 @@ serving), fixes it and edits a module it imports.
 the page links the built stylesheet and serves it (plain CSS, and
 Tailwind when `tailwindcss` is on `PATH`), and `--dev` swaps an edited one
 in.
+`tests/test_islands_e2e.py` serves a copy of `examples/islands`: the
+island's host element and its built chunk, a page event patching its
+props, its function prop calling the page, a `--dev` rebuild served by
+the running engine, a page checked against an edited island, and a
+broken island failing startup.
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped

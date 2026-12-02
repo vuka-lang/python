@@ -14,7 +14,12 @@ running engine keeps serving the last good build:
   again, the app as it is; a good rebuild of the app builds it too (a page
   may use new class names). The engine re-reads the built file itself, so
   this never restarts it; a failed build prints its error and the last
-  good stylesheet stays.
+  good stylesheet stays;
+- an island (a file of ``islands/``, see ``_islands``): the islands build
+  again, then every page compiles again against them (a tag may name a
+  prop the island no longer has). The engine follows the built folder
+  itself, so this never restarts it either; a failed build prints its
+  error and the last good islands stay.
 
 A rebuild that fails prints its error (``file:line``) and changes nothing:
 the last good build keeps serving until the next save. A good one swaps in:
@@ -42,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _css, _di
+from . import _css, _di, _islands
 from ._app import App, Compiler, load_app
 from ._console import Console
 from ._errors import VukaError
@@ -104,6 +109,7 @@ class DevLoop:
         clock: Callable[[], float] = time.monotonic,
         console: Console | None = None,
         css: _css.Stylesheet | None = None,
+        islands: _islands.Islands | None = None,
     ):
         self.pages_dir = pages_dir
         self.app_dir = app_dir
@@ -113,7 +119,43 @@ class DevLoop:
         self.clock = clock
         self.console = console or Console()
         self.css = css
-        self.watcher = watcher or Watcher(lambda: watched(pages_dir, app_dir, self._css_inputs()), clock=clock)
+        self.islands = islands
+        self.watcher = watcher or Watcher(
+            lambda: watched(pages_dir, app_dir, self._css_inputs() + self._island_inputs()), clock=clock
+        )
+
+    def _island_inputs(self) -> list[Path]:
+        return self.islands.inputs() if self.islands is not None else []
+
+    def _islands_manifest(self) -> dict[str, str] | None:
+        return self.islands.manifest() if self.islands is not None else None
+
+    def _plan(self, changes: Any) -> Plan | None:
+        return plan(
+            changes,
+            pages_dir=self.pages_dir,
+            main_file=self.main_file,
+            css=self._css_inputs(),
+            islands=self._island_inputs(),
+            islands_dir=self.islands.source if self.islands is not None else None,
+        )
+
+    def build_islands(self, *, announce: bool = False) -> bool:
+        """Build the islands, their error printed; whether they built (no
+        islands: True). ``announce``: as a stage of its own, the startup's
+        ``building islands… done`` line."""
+        if self.islands is None:
+            return True
+        try:
+            if announce:
+                with self.console.stage("building", "islands"):
+                    self.islands.build()
+            else:
+                self.islands.build()
+        except VukaError as e:
+            self.console.error(describe(e))
+            return False
+        return True
 
     def _css_inputs(self) -> list[Path]:
         return self.css.inputs() if self.css is not None else []
@@ -145,7 +187,7 @@ class DevLoop:
         changes = self.watcher.poll()
         if not changes:
             return None
-        p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file, css=self._css_inputs())
+        p = self._plan(changes)
         if p is None:
             return None
         with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
@@ -158,11 +200,21 @@ class DevLoop:
             if self.build_css():
                 r.app = app
             return r
+        if p.islands and not self.build_islands() and p.kind == "islands":
+            return r  # the last good islands stay, and the pages checked against them
         providers = _di.registry.snapshot()
         try:
-            if p.kind == "pages" and app is not None:
+            if p.kind in ("pages", "islands") and app is not None:
+                # an islands build: every page compiles again against them
+                changed = p.pages if p.kind == "pages" else frozenset(pg.path for pg in app.pages)
                 new = load_app(
-                    self.pages_dir, self.compile_ir, self.name, previous=app, changed=p.pages, css=self._css_output()
+                    self.pages_dir,
+                    self.compile_ir,
+                    self.name,
+                    previous=app,
+                    changed=changed,
+                    css=self._css_output(),
+                    islands=self._islands_manifest(),
                 )
             else:
                 new = self.reimport()
@@ -200,7 +252,9 @@ class DevLoop:
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
         try:
-            return load_app(self.pages_dir, self.compile_ir, self.name, css=self._css_output())
+            return load_app(
+                self.pages_dir, self.compile_ir, self.name, css=self._css_output(), islands=self._islands_manifest()
+            )
         except BaseException:
             for name in project_modules(self.app_dir):
                 if name != "__main__":
@@ -224,10 +278,12 @@ class DevLoop:
             changes = self.watcher.poll()
             if not changes:
                 continue
-            p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file, css=self._css_inputs())
+            p = self._plan(changes)
             if p is None:
                 continue
             with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
-                r = self.rebuild(None, Plan("restart" if p.kind == "restart" else "modules", p.pages, p.files))
+                r = self.rebuild(
+                    None, Plan("restart" if p.kind == "restart" else "modules", p.pages, p.files, islands=p.islands)
+                )
             if r.app is not None:
                 return r
