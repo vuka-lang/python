@@ -21,18 +21,28 @@ from ._live import LIFECYCLE, ComponentSpec
 
 
 class CliCompiler:
-    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``)."""
+    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``,
+    a page's signals with ``-signals a,b``)."""
 
     def __init__(self, vuka_bin: str):
         self.vuka_bin = vuka_bin
 
-    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
+    def __call__(
+        self, markup: str, filename: str, display: str, *, layout: bool = False, signals: list[str] | None = None
+    ) -> Any:
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
+                    [
+                        self.vuka_bin,
+                        "ir",
+                        "-compact",
+                        *(["-layout"] if layout else []),
+                        *(["-signals", ",".join(signals)] if signals else []),
+                        str(tmp),
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -45,6 +55,8 @@ class CliCompiler:
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
                 elif layout and "-layout" in out:
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
+                elif signals and "-signals" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -signals, for vuka.State?)"
                 raise VukaError(out)
             try:
                 return json.loads(r.stdout)
@@ -66,6 +78,13 @@ def paths(tree: Any) -> Iterator[list[str]]:
     """Every state path a tree reads (loop variables' paths excluded)."""
     for kind, value in _walk(tree, ()):
         if kind == "path":
+            yield value
+
+
+def signal_paths(tree: Any) -> Iterator[list[str]]:
+    """Every signal a tree's bindings read and its chains write."""
+    for kind, value in _walk(tree, ()):
+        if kind == "signal":
             yield value
 
 
@@ -113,6 +132,43 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    elif t in ("bind", "battr"):
+        yield from _expr(d.get("x"), scope)
+    elif t == "js":
+        yield from _ops(d.get("ops"), scope)
+
+
+def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    if not isinstance(x, dict):
+        return
+    if "op" in x:
+        for a in x.get("args") or []:
+            yield from _expr(a, scope)
+    elif "sig" in x:
+        yield ("signal", x["sig"])
+    else:
+        yield from _operand(x, scope)
+
+
+def _ops(ops: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    for op in ops or []:
+        if not (isinstance(op, list) and len(op) == 2 and isinstance(op[1], dict)):
+            continue
+        name, args = op
+        if name == "push":
+            yield ("event", args.get("event"))
+            for a in args.get("args") or []:
+                yield from _operand(a, scope)
+            for hook in ("before", "on_ok", "on_error", "after"):
+                yield from _ops(args.get(hook), scope)
+        elif name in ("state_set", "state_toggle", "state_inc"):
+            yield ("signal", args.get("sig"))
+            yield from _operand(args.get("v"), scope)
+        elif name in ("set_value", "set_text"):
+            yield from _operand(args.get("value", args.get("text")), scope)
+        elif name == "call":
+            for a in args.get("args") or []:
+                yield from _operand(a, scope)
 
 
 # -- checking the IR against the class ------------------------------------
@@ -132,10 +188,22 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         else:
             why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
+    for p in signal_paths(tree):
+        root = p[0] if isinstance(p, list) and p else p
+        if root in spec.signals:
+            continue
+        raise VukaError(
+            f"{display}: the markup binds the signal {root}, but {root} isn't a vuka.State field of {spec.name}"
+        )
     for p in paths(tree):
         root = p[0]
         if root in spec.fields:
             continue
+        if root in spec.signals:
+            raise VukaError(
+                f"{display}: the markup reads {'.'.join(map(str, p))} where the server renders, "
+                f"but {root} is a vuka.State signal, which only the browser keeps"
+            )
         line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
         where = f"{display}:{line}" if line else display
         hint = did_you_mean(root, spec.fields)

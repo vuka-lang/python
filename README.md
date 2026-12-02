@@ -135,6 +135,54 @@ parameter `other`. `T` is `str`, `int`, `float` or `bool`. A bad path
 parameter is a 404 and a bad query parameter a 422, both from the engine
 without calling Python.
 
+**`vuka.State[T]`** is a browser signal: state the browser keeps, as a
+Go page's `ui.State[T]` is. It renders with its default, and from then on
+it is the browser's: the markup reads it in text and attributes, which
+follow it as it changes, and writes it in an on… attribute — with no
+round trip to Python.
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Panel(vuka.Live):
+    count: int = 0
+    open: vuka.State[bool] = False
+
+    def inc(self):
+        self.count += 1
+</script>
+
+<main>
+  <button aria-expanded={open} onClick={open = !open}>menu</button>
+  <section hidden={!open}>
+    <p>{count}</p>
+    <button onClick={inc}>+1</button>
+  </section>
+</main>
+```
+
+A signal is read in a hole (`{open}`, `{n + 1}`) or an attribute
+(`hidden={!open}`, `title="Hi {name}"`), with `!`, `-`, `&&`, `||`,
+comparisons, `+`, `-` and `len`; written with `x = !x`, `x = "value"`
+(a literal or a state path), `n++` and `n--`, or `ui.JS.Set(tab, "env")`
+— alone, or before an event: `onClick={open = false; save()}`. It is
+never in the state a handler sees: reading or writing `self.open` raises.
+Where the server decides what renders — an `if`, a loop, an event's
+argument — a signal can't be read; the compiler says so (E0377). Its
+default is its initial value in the browser, so it is JSON. A server
+patch renders the initial value again, and the browser's value wins.
+
+**JS command chains** run in the browser too: an on… attribute holding
+`ui.JS…` commands — `Show`, `Hide`, `Toggle`, `AddClass`, `ToggleClass`,
+`SetAttr`, `Focus`, `If(…)`, `Debounce`, … — and `Push(event, args…)`
+for an event of the page, exactly as on a Go page:
+`onClick={ui.JS.ToggleClass(ui.Ref("menu"), "open")}` with
+`<ul ref="menu">`. Targets, texts and durations are literals; a chain
+step that needs a Go value is a compile error naming it (E0376).
+
 **Events** are the class's public methods — every method not starting
 with `_`, except the lifecycle names `mount`, `update`, `info`, `key`,
 `subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
@@ -647,15 +695,15 @@ class Weather(vuka.Live):
   neither the update call nor resubscribing: a URL change of the same
   route remounts the page, subscriptions are those of its mount, and
   `self.subscribe` outside `mount` is ignored with a warning.
-- **No browser signals yet.** `vuka.State[T]` waits for milestone 2
-  engine support (the manifest's "signal" kind); using it, or importing
-  it, is a startup error saying so. `vuka.Prop[T]` is reserved for
-  embedded components.
+- **A handler can't read a signal.** `vuka.State[T]` fields are the
+  browser's; reading `self.<signal>` in a handler raises at the call (a
+  startup check would have to read the handler's body). `vuka.Prop[T]` is
+  reserved for embedded components.
 - One routed live component per page.
 - The template language for host pages is the IR v0 subset: state paths
   and literals in holes, `if`/`else`, `for _, it := range items` loops,
-  event bindings and form submits. The compiler names any construct
-  outside it.
+  event bindings, form submits, JS command chains and signals. The
+  compiler names any construct outside it.
 
 ## The example
 

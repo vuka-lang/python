@@ -17,13 +17,13 @@ import string
 import sys
 import types
 import typing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import UrlBinding
+from ._fields import SignalBinding, SignalField, UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
 LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
@@ -128,6 +128,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the vuka.State signals, by name: their initial values (JSON)
+    signals: dict[str, Any] = field(default_factory=dict)
 
     # -- instances ----------------------------------------------------
 
@@ -183,7 +185,10 @@ class ComponentSpec:
         out: dict[str, Any] = {
             "name": self.name,
             "ir": self.ir,
-            "state": {f.name: f.manifest() for f in self.fields.values()},
+            "state": {
+                **{f.name: f.manifest() for f in self.fields.values()},
+                **{name: {"kind": "signal", "initial": v} for name, v in self.signals.items()},
+            },
             "events": sorted(self.events),
         }
         if self.key is not None:
@@ -271,7 +276,8 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         raise VukaError(f"@vuka.live on {name}: key must be a string constant, not {type(key).__name__} {key!r}")
 
     fields = _fields_of(cls)
-    events = _events_of(cls, fields)
+    signals = _signals_of(cls)
+    events = _events_of(cls, {**fields, **dict.fromkeys(signals)})
 
     if subscribe is None:
         topics: tuple[str, ...] = ()
@@ -297,6 +303,8 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     if has_info:
         _check_arity(name, "info", info, 2, "info(self, topic, data)")
 
+    for sname in signals:
+        setattr(cls, sname, SignalField(name, sname))
     return ComponentSpec(
         cls=cls,
         name=name,
@@ -308,6 +316,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_mount=has_mount,
         has_info=has_info,
         has_update=has_update,
+        signals=signals,
     )
 
 
@@ -369,6 +378,46 @@ def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> Non
         )
 
 
+def _signal(tp: Any) -> bool:
+    """Whether a field annotation is a vuka.State signal's."""
+    return typing.get_origin(tp) is Annotated and any(isinstance(m, SignalBinding) for m in typing.get_args(tp)[1:])
+
+
+def _hints(cls: type) -> dict[str, Any]:
+    try:
+        return typing.get_type_hints(cls, include_extras=True)
+    except VukaError:
+        raise
+    except Exception as e:  # noqa: BLE001 — an annotation that doesn't evaluate
+        raise VukaError(f"{cls.__name__}: its field annotations don't evaluate: {e}") from e
+
+
+def _signals_of(cls: type) -> dict[str, Any]:
+    """The class's vuka.State fields, by name: their defaults, as JSON."""
+    out: dict[str, Any] = {}
+    for fname, tp in _hints(cls).items():
+        if fname.startswith("_") or not _signal(tp):
+            continue
+        if any(isinstance(m, UrlBinding) for m in typing.get_args(tp)[1:]):  # Annotated flattens State[Url[T]]
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.State signal is the browser's, so it binds from no URL; "
+                "a URL-bound field is server state: vuka.Url[T]"
+            )
+        default = vars(cls).get(fname, getattr(cls, fname, None))
+        if isinstance(default, SignalField):  # the class was decorated before
+            default = None
+        if isinstance(default, types.FunctionType):
+            raise VukaError(f"{cls.__name__}.{fname} is both a field and a method")
+        try:
+            out[fname] = to_json(default, f"{cls.__name__}.{fname}")
+        except (TypeError, ValueError) as e:
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.State signal's default is its initial value in the browser, "
+                f"so it is JSON: {e}"
+            ) from e
+    return out
+
+
 def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
     """(base type, URL binding, optional) of a field annotation."""
     url = None
@@ -394,15 +443,10 @@ def kind_of(tp: Any) -> str:
 
 
 def _fields_of(cls: type) -> dict[str, FieldSpec]:
-    try:
-        hints = typing.get_type_hints(cls, include_extras=True)
-    except VukaError:
-        raise
-    except Exception as e:  # noqa: BLE001 — an annotation that doesn't evaluate
-        raise VukaError(f"{cls.__name__}: its field annotations don't evaluate: {e}") from e
+    """The class's server state: its annotated fields but its signals."""
     out: dict[str, FieldSpec] = {}
-    for fname, tp in hints.items():
-        if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar:
+    for fname, tp in _hints(cls).items():
+        if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
             continue
         base, url, optional = _unwrap(tp)
         kind = kind_of(base)
