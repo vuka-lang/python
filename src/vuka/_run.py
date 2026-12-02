@@ -455,6 +455,7 @@ class Supervisor:
         # an engine predating caps lists none: replies then carry no topics
         caps = res.get("caps")
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+        self.worker.form_errors = isinstance(caps, list) and "form_errors" in caps
         if self.addr and self.addr.rsplit(":", 1)[-1] == "0":
             # a free port, once bound, is the app's: a restarted engine binds it again
             self.addr = self.pinned = addr

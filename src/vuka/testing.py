@@ -492,6 +492,7 @@ class TestApp:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            worker.form_errors = isinstance(caps, list) and "form_errors" in caps
             addr = res.get("addr") if isinstance(res, dict) else None
             if not isinstance(addr, str) or ":" not in addr:
                 raise VukaError(f"ready: the engine's reply has no addr: {res!r}")

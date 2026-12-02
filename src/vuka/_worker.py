@@ -13,6 +13,12 @@ or, for ``update``, always when the page has templates (the engine bound
 the new URL into the state before the call, so the topics the page had
 are not the sent state's).
 
+With an engine taking field errors (``form_errors``), an event handler
+raising or returning :class:`vuka.Invalid` answers ``{"state", "errors"}``:
+the state the engine sent — whatever the handler changed is dropped — and
+the errors by field. Without the cap, or from any other call, it is an
+``invalid`` error of the call.
+
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
 
@@ -30,7 +36,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _aio, _di, _endpoints
-from ._errors import HandlerError, did_you_mean
+from ._errors import HandlerError, Invalid, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec
 
@@ -38,7 +44,7 @@ from ._live import ComponentSpec
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "form_errors")
 
 
 class Worker:
@@ -50,10 +56,13 @@ class Worker:
         container: _di.Container | None = None,
         dev: bool = False,
         guards: dict[str, GuardSpec] | None = None,
+        form_errors: bool = True,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
         self.resubscribe = resubscribe
+        #: whether event replies may carry "errors": the engine listed the cap
+        self.form_errors = form_errors
         #: the services handlers are injected with
         self.container = container if container is not None else _di.Container(_di.Graph.build(components))
         #: vuka.Context.dev
@@ -175,14 +184,34 @@ class Worker:
         ctx = _di.context_of(call, params, event, dev=self.dev)
         container = self.container
         if not _aio.is_async(func):
-            container.call(spec, inst, func, ctx, args)
+            try:
+                result = container.call(spec, inst, func, ctx, args)
+            except Invalid as e:
+                return self._invalid(call, params, e)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
             return reply()
 
         async def run() -> dict[str, Any]:
-            await container.acall(spec, inst, func, ctx, args)
+            try:
+                result = await container.acall(spec, inst, func, ctx, args)
+            except Invalid as e:
+                return self._invalid(call, params, e)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
             return reply()
 
         return _aio.submit(run())
+
+    def _invalid(self, call: str, params: dict[str, Any], inv: Invalid) -> dict[str, Any]:
+        """A handler's field errors as its reply: the state the engine sent
+        (the handler's changes dropped) and the errors."""
+        if call != "event":
+            raise HandlerError("invalid", f"vuka.Invalid answers a form's submit, not {call}: {inv.message}")
+        if not self.form_errors:
+            # an engine that can't show them: the call fails with the message
+            raise HandlerError("invalid", inv.message)
+        return {"state": self._state(params), "errors": inv.errors}
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)

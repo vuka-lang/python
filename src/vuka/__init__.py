@@ -27,6 +27,7 @@ The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
+:class:`Invalid` for a form's field errors;
 ``layouts/`` beside ``pages/`` for the markup around them.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
@@ -39,7 +40,7 @@ from typing import Any
 
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
-from ._errors import VukaError
+from ._errors import Invalid, VukaError
 from ._fields import Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
@@ -47,6 +48,7 @@ from ._run import publish, run
 
 __all__ = [
     "Context",
+    "Invalid",
     "Live",
     "Redirect",
     "Refuse",
