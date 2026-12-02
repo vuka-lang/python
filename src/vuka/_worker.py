@@ -3,6 +3,15 @@
 Every call builds a fresh instance from the state the engine sends, runs
 the class's code, and serializes the instance's fields back: the host
 holds nothing between calls.
+
+With an engine taking resubscribing (``resubscribe`` in ready's caps), a
+reply to ``event``, ``info`` or ``update`` carries ``"subscribe"`` — the
+page's topics whole, replacing those it had — when they changed: the
+decorator's templates expand differently from the new state than from
+the one the engine sent, the call named topics with ``self.subscribe``,
+or, for ``update``, always when the page has templates (the engine bound
+the new URL into the state before the call, so the topics the page had
+are not the sent state's).
 """
 
 from __future__ import annotations
@@ -12,10 +21,15 @@ from typing import Any
 from ._errors import HandlerError, did_you_mean
 from ._live import ComponentSpec
 
+#: The protocol's optional parts this SDK takes, for ready's "caps".
+CAPS = ("update", "resubscribe")
+
 
 class Worker:
-    def __init__(self, components: dict[str, ComponentSpec]):
+    def __init__(self, components: dict[str, ComponentSpec], *, resubscribe: bool = True):
         self.components = components
+        #: whether replies may carry "subscribe": the engine listed the cap
+        self.resubscribe = resubscribe
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -26,6 +40,8 @@ class Worker:
             return self.event(params)
         if method == "info":
             return self.info(params)
+        if method == "update":
+            return self.update(params)
         if method == "unmount":
             return {}
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
@@ -61,15 +77,43 @@ class Worker:
         args = params.get("args") or []
         if not isinstance(args, list):
             raise HandlerError("bad_params", "args must be a list")
-        inst = spec.new(self._state(params), "event")
+        state = self._state(params)
+        inst = self._new(spec, state, "event")
         spec.call_event(inst, event, args)
-        return {"state": spec.dump(inst)}
+        return self._result(spec, inst, state)
 
     def info(self, params: dict[str, Any]) -> dict[str, Any]:
         spec = self._spec(params)
         state = self._state(params)
         if not spec.has_info:
             return {"state": state}
-        inst = spec.new(state, "info")
+        inst = self._new(spec, state, "info")
         inst.info(params.get("topic"), params.get("data"))
-        return {"state": spec.dump(inst)}
+        return self._result(spec, inst, state)
+
+    def update(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The page's new URL: its URL fields are bound already (the engine
+        rebinds them into the state it sends), so without an ``update(self)``
+        hook the state passes through."""
+        spec = self._spec(params)
+        inst = self._new(spec, self._state(params), "update")
+        if spec.has_update:
+            inst.update()
+        return self._result(spec, inst, None)
+
+    def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
+        return spec.new(state, phase, resubscribe=self.resubscribe)
+
+    def _result(self, spec: ComponentSpec, inst: Any, before: dict[str, Any] | None) -> dict[str, Any]:
+        """A call's reply: the new state, and the topics when they changed
+        from those of ``before`` (the state the engine sent; None: always,
+        when the page has topics templates)."""
+        out: dict[str, Any] = {"state": spec.dump(inst)}
+        if not self.resubscribe:
+            return out
+        changed = bool(inst._vuka_topics)
+        if not changed and spec.subscribe:
+            changed = before is None or spec.template_topics(spec.new(before, "peek")) != spec.template_topics(inst)
+        if changed:
+            out["subscribe"] = spec.topics(inst)
+        return out

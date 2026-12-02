@@ -25,7 +25,7 @@ from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import UrlBinding
 
 #: Method names with a lifecycle meaning: never events.
-LIFECYCLE = frozenset({"mount", "key", "subscribe", "info", "unmount"})
+LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount"})
 
 #: Python types with a manifest kind of their own; anything else is "any".
 KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
@@ -50,22 +50,27 @@ class Live:
 
     _vuka_topics: list[str]
     _vuka_phase: str
+    _vuka_resubscribe: bool
 
     def subscribe(self, *topics: str) -> None:
-        """Subscribe this page to ``topics``; call it from ``mount``.
+        """Subscribe this page to ``topics``, computed ones beside ``subscribe=``.
 
-        Topics computed at mount time are the escape hatch beside the
-        decorator's ``subscribe=``. Outside ``mount`` the v0 protocol has
-        nowhere to carry a subscription, so a call there is ignored with a
+        In ``mount`` they join the decorator's topics. In ``update``, an
+        event handler or ``info`` they make the call's reply resubscribe the
+        page: its topics become the decorator's, expanded from the new
+        state, and those given here — so a page with computed topics names
+        them again whenever it resubscribes. An engine that doesn't take
+        resubscribing (it didn't list the cap in ready's reply) has nowhere
+        to carry them: a call outside ``mount`` is then ignored with a
         warning.
         """
         for t in topics:
             if not isinstance(t, str) or not t:
                 raise TypeError(f"subscribe: a topic is a non-empty string, not {t!r}")
-        if getattr(self, "_vuka_phase", "mount") != "mount":
+        if getattr(self, "_vuka_phase", "mount") != "mount" and not getattr(self, "_vuka_resubscribe", False):
             print(
                 f"vuka: {type(self).__name__}.subscribe{topics!r} outside mount is ignored "
-                "(v0: subscriptions are made at mount)",
+                "(the engine doesn't take resubscribing: subscriptions are made at mount)",
                 file=sys.stderr,
             )
             return
@@ -113,6 +118,7 @@ class ComponentSpec:
     events: dict[str, EventSpec]
     has_mount: bool
     has_info: bool
+    has_update: bool = False
     page: Path | None = None
     route: str | None = None
     ir: Any = None
@@ -120,11 +126,12 @@ class ComponentSpec:
 
     # -- instances ----------------------------------------------------
 
-    def new(self, state: dict[str, Any] | None, phase: str) -> Live:
+    def new(self, state: dict[str, Any] | None, phase: str, *, resubscribe: bool = False) -> Live:
         """An instance with its fields from ``state``, defaults for the rest."""
         inst = self.cls.__new__(self.cls)
         inst._vuka_topics = []
         inst._vuka_phase = phase
+        inst._vuka_resubscribe = resubscribe
         state = state or {}
         for f in self.fields.values():
             if f.name in state:
@@ -140,17 +147,21 @@ class ComponentSpec:
 
     def topics(self, inst: Live) -> list[str]:
         """The decorator's topics expanded from the instance, then ``self.subscribe``'s."""
+        out = self.template_topics(inst) + inst._vuka_topics
+        seen: set[str] = set()
+        return [t for t in out if not (t in seen or seen.add(t))]
+
+    def template_topics(self, inst: Live) -> list[str]:
+        """The decorator's topics expanded from the instance's fields."""
         out: list[str] = []
+        values = {name: getattr(inst, name, None) for name in self.fields}
         for tmpl in self.subscribe:
-            values = {name: getattr(inst, name, None) for name in self.fields}
             try:
                 topic = tmpl.format_map(values)
             except Exception as e:  # noqa: BLE001 — a template's runtime failure names the template
                 raise ValueError(f"{self.name}: subscribe template {tmpl!r}: {e}") from e
             out.append(topic)
-        out.extend(inst._vuka_topics)
-        seen: set[str] = set()
-        return [t for t in out if not (t in seen or seen.add(t))]
+        return out
 
     def call_event(self, inst: Live, event: str, args: list[Any]) -> None:
         ev = self.events.get(event)
@@ -188,7 +199,9 @@ def live(path: Any = None, *, key: str | None = None, subscribe: str | tuple[str
     ``key`` is a constant broadcast key: pages with the same key (and URL)
     share one render of a broadcast; absent, a page never shares.
     ``subscribe`` is a topic or a tuple of topics, each possibly a template
-    over the page's fields (``"room:{room}"``), expanded once at mount.
+    over the page's fields (``"room:{room}"``), expanded at mount and again
+    after every call that changes the state: when the expansion changes,
+    the page resubscribes (with an engine taking it; else only at mount).
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -249,6 +262,10 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     has_mount = mount is not _MISSING
     if has_mount:
         _check_arity(name, "mount", mount, 0, "mount(self)")
+    update = _find_attr(cls, "update")
+    has_update = update is not _MISSING
+    if has_update:
+        _check_arity(name, "update", update, 0, "update(self)")
     info = _find_attr(cls, "info")
     has_info = info is not _MISSING and callable(info)
     if has_info:
@@ -264,6 +281,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         events=events,
         has_mount=has_mount,
         has_info=has_info,
+        has_update=has_update,
     )
 
 

@@ -1,7 +1,8 @@
 """A stand-in for vuka-engine, for supervision tests without the Go binary.
 
 It speaks the lifecycle: connect to --host-sock, take ready (checking its
-manifest against --manifest), reply {"addr"}, then serve until stop. Each
+manifest against --manifest, and the caps the SDK declares), reply
+{"addr"} (no caps: an engine predating them), then serve until stop. Each
 launch is appended to $FAKE_ENGINE_LOG; $FAKE_ENGINE_CRASH launches (the
 first ones) exit with status 3 right after ready.
 """
@@ -37,6 +38,7 @@ def main() -> int:
     assert ready["method"] == "ready", ready
     with open(args["--manifest"]) as f:
         assert json.load(f) == ready["params"]["manifest"]
+    assert ready["params"].get("caps") == ["update", "resubscribe"], ready["params"].get("caps")
     s.sendall(encode_frame({"id": ready["id"], "r": {"addr": "127.0.0.1:%d" % (9000 + launch)}}))
     if crash:
         return 3
