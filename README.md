@@ -238,8 +238,30 @@ raise` works. Annotate a generator provider with the value's type or
 **Singletons are shared by every worker thread**, so a singleton must be
 safe to use from several threads at once (a connection pool is; a single
 connection usually isn't — make that `scope="worker"` or `scope="call"`).
-Construction itself is safe: each singleton is built once, under its own
-lock.
+Construction itself is safe: each singleton is built once — the first
+asker builds it, any other waits for that build (no lock is held while a
+constructor runs).
+
+**Async providers.** A provider may be an `async def`, or an async
+generator (`yield` once, annotated with the value's type or
+`AsyncIterator[T]`) for teardown:
+
+```python
+@vuka.provide
+async def database() -> AsyncIterator[Database]:
+    db = await Database.connect(os.environ["DATABASE_URL"])
+    yield db
+    await db.close()
+```
+
+It is built, and torn down, on the event loop (see Async handlers below),
+in the one reverse construction order with the plain providers. An
+`async def` handler awaits its services; a plain handler may use an async
+singleton or `scope="worker"` value too — its worker waits for the loop to
+build it, once. A plain handler depending on an async `scope="call"`
+provider (directly or through other call-scoped providers) is a startup
+error: its worker would wait on the loop on every call. Make that handler
+`async def`, or that provider a plain `def`.
 
 **`vuka.Context`** describes the call being served: `session` (the live
 session id), `url` and `params` (the page's URL and path parameters, as the
@@ -253,7 +275,8 @@ and a did-you-mean: a handler or provider parameter annotated with a type
 no provider gives (cited at the page's line), a dependency cycle (named as
 the chain), two providers of one type, a provider without a return
 annotation or with `*args`, a longer-lived provider depending on a
-shorter-lived one, and `vuka.Context` in a singleton or worker provider.
+shorter-lived one, `vuka.Context` in a singleton or worker provider, and a
+plain handler needing an async call-scoped provider.
 
 **`vuka.override(Type, value_or_factory)`** replaces a provided type in
 tests, as a context manager or a decorator:
@@ -323,7 +346,8 @@ User-Agent and X-Requested-With (no cookies or Authorization); a
 response may set Cache-Control, Content-Disposition, Content-Language,
 Content-Type, ETag, Expires, Last-Modified, Location, Retry-After and
 Vary. A browser's cross-site POST/PUT/PATCH/DELETE is refused (403);
-scripts and servers pass. Functions are plain, not `async`. A GET
+scripts and servers pass. Functions may be `async def` (see Async
+handlers). A GET
 endpoint can't take a page's route. Services are injected into pages'
 handlers only, not into endpoint functions, in this version.
 
@@ -383,8 +407,8 @@ or a live navigation's redirect; `vuka.Refuse(code, message)` refuses the
 page with the engine's error page — `not_found` 404, `unauthorized` 401,
 `bad_request` 400, any other code 403 — and `False` is
 `Refuse("forbidden")`. Anything else a guard raises is the page's error.
-Guard names are app-wide. Dependency injection is not wired into guards
-yet; `ctx` stays the first parameter, so injected services can join
+Guard names are app-wide. A guard may be an `async def`. Dependency
+injection is not wired into guards yet; `ctx` stays the first parameter, so injected services can join
 later without changing existing guards.
 
 An app using layouts or guards declares the `layouts` and `guards` caps in
@@ -524,6 +548,48 @@ Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
   call), so it can't deadlock whatever the pool's size; from any other
   thread it waits for the reply.
 
+### Async handlers
+
+Any function the app hands over may be an `async def`: `mount`, `update`,
+`info`, events, endpoint functions, guards and providers. There is no
+decorator and no mode to switch; each function is run as what it is.
+
+```python
+@vuka.live("/weather/{city}")
+class Weather(vuka.Live):
+    city: vuka.Url[str] = ""
+    temp: float = 0.0
+
+    async def mount(self, api: WeatherApi):
+        self.temp = await api.current(self.city)
+
+    async def refresh(self, api: WeatherApi):
+        self.temp = await api.current(self.city)
+```
+
+- **One event loop.** Async functions run on a single asyncio loop, on a
+  thread of its own, started the first time something async runs. A
+  call's synchronous part (finding the page, building its instance) runs
+  on a worker; then the coroutine goes to the loop and the worker goes
+  back to the pool. **An awaiting call holds no worker**: a thousand pages
+  waiting on the network cost a thousand coroutines, not a thousand
+  threads — with `workers=1` as with 8.
+- **Ordering is unchanged.** A session's calls still run one at a time in
+  arrival order, whichever mix of plain and async they are: the session's
+  next call starts only once the async one has finished and been answered.
+  Other sessions' calls run meanwhile.
+- **`vuka.Context`, errors and `vuka.publish` are the same.** An exception
+  from a coroutine fails the call as a plain handler's does. `vuka.publish`
+  is a plain call from a coroutine too: it sends at once and never waits.
+- **Never block inside `async def`.** The loop is shared: a coroutine that
+  blocks — `time.sleep`, a blocking database driver, `requests`, heavy
+  computation — stalls every other async call in the process until it
+  returns. Blocking work belongs in plain (`def`) handlers, where the
+  worker pool absorbs it; in an `async def`, await an async library
+  instead (`asyncio.sleep`, an async driver or client).
+- Reserved: `vuka.spawn(coro)`, for a coroutine that outlives its call,
+  is not in this version.
+
 ## v0 limits
 
 - **No computed broadcast key.** A `key(self)` method is a startup error:
@@ -537,8 +603,7 @@ Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
   engine support (the manifest's "signal" kind); using it, or importing
   it, is a startup error saying so. `vuka.Prop[T]` is reserved for
   embedded components.
-- One routed live component per page; handlers are plain (not `async`)
-  methods.
+- One routed live component per page.
 - The template language for host pages is the IR v0 subset: state paths
   and literals in holes, `if`/`else`, `for _, it := range items` loops,
   event bindings and form submits. The compiler names any construct

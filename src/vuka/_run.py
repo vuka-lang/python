@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _di
+from . import _aio, _di
 from ._app import App, load_app
 from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
@@ -79,14 +79,19 @@ def publish(topic: str, data: Any = None, *, timeout: float = 10.0) -> None:
     reply: the broadcast's ``info`` for the publishing page's own session
     is ordered behind the running call, and the other workers may all be
     waiting the same way, so waiting could deadlock with any pool size.
+    From an ``async def`` (the event loop's thread) it never waits either,
+    not even for an engine: a plain call, sent at once (an error when no
+    engine is serving at that moment, as between two engines of the dev
+    loop), that blocks no coroutine.
     """
     if not isinstance(topic, str) or not topic:
         raise TypeError(f"vuka.publish: a topic is a non-empty string, not {topic!r}")
     params = {"topic": topic, "data": to_json(data, "vuka.publish data")}
-    conn = _wait_conn(timeout)
+    on_loop = _aio.on_loop_thread()
+    conn = _wait_conn(0 if on_loop else timeout)  # the event loop never blocks waiting for an engine
     if conn is None:
         raise VukaError("vuka.publish: no engine is serving (publish while vuka.run() serves the app)")
-    if conn.on_worker_thread():
+    if on_loop or conn.on_worker_thread():
         conn.send_request("publish", params, callback=_log_publish_error(topic))
         return
     conn.call("publish", params, timeout=timeout)

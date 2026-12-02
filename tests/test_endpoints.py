@@ -220,11 +220,11 @@ def test_decoration_errors():
         def g(id: list):
             pass
 
-    with pytest.raises(VukaError, match="is async"):
+    with pytest.raises(VukaError, match="is an async generator"):
 
         @vuka.get("/z")
         async def h():
-            pass
+            yield b""
 
     with pytest.raises(VukaError, match=r"every parameter is a named one"):
 
