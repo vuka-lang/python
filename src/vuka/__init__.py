@@ -13,20 +13,30 @@ through the vuka engine::
         def add(self, n: int):
             self.count += n
 
+Services come from providers, injected by parameter annotation::
+
+    @vuka.provide
+    def billing(db: Database) -> Billing: ...
+
+    @vuka.live("/invoices")
+    class Invoices(vuka.Live):
+        def pay(self, id: int, billing: Billing): ...  # id from the page, billing injected
+
 The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
-:func:`run`.
+:func:`run`, :func:`provide`, :class:`Context`, :class:`override`.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ._di import Context, override, provide
 from ._errors import VukaError
 from ._fields import Url
 from ._live import Live, live
 from ._run import publish, run
 
-__all__ = ["Live", "Url", "VukaError", "live", "publish", "run"]
+__all__ = ["Context", "Live", "Url", "VukaError", "live", "override", "provide", "publish", "run"]
 
 __version__ = "0.1.0"
 

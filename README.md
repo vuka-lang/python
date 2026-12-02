@@ -112,6 +112,9 @@ class Page(vuka.Live):
 
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.run()                         # serve the app
+
+@vuka.provide                      # a service, injected by annotation (see Services)
+def billing(db: Database) -> Billing: ...
 ```
 
 **Fields.** A plain annotated field is server state: it is in the state
@@ -173,6 +176,107 @@ rule, as for Go pages).
 a handler, a thread, a timer. `data` is any JSON value. It waits (up to
 `timeout`, 10s) for the engine to be serving, so a thread started before
 `vuka.run()` works.
+
+## Services
+
+Pages get their services (a database pool, an API client, a billing
+service) by dependency injection: a **provider** is a function whose return
+annotation names the type it provides, and a handler asks for one by
+annotating a parameter with that type.
+
+```python
+# services.py
+import os
+
+import vuka
+
+
+@vuka.provide
+def database() -> Database:
+    return Database.connect(os.environ["DATABASE_URL"])
+
+
+@vuka.provide                      # providers depend on providers, by annotation
+def billing(db: Database) -> Billing:
+    return Billing(db)
+```
+
+```python
+@vuka.live("/invoices")
+class Invoices(vuka.Live):
+    def mount(self, ctx: vuka.Context, billing: Billing): ...
+    def pay(self, id: int, billing: Billing): ...   # id from the page, billing injected
+```
+
+**The rule:** a parameter of `mount`, `update`, `info` or an event whose
+annotation is a provided type or `vuka.Context` is injected; every other
+parameter is the page's argument, mapped in order and converted as before
+(`info(self, topic, data)` keeps its two). Injected parameters can go
+anywhere in the signature, keyword-only ones included. A dataclass is
+injected when a provider gives it, else it is a page argument (a form). A
+provider's parameters are all dependencies.
+
+**Scopes:**
+
+| scope | one value per | may depend on | teardown (`yield` providers) |
+|---|---|---|---|
+| `"singleton"` (default) | process, built on first use | singletons | at shutdown, last built first |
+| `"worker"` | worker thread | singletons, worker values | at shutdown, last built first |
+| `"call"` | `mount` / event / `info` / `update` call | anything, `vuka.Context` | when the call ends, last built first |
+
+`@vuka.provide(eager=True)` builds a singleton at startup even if nothing
+asks for it (a pool that should fail fast, a warm cache). A provider that
+`yield`s its value gets its teardown: the code after `yield` runs at the
+end of its scope; a call that raises throws its exception in at the
+`yield`, so `try: yield session; session.commit() except: session.rollback();
+raise` works. Annotate a generator provider with the value's type or
+`Iterator[T]`.
+
+**Singletons are shared by every worker thread**, so a singleton must be
+safe to use from several threads at once (a connection pool is; a single
+connection usually isn't — make that `scope="worker"` or `scope="call"`).
+Construction itself is safe: each singleton is built once, under its own
+lock.
+
+**`vuka.Context`** describes the call being served: `session` (the live
+session id), `url` and `params` (the page's URL and path parameters, as the
+engine sent them for the call; absent ones are `None` / empty), `call`
+(`"mount"`, `"event"`, `"info"` or `"update"`), `event` (the event's name on
+an event call) and `dev`. `user` is reserved for auth. Handlers and
+call-scoped providers may take it.
+
+**Startup checks** — part of the compile step, each with its `file:line`
+and a did-you-mean: a handler or provider parameter annotated with a type
+no provider gives (cited at the page's line), a dependency cycle (named as
+the chain), two providers of one type, a provider without a return
+annotation or with `*args`, a longer-lived provider depending on a
+shorter-lived one, and `vuka.Context` in a singleton or worker provider.
+
+**`vuka.override(Type, value_or_factory)`** replaces a provided type in
+tests, as a context manager or a decorator:
+
+```python
+with vuka.override(Billing, FakeBilling()):
+    ...
+
+@vuka.override(Billing, FakeBilling)          # a factory: called per resolution
+def test_pay(): ...
+```
+
+It is looked up before the container, so it wins over a singleton already
+built (which comes back when the override ends), it reaches the worker
+threads, and overrides nest, the innermost winning. A singleton built from
+an overridden type is built afresh per call while the override lasts, so a
+fake never sticks. Overriding a type no provider gives is an error.
+
+**In the dev loop** providers register again as their modules run again.
+A page edit keeps the services built from unchanged providers (the
+database pool survives); a module edit re-imports the project's modules,
+so the services they provide are torn down (last built first) and built
+afresh by the new code on first use. A rebuild whose graph doesn't check
+out prints the error and keeps the last good build. A call already running
+when a rebuild swaps in may still be using a service that is being torn
+down (development only: a production process never swaps).
 
 ## Running
 
@@ -270,7 +374,8 @@ process restarts (edit the script to restart it). `--dev` stays in
 The host holds nothing between calls: each `mount`, `update`, event or `info` builds
 a fresh instance from the state the engine sends, runs your method, and
 sends the fields back as the new state. The calls run on a pool of
-worker threads (next section).
+worker threads (next section). Services built per thread (`scope="worker"`)
+and shared singletons fit that pool (see Services).
 
 When a handler raises, the event fails and the page keeps its previous
 state. The traceback goes to stderr; the page sees the exception's text

@@ -35,3 +35,13 @@ def write_page(tmp_path):
         return p
 
     return write
+
+
+@pytest.fixture(autouse=True)
+def _providers():
+    """Each test's @vuka.provide registrations end with it."""
+    from vuka import _di
+
+    snap = _di.registry.snapshot()
+    yield
+    _di.registry.restore(snap)
