@@ -29,7 +29,7 @@ import concurrent.futures
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _di, _endpoints
+from . import _aio, _di, _endpoints, _flash
 from ._errors import HandlerError, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec
@@ -41,7 +41,7 @@ Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 READ_TIMEOUT = 60.0
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "flash")
 
 
 class Worker:
@@ -78,19 +78,19 @@ class Worker:
         if not isinstance(params, dict):
             raise HandlerError("bad_params", f"{method}: params must be an object")
         if method == "mount":
-            return self.mount(params)
+            return _flash.run(lambda: self.mount(params))
         if method == "event":
-            return self.event(params)
+            return _flash.run(lambda: self.event(params))
         if method == "info":
-            return self.info(params)
+            return _flash.run(lambda: self.info(params))
         if method == "update":
-            return self.update(params)
+            return _flash.run(lambda: self.update(params))
         if method == "unmount":
             return {}
         if method == "request":
-            return _endpoints.handle(params)
+            return _flash.run(lambda: _endpoints.handle(params))
         if method == "guard":
-            return self.guard(params)
+            return _flash.run(lambda: self.guard(params))
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:

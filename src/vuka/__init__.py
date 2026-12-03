@@ -27,7 +27,9 @@ The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
-``layouts/`` beside ``pages/`` for the markup around them.
+``layouts/`` beside ``pages/`` for the markup around them; :func:`flash`
+for a message the next page shows once (read as ``messages``);
+``errors/404.vuka.html`` (``errors/default.vuka.html``) for error pages.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -40,6 +42,7 @@ from typing import Any
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
+from ._flash import flash
 from ._fields import Presence, Stream, Upload, Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
@@ -61,6 +64,7 @@ __all__ = [
     "Url",
     "VukaError",
     "delete",
+    "flash",
     "get",
     "guard",
     "live",

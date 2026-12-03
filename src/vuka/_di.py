@@ -65,7 +65,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio, _live
+from . import _aio, _flash, _live
 from ._errors import VukaError, did_you_mean
 
 #: A provider's lifetimes, shortest first.
@@ -108,6 +108,10 @@ class Context:
         ``[]`` when it holds none. A file read in an event that succeeds is
         consumed: the next event no longer has it."""
         return list(self._files.get(name, ()))
+
+    def flash(self, text: str, level: str = "info") -> None:
+        """Add a message for the visitor: :func:`vuka.flash`."""
+        _flash.flash(text, level)
 
     @property
     def user(self) -> Any:

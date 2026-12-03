@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _di, _endpoints, _guard, _ir, _layouts, _pages, _templates
+from . import _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -32,16 +32,20 @@ class App:
     guards: dict[str, _guard.GuardSpec] = field(default_factory=dict)
     #: each page's layout chain, by route
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: the error pages under errors/, by name ("404", "default")
+    errors: dict[str, _errorpages.ErrorPage] = field(default_factory=dict)
     #: the template components under components/
     templates: _templates.Templates = field(default_factory=_templates.Templates)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards, layouts, streams and presence, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts, error pages, uploads, streams and presence, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if self.errors:
+            out.append("errors")
         if any(f.upload is not None for c in self.components.values() for f in c.fields.values()):
             out.append("uploads")
         kinds = {f.kind for p in self.pages for f in p.spec.fields.values()}
@@ -142,17 +146,22 @@ def load_app(
         for g in spec.guards:
             guards[g] = _guard.registry[g]
 
+    errors = _errorpages.load_error_pages(
+        _errorpages.errors_dir(pages_dir), compile_ir, previous=previous.errors if previous is not None else None
+    )
+
     _endpoints.check_routes(routes)
     graph = _di.Graph.build(components)
     return App(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css, templates=templates.manifest()),
+        manifest=manifest_of(name, pages, layouts, chains, css=css, errors=errors, templates=templates.manifest()),
         layouts=layouts,
         guards=guards,
         chains=chains,
         graph=graph,
+        errors=errors,
         templates=templates,
     )
 
@@ -164,11 +173,13 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    errors: dict[str, _errorpages.ErrorPage] | None = None,
     templates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, the endpoints and the stylesheet, when there are any."""
+    layouts, the endpoints, the stylesheet and the error pages, when there
+    are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -192,4 +203,6 @@ def manifest_of(
         m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
+    if errors:
+        m["errors"] = _errorpages.manifest(errors)
     return m

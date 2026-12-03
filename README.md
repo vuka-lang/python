@@ -548,6 +548,64 @@ nearest name. The manifest carries the compiled components in
 `--dev`, saving a component recompiles it and the pages calling it, as
 saving a page does.
 
+## Flash messages and error pages
+
+**`vuka.flash(text, level="info")`** adds a message for the visitor,
+shown once by the next page that renders it — from a page's `mount`,
+`update`, `info` or event, a guard, or an endpoint (`ctx.flash(…)` on an
+injected `vuka.Context` is the same):
+
+```python
+@vuka.post("/orders")
+def create_order():
+    vuka.flash("Order placed", level="success")
+    return vuka.Response(303, headers={"Location": "/orders"})
+```
+
+The call's result carries the messages and the engine keeps them as a Go
+page's `web.Flash` does: over HTTP in a signed cookie the next page reads
+(a guard's redirect, an endpoint's 303), on a live page in the
+connection's messages — an event's show in its own render, and a page
+reached by a live navigation shows those not shown yet. Every page and
+layout reads them by the bare name `messages`, a list of `{level, text}`;
+a page that shows them clears them (they go with its next event):
+
+```html
+<!-- layouts/default.vuka.html -->
+if messages {
+  <ul class="flash">
+    for _, m := range messages {
+      <li class={m.level}>{m.text}</li>
+    }
+  </ul>
+}
+```
+
+A page with a field named `messages` reads its own field instead.
+`level` is the app's own word (`info`, `success`, `warning`, `error`).
+
+**Error pages** live in `errors/` beside `pages/`, named by the status
+they answer: `errors/404.vuka.html` for a path no page or endpoint serves,
+a guard's `Refuse("not_found")` or a path parameter that doesn't convert;
+`errors/403.vuka.html` for a 403; any status 400–599; and
+`errors/default.vuka.html` for every status without a page of its own.
+Without one for a status the engine writes its built-in page. An error
+page is markup alone reading `status`, `statusText` and `message` (a
+refusal's message; a failure's own text only in development), binds no
+events, and renders in the engine's document, outside any layout:
+
+```html
+<!-- errors/404.vuka.html -->
+<main class="error">
+  <h1>{status} {statusText}</h1>
+  <p>{message}</p>
+</main>
+```
+
+An app with error pages declares the `errors` cap in `ready`; the SDK
+always declares `flash` (an engine that predates it ignores a result's
+messages, and leaves the cap out of its reply).
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
@@ -957,7 +1015,10 @@ vuka: serving counter on http://localhost:8080 (2 pages)
 layout (the title, and a footer reading the page's count) around a
 `panel` layout around the home page, and an account page behind
 `signed_in` and `owner` (`/accounts/7?user=ann` passes, `/accounts/7`
-redirects to `/login`, `/accounts/8?user=ann` is refused).
+redirects to `/login` flashing "Sign in first", `/accounts/8?user=ann`
+is refused with `errors/default.vuka.html`, an unknown path gets
+`errors/404.vuka.html`), a `save` button flashing "Saved", and
+`POST /orders` (`orders.py`) flashing "Order placed" on its 303 back to `/`.
 
 ## Tests
 

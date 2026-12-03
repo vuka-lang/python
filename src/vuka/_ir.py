@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ._errors import VukaError, did_you_mean
+from ._flash import ENGINE_VARS
 from ._live import LIFECYCLE, ComponentSpec
 from ._pages import display_path
 
@@ -223,7 +224,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
                 f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} is a stream, whose rows the page "
                 f"keeps: range over {root}.Rows() as its element's only content"
             )
-        if root in spec.fields:
+        if root in spec.fields or root in ENGINE_VARS:
             continue
         line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
         where = f"{display}:{line}" if line else display
