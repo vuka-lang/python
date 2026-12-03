@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _identity, _ir, _layouts, _pages, _templates
+from . import _forms
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -65,6 +66,8 @@ class App:
             out.append("presence")
         if any(p.spec.has_on_change for p in self.pages):
             out.append("bind")
+        if "form" in kinds:
+            out.append("forms")
         if _ir.uses_kit([p.spec.ir for p in self.pages] + [lay.ir for lay in self.layouts.values()]):
             out.append("kit")
         if any(p.spec.loaders for p in self.pages):
@@ -302,6 +305,8 @@ def manifest_of(
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
+    if _forms.forms_config is not None:
+        m["forms"] = dict(_forms.forms_config)  # vuka.configure_forms
     return m
 
 

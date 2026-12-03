@@ -126,6 +126,7 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 @vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
 def sweep(sessions: Sessions): ...
 
+signup: vuka.Form[Signup]          # a form: a dataclass of vuka.field(...)s (see Forms)
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
@@ -1515,6 +1516,71 @@ def save(self, form: dict, notes: Notes):
     note = notes.add(form["text"])
     self.navigate(f"/notes/{note.id}")
 ```
+
+## Forms
+
+A form is a dataclass. A page holds it as a `vuka.Form[T]` field and
+renders it with `<ui.Form for={…}>`; the engine keeps it as a Go page's
+form is kept — binding what the visitor sends, checking the declared rules
+with Go's messages as the visitor goes, keeping what was typed, the error
+summary, the dirty state — and runs the submit handler only once every rule
+passed, with the checked values as a `T`:
+
+```python
+@dataclass
+class Signup:
+    name: str = vuka.field(label="Full name", validate="max=80")
+    email: str = vuka.field(widget="email", validate="email")
+    plan: str = vuka.field(widget="radio", choices=[("free", "Free"), ("pro", "Pro")])
+    country: str = vuka.field(choices={"tz": "Tanzania", "ke": "Kenya"})
+    city: str = vuka.field(depends="country")
+    nickname: str | None = vuka.field(help="What we call you")
+    agree: bool = vuka.field(label="I accept the terms", validate="required",
+                             msg={"required": "Accept the terms to continue"})
+
+    def city_choices(self):            # the city's choices, from the form's values
+        return CITIES.get(self.country, [])
+
+@vuka.live("/join")
+class Join(vuka.Live):
+    signup: vuka.Form[Signup]
+
+    def mount(self):
+        self.signup.load(current_user_profile())   # optional: a record to edit
+
+    def save(self, form: Signup, users: Users):
+        if users.exists(form.email):
+            raise vuka.Invalid(email="That email address is already registered")
+        users.create(form)
+```
+
+```html
+<ui.Form for={signup} onSubmit={save} submitLabel="Join"/>
+```
+
+- **What is required follows the type**: a plain `str`, `int` or `float`
+  must be filled, `T | None` may stay empty (and is `None`), a `bool` is a
+  checkbox (unticked is `False`; `validate="required"` makes it a must),
+  `list[str]` a checkbox per choice. `validate` takes the Go form's rules
+  (`required`, `min=n`, `max=n`, `len=n`, `email`, `oneof=a b`), `widget`
+  its controls (`textarea`, `radio`, `password`, `email`, `numeric`, …).
+- **The markup** is the form's own when `<ui.Form>` has none: every field
+  and a submit button. Between its tags it is yours, `<ui.Field
+  for={signup.email}/>` being one whole field.
+- **In a handler** `self.signup` is the form: `self.signup.values` (a
+  `Signup`; `self.signup.email` reads and writes it), `dirty`,
+  `changed`, `touched`, `errors`, `valid`, `submitted`, `saved`, and
+  `load(record)` (a dict, a dataclass or an object: the values the form
+  edits and compares with, taken by every control) and `reset()`. The
+  templates read the same: `{signup.values.email}`, `if signup.dirty`.
+- **On success** the form empties, unless the handler loaded or reset it.
+  `vuka.Invalid` answers with errors, shown at their fields and in the
+  summary. Without script, the form posts to its page: 422 with its
+  errors, 303 once the handler succeeded.
+- **Messages** come from the app's catalogue, in the visitor's language:
+  `vuka.configure_forms(messages={"sw": {"validate.required": "Weka
+  {label}", "form.problem": "Kuna tatizo"}})` (beside `mark_required`,
+  `required_attr` and `browser_checks`, a Go app's `ui.Configure`).
 
 ## Field errors
 
