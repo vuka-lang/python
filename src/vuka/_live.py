@@ -329,6 +329,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the gate among guards= (vuka.require_user, vuka.requires(…)): the engine checks it
+    auth: Any = None
     #: the deferred groups, in the order of their first field
     loaders: dict[str, LoaderSpec] = dataclasses.field(default_factory=dict)
     #: an on_change(self, changed) hook: the engine calls it after a bound field's write
@@ -527,7 +529,9 @@ def live(
     first: a name or a tuple of names; without it the page renders in
     ``layouts/default.vuka.html`` when there is one, ``None`` in none.
     ``guards`` are functions decorated with ``@vuka.guard`` (or their
-    names), asked in order before the page mounts.
+    names), asked in order before the page mounts, and at most one gate —
+    ``vuka.require_user``, ``vuka.requires(…)``, ``vuka.requires_any(…)`` —
+    which the engine checks before them, asking the app nothing.
     ``title`` titles the document, a template over the page's ``Url``
     fields (``"Room {room}"``) — read from the URL before the page mounts,
     as a Go page's ``Title()`` is, and again on each navigation; a
@@ -546,7 +550,10 @@ def live(
 
     def decorate(cls: type) -> type:
         spec = build_spec(cls, path, key, subscribe)
-        spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards)
+        from ._identity import split_gates
+
+        spec.auth, guards_ = split_gates(guards, f"@vuka.live on {spec.name}")
+        spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards_)
         spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
         spec.cache = _cache.check(cache, f"@vuka.live on {spec.name}")
         spec.page = current_page.get()

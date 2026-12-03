@@ -89,7 +89,7 @@ class GuardContext(dict[str, Any]):
 
     @property
     def user(self) -> Any:
-        """The signed-in identity: None until the engine signs users in for host apps."""
+        """The signed-in user, as the ``@vuka.users`` loader returned it; None for anonymous."""
         v = self.get("visitor")
         return getattr(v, "user", None)
 

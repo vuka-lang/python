@@ -50,8 +50,9 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _context, _di, _endpoints, _flash
+from . import _aio, _context, _crons, _di, _endpoints, _flash
 from ._visitor import with_writes
+from . import _identity
 from ._errors import HandlerError, Invalid, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
@@ -77,6 +78,7 @@ class Worker:
         guards: dict[str, GuardSpec] | None = None,
         processors: dict[str, _context.ProcessorSpec] | None = None,
         form_errors: bool = True,
+        crons: dict[str, _crons.CronSpec] | None = None,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
@@ -95,6 +97,8 @@ class Worker:
         self.processors = processors or {}
         #: the engine's connection, which an event's uploaded files are read over
         self.conn: Any = None
+        #: the crons the cron call runs, by name
+        self.crons = crons or {}
 
     def read_upload(self, params: dict[str, Any]) -> Any:
         """The engine's read_upload: a chunk of an event's uploaded file."""
@@ -127,6 +131,10 @@ class Worker:
             return _flash.run(lambda: self.guard(params))
         if method == "context":
             return self.context(params)
+        if method == "cron":
+            return self.cron(params)
+        if method == "load_user":
+            return _identity.load_user(params, self.container)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -265,6 +273,15 @@ class Worker:
         if not isinstance(params.get("params") or {}, dict):
             raise HandlerError("bad_params", "context: params must be an object")
         return _context.call(p, self.container, _di.context_of("context", params, dev=self.dev))
+
+    def cron(self, params: dict[str, Any]) -> Reply:
+        """A cron's run: ``{}`` once it returned (_crons.call). A cron runs for no
+        session, so the pool orders it behind no page's calls."""
+        name = params.get("name")
+        c = self.crons.get(name) if isinstance(name, str) else None
+        if c is None:
+            raise _crons.unknown(name, self.crons)
+        return _crons.call(c, self.container, _di.context_of("cron", params, dev=self.dev), _crons.tick_of(params))
 
     def _call(
         self,

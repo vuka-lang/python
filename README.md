@@ -123,6 +123,9 @@ class Page(vuka.Live):
 @vuka.guard                        # a check before a page mounts
 def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(code, msg)
 
+@vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
+def sweep(sessions: Sessions): ...
+
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
@@ -649,6 +652,61 @@ nearest name. The manifest carries the compiled components in
 `--dev`, saving a component recompiles it and the pages calling it, as
 saving a page does.
 
+## Crons
+
+A function to run on a schedule — expired sessions swept every ten
+minutes, a report at seven on weekday mornings — is a module function
+marked `@vuka.cron(spec)`. The engine schedules it on Go's cron scheduler,
+the one a Go app's `app.Cron` uses, and calls your process at each tick
+(vuka-lang/web#187):
+
+```python
+import datetime
+
+import vuka
+
+
+@vuka.cron("*/10 * * * *")
+def sweep(sessions: Sessions):
+    sessions.forget_expired()
+
+
+@vuka.cron("CRON_TZ=Africa/Dar_es_Salaam 0 7 * * 1-5", name="morning")
+async def report(mailer: Mailer, tick: datetime.datetime):
+    await mailer.send_report(day=tick.date())
+```
+
+- **The spec** is what Go's crons take: five fields (minute, hour, day of
+  the month, month, day of the week), a descriptor (`@hourly`, `@daily`,
+  `@every 30s`…) and a `CRON_TZ=` prefix naming the zone the fields are
+  read in. The engine parses it with Go's parser at startup: a spec it
+  doesn't take fails startup with the parser's message.
+- **The name** is the function's, else `name=`. It names the cron in the
+  engine's logs, the development toolbar's Crons panel (whose *Run now*
+  runs it at once) and `TestApp.run_cron`. Two crons can't share a name (a
+  startup error naming both); crons are their own namespace, so a cron may
+  share its name with a guard, a page or an event.
+- **Parameters** are injected by annotation, as a handler's: provided
+  services, `vuka.Context` (`ctx.call == "cron"`; no page, no visitor),
+  and, annotated `datetime.datetime`, the tick — the schedule's, in the
+  spec's zone, or the time a run by hand started. An unannotated or
+  unprovided parameter is a startup error. A cron may be an `async def`.
+- **Runs** behave as a Go cron's: never overlapping (a tick finding the
+  previous run still going is skipped and logged), a missed tick not run
+  late, and a run that raises logged by the engine as a failed run (the
+  toolbar shows it) while the schedule goes on.
+- **Workers.** Each run is one `cron` call, served by the worker pool like
+  any call, and ordered behind no page's session: a slow cron holds one
+  worker thread (an `async def` one, none), never a page.
+- **Replicas.** Each engine schedules its app's crons by itself, as each
+  process of a Go app does without a shared `CronLock`: run several
+  replicas and every one runs every tick, until the engine's replica
+  backend claims ticks across them (vuka-lang/web#186).
+
+In `--dev`, a module or page edit registers its crons again: renamed,
+rescheduled or removed, the engine restarts with the new schedule, and a
+cron's new body runs at its next tick when only the body changed.
+
 ## The page cache
 
 A page most visitors see the same way — a catalogue, an article, a
@@ -817,9 +875,9 @@ def login(req: vuka.Request, users: Users):
   after. A cookie needs an HTTP response, so it is for endpoints (and
   `mount` in a page's first render); in an event it raises. The live
   pages of the old session reload under the new one.
-- `ctx.user` / `visitor.user` is `None`: the engine has no sign-in for
-  host apps yet, so keep the signed-in user's id in the session, as
-  above. When engine-side identity lands, `user` fills in.
+- `ctx.user` / `visitor.user` is the signed-in user once the app has a
+  `@vuka.users` loader and signs visitors in — see [Users and sign-in](#users-and-sign-in);
+  `None` otherwise.
 - The engine keeps sessions in its memory: they end when it exits and
   aren't shared between engines; one lasts 14 days. An engine predating
   sessions sends no visitor: `ctx.visitor` is then empty, and writing it
@@ -828,6 +886,91 @@ def login(req: vuka.Request, users: Users):
 `vuka.testing` keeps cookies as a browser does (`app.cookies`), so a
 test's `app.get` and `app.join` are one visitor; `app.cookies.clear()`
 makes it a new one.
+
+## Users and sign-in
+
+The engine signs visitors in, as a Go app's auth module does: the app
+gives one loader — the user's id in, the user (or `None`) out, services
+injected — and signs visitors in and out from its handlers. The engine
+keeps the sign-in in the visitor's session, loads the user with the
+loader, and hands it to every call as `ctx.user`.
+
+```python
+@dataclass
+class User:
+    id: str
+    name: str
+    perms: list[str]
+
+@vuka.users(cache="5m")                 # the engine keeps a loaded user 5 minutes
+def load(id: str, db: Database) -> User | None:
+    return db.user(id)
+
+@vuka.post("/login")
+def login(body: dict):
+    email = body["email"]
+    user = DB.by_email(email)
+    if vuka.login_wait(email, user and user.id) is not None:     # throttled: don't check
+        return vuka.Response(303, headers={"Location": "/login?error=throttled"})
+    if user is None or not check_password(body["password"], user.hash):
+        vuka.login_failed(email, user and user.id)               # counted by the engine
+        return vuka.Response(303, headers={"Location": "/login?error=invalid"})
+    vuka.sign_in(user.id, login=email)
+    return vuka.Response(303, headers={"Location": "/"})
+
+@vuka.post("/logout")
+def logout():
+    vuka.sign_out()
+    return vuka.Response(303, headers={"Location": "/"})
+
+@vuka.live("/account", guards=[vuka.require_user])      # checked by the engine
+class Account(vuka.Live):
+    name: str = ""
+
+    def mount(self, ctx: vuka.Context):
+        self.name = ctx.user.name
+
+@vuka.get("/api/orders", auth=vuka.requires("orders.read"))
+def orders(): ...
+```
+
+- The loader takes the id (a `str`) first, then services by annotation,
+  and returns a dataclass or a dict (an `async def` is fine). `ctx.user`
+  is it again — a dataclass the loader is annotated to return is built
+  from its fields — or `None`. `ctx.visitor.user_id`, `.perms`, `.roles`
+  and `.can("orders.read")` read the rest; a user's `perms` and `roles`
+  are its own (attributes or keys), a role's perms come from
+  `@vuka.users(roles={"clerk": ["orders.*"]})`. `orders.*` grants
+  everything under orders, `*` everything.
+- `vuka.sign_in(id)` and `vuka.sign_out()` (or `ctx.visitor.sign_in`)
+  apply when the call returns. A sign-in loads the user, gives the
+  session a new id and cookie (its values kept) and reloads the
+  visitor's other live pages; a sign-out ends the session — sign-in and
+  values — and begins another. Both set a cookie, so they belong in
+  endpoints and a page's first-render `mount`; in an event they raise.
+  Signing in without a loader is a startup error.
+- Gates: `vuka.require_user`, `vuka.requires(*perms)` (all of them) and
+  `vuka.requires_any(*perms)`, one per page among its `guards=` or an
+  endpoint's `auth=`. The engine decides them before the app hears of the
+  request: an anonymous page visit goes to `login` (`"/login"`) with
+  `?next=`, a missing perm is a 403, an API client gets 401. A guard
+  reading `ctx.user` covers the rest (an owner check).
+- The engine loads a user once per request (or keeps it `cache` long);
+  a live page keeps the user it joined with. After changing a user's
+  perms or record, `vuka.refresh_user(id)`: the next request loads it,
+  and its live pages at their next call. Every `live_recheck` (60s) a
+  live page reloads its user, and reloads itself when the user is gone
+  or its perms changed.
+- Failed logins (`vuka.login_failed`) are throttled per login, per
+  account and per client address: 5 per login and 50 per address in
+  15 minutes (`throttle={"per_login", "per_ip", "window"}`); a failed
+  login's answer takes at least `failed_login_time` (300ms). A sign-in
+  of a locked login (`sign_in(id, login=…)`) is answered 429 with
+  `Retry-After` by the engine; `vuka.login_wait` asks first and returns a
+  `vuka.Throttled(retry_after, message)` or `None`.
+
+`vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
+(the loader loads it), `app.sign_out()` signs it out.
 
 ## Settings: vuka.toml
 
@@ -939,6 +1082,268 @@ database itself, and the engine refuses the table.
 restarts the engine, which resolves the settings again; the services are
 built afresh from the new values. Settings that don't resolve print their
 error, and the running build keeps serving.
+
+## Databases
+
+`vuka.db` connects an app to SQLite, PostgreSQL or MySQL with Python's own
+drivers. The app names its database once and handlers take a connection
+that is already inside the call's transaction.
+
+```console
+$ pip install 'vuka[postgres]'      # psycopg 3 + psycopg_pool
+$ pip install 'vuka[mysql]'         # PyMySQL + aiomysql (utf8mb4, always)
+$ pip install 'vuka[sqlite]'        # aiosqlite, for AsyncDb (sync SQLite is the standard library's)
+$ pip install 'vuka[sqlalchemy]'    # SQLAlchemy 2 (with asyncio), on top of any of them
+```
+
+| extra | installs | gives |
+|---|---|---|
+| none | — | SQLite, `vuka.Db` |
+| `sqlite` | aiosqlite | SQLite, `vuka.AsyncDb` |
+| `postgres` | `psycopg[binary]` ≥ 3, `psycopg_pool` | PostgreSQL, `vuka.Db` and `vuka.AsyncDb` |
+| `mysql` | PyMySQL, aiomysql | MySQL / MariaDB, `vuka.Db` and `vuka.AsyncDb` |
+| `sqlalchemy` | `SQLAlchemy[asyncio]` ≥ 2 | `Session` / `AsyncSession` over any of the above |
+
+The core package stays dependency-free: a driver is imported when the
+database is first used, and a missing one fails at startup naming the
+extra to install (`vuka.db: postgres://app:***@db/shop needs the postgres
+driver, which isn't installed: pip install 'vuka[postgres]'`).
+
+**The URL.** `url` is a setting of the `[db]` table, so it resolves through
+the same layers as any other: `DB_URL` in the environment wins over the
+files. `vuka.db.use(url)` in code gives the default when no layer sets it:
+
+```python
+vuka.db.use("sqlite:///notes.db")   # development; DB_URL=postgres://… in production
+```
+
+```toml
+[db]
+url = "postgres://app:secret@localhost/shop"   # sqlite:///notes.db, sqlite://:memory:, mysql://app:pw@host/shop
+pool_size = 10           # connections a pool holds (PostgreSQL, MySQL, async SQLite)
+pool_timeout = "30s"     # how long a call waits for a free connection
+busy_timeout = "5s"      # SQLite: how long a write waits for another's lock
+```
+
+The scheme picks the backend: `sqlite://`, `postgres://` (or
+`postgresql://`), `mysql://` (or `mariadb://`); a `+driver` suffix is
+accepted and ignored. A relative SQLite path (`sqlite:///notes.db`)
+resolves against the app's folder; `sqlite:////var/lib/app.db` is
+absolute. MySQL URLs may carry `unix_socket`, `connect_timeout` and
+`ssl_ca`/`ssl_cert`/`ssl_key`; the charset is always `utf8mb4`.
+
+> `[db]` in `vuka.toml` needs a vuka-engine that lets a host app declare
+> the table; an engine that predates it refuses the table ("[db] is the Go
+> build's"). The environment layer (`DB_URL`, `DB_POOL_SIZE`, …) and
+> `vuka.db.use(url)` work with every engine.
+
+The database is declared — its providers added and `[db]` declared to the
+engine — by a `[db]` table in the app's settings files, by
+`vuka.db.use(url)`, or by naming one of its types (`vuka.Db`,
+`from vuka.db import Db`).
+
+### A worked example
+
+```python
+# store.py
+import vuka
+from vuka.db import Database
+
+
+class Schema: ...
+
+
+@vuka.provide(eager=True)          # at startup, once the settings are resolved
+def schema(database: Database) -> Schema:
+    with database.transaction() as db:
+        db.execute("create table if not exists notes (id integer primary key, text text not null)")
+    return Schema()
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+import store  # noqa: F401 — the schema
+
+
+@vuka.live("/")
+class Notes(vuka.Live):
+    notes: list = []
+
+    def mount(self, db: vuka.Db):
+        self.notes = db.fetchall("select id, text from notes order by id")
+
+    def add(self, text: str, db: vuka.Db):
+        db.execute("insert into notes (text) values (?)", (text,))
+        self.notes = db.fetchall("select id, text from notes order by id")
+</script>
+
+<main>
+  <ul>
+    for _, n := range notes {
+      <li key={n.id}>{n.text}</li>
+    }
+  </ul>
+</main>
+```
+
+```python
+# app.py
+import vuka
+import vuka.db
+
+vuka.db.use("sqlite:///notes.db")
+vuka.run()
+```
+
+`add` commits when it returns; if it raises, the insert is rolled back
+and the page gets the error. The async variant takes `vuka.AsyncDb`,
+every method awaited:
+
+```python
+@vuka.live("/async")
+class AsyncNotes(vuka.Live):
+    notes: list = []
+
+    async def mount(self, db: vuka.AsyncDb):
+        self.notes = await db.fetchall("select id, text from notes order by id")
+
+    async def add(self, text: str, db: vuka.AsyncDb):
+        await db.execute("insert into notes (text) values (?)", (text,))
+        self.notes = await db.fetchall("select id, text from notes order by id")
+```
+
+**`Db` and `AsyncDb`.** `execute(sql, params)` returns the driver's cursor
+(`rowcount`, `lastrowid`); `executemany(sql, rows)`; `fetchall` and
+`fetchone` return rows as dicts by column name; `scalar` the first column
+of the first row. The SQL is the driver's own, placeholders included:
+`?` on SQLite, `%s` on PostgreSQL and MySQL (`db.placeholder` says which).
+`db.raw` is the driver's connection for anything else — but never commit
+or roll back on it: the end of the call does.
+
+**The providers.**
+
+| type | scope | what it is |
+|---|---|---|
+| `vuka.db.Database` | singleton | the pool (psycopg_pool; a small pool of PyMySQL connections; SQLite: see below), closed at shutdown. `database.transaction()` is a transaction outside a call: startup code, a script |
+| `vuka.db.WorkerConnection` | `"worker"` | SQLite: the worker thread's own connection; empty for the pooled backends |
+| `vuka.Db` | `"call"` | a connection inside the call's transaction: committed when the handler returns, rolled back when it raises |
+| `vuka.db.AsyncDatabase` | singleton (async) | the async pool (psycopg's `AsyncConnectionPool`, aiomysql's pool, a pool of aiosqlite connections), on the SDK's event loop |
+| `vuka.AsyncDb` | `"call"` (async) | the same for `async def` handlers |
+| `vuka.db.DbConfig` | singleton | the resolved `[db]` table |
+
+A plain `def` handler can't take `AsyncDb` (it would block its worker on
+the event loop): that is a startup error. An `async def` handler should
+take `AsyncDb`, not `Db`.
+
+**SQLite.** Each worker thread keeps one connection (`scope="worker"`), so
+a call's queries never wait for a pool. The file is switched to WAL once at
+startup (readers don't block the writer), each connection sets
+`busy_timeout` (a write waits for another's lock instead of failing at
+once), `foreign_keys = ON` and `synchronous = NORMAL`. Transactions are
+`BEGIN` (deferred) … `COMMIT`. `sqlite://:memory:` is one database per
+process, so it is **one connection**: every call — and `AsyncDb`, run on a
+thread — takes its turn on it, one transaction at a time. Use it for
+tests and demos, not for an app serving several visitors.
+
+**SQLAlchemy.** `import vuka.db.sqlalchemy` (once, anywhere) adds
+SQLAlchemy's own types as providers over the same `[db]`:
+
+```python
+import vuka.db.sqlalchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+
+@vuka.live("/notes")
+class Notes(vuka.Live):
+    notes: list = []
+
+    def mount(self, session: Session):
+        self.notes = [n.text for n in session.scalars(select(Note).order_by(Note.id))]
+```
+
+`sqlalchemy.Engine` (singleton; `postgresql+psycopg`, `mysql+pymysql` with
+utf8mb4, `sqlite+pysqlite` in WAL) and `sqlalchemy.orm.Session` (`"call"`,
+inside `session.begin()`), and `AsyncEngine` / `AsyncSession` for `async
+def` handlers (psycopg async, aiomysql, aiosqlite).
+
+### Migrations: Alembic
+
+vuka doesn't vendor Alembic (`pip install alembic`). `vuka.db.alembic`
+hands Alembic's `env.py` the database the app resolves, so the URL lives
+in one place and `alembic.ini` names none. The files (what a `--db`
+scaffold writes, vuka#643):
+
+```ini
+# alembic.ini
+[alembic]
+script_location = %(here)s/migrations
+```
+
+```python
+# migrations/env.py
+from alembic import context
+from sqlalchemy import create_engine
+
+import vuka.db.alembic
+
+url = vuka.db.alembic.configure(context.config)   # sets sqlalchemy.url from [db]
+target_metadata = None                            # or your models' Base.metadata
+
+if context.is_offline_mode():
+    context.configure(url=url, target_metadata=target_metadata, literal_binds=True)
+    with context.begin_transaction():
+        context.run_migrations()
+else:
+    with create_engine(url).connect() as conn:
+        context.configure(connection=conn, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+```
+
+plus Alembic's own `migrations/script.py.mako` and `migrations/versions/`.
+Run `alembic upgrade head` in the app's folder. Without the engine,
+`vuka.db.alembic` reads the settings itself: `DB_URL` (and the other
+`DB_*` variables), the `--config` / `VUKA_CONFIG` file, then the
+project's `vuka.toml` (`url(project=…)` names another folder; env files
+aren't read). `url(asynchronous=True)` gives the async driver's URL for an
+async `env.py`.
+
+### Testing against the database
+
+`vuka.testing.db_rollback()` runs a test's calls inside one transaction
+that rolls back at its end: every `vuka.Db` (and SQLAlchemy `Session`)
+injected while it lasts shares one connection, each call in a savepoint —
+released when the call succeeds, rolled back to when it raises, as the
+call's own transaction would be. It is a `Db` itself, for seeding rows the
+calls see:
+
+```python
+@pytest.fixture
+def app():
+    with vuka.testing.start(APP) as app, vuka.testing.db_rollback() as db:
+        db.execute("insert into notes (text) values (?)", ("seeded",))
+        yield app
+```
+
+The limits: it covers the sync `Db` and SQLAlchemy's sync `Session` (all
+three backends support savepoints); an `AsyncDb` or `AsyncSession` call
+under it fails, since an async driver's connection can't join the
+transaction. Code that commits for itself (`db.raw.commit()`, its own
+`Database.transaction()`) bypasses it, and on MySQL a DDL statement
+commits implicitly. Calls take turns on the one connection. For those
+cases, `vuka.testing.db_truncate()` empties every table (but Alembic's
+`alembic_version`) between tests: `TRUNCATE … RESTART IDENTITY CASCADE` on
+PostgreSQL, `TRUNCATE` with the foreign-key checks off on MySQL, `DELETE`
+plus the `AUTOINCREMENT` counters on SQLite; `db_truncate("notes")` names
+the tables.
+
+The SDK's own database tests run SQLite everywhere; PostgreSQL runs
+against `VUKA_TEST_POSTGRES_URL` (default: the local server, in a scratch
+schema) and MySQL against `VUKA_TEST_MYSQL_URL` (a throwaway database),
+each skipped when no server answers.
 
 ## Template variables
 
@@ -1867,6 +2272,7 @@ gets the protocol's `stop`.
 | `get(path, *, headers=None)` | the HTTP render: a `Page` with `status`, `headers`, `html`; any status returns |
 | `join(path)` | a `LivePage`: the page rendered, its live socket joined |
 | `publish(topic, data)` | a broadcast, as `vuka.publish`; returns once the engine took it |
+| `run_cron(name)` | the cron run now by the engine, as its scheduler runs it at a tick; returns once the run is done, raises `vuka.testing.CronError` when it raised |
 | `url(path)`, `base` | the app's address |
 
 | `LivePage` | |
