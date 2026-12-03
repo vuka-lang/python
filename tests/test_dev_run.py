@@ -83,8 +83,16 @@ def test_dev_loop_swaps_hot_restarts_and_keeps_serving_through_errors(tmp_path):
         proc.wait(proc.out, "vuka: reloaded")
         assert len(launches.read_text().splitlines()) == 3
 
-        # the script itself: the process starts again (same pid), serving again
+        # the script with an import that fails: the error shows, nothing restarts,
+        # the running build keeps serving
         pid = proc.p.pid
+        (tmp_path / "app.py").write_text("from vuka import run, s\n\nrun()\n")
+        line = proc.wait(proc.err, "ImportError")
+        assert "cannot import name 's'" in line, line
+        time.sleep(0.5)
+        assert proc.p.poll() is None and proc.p.pid == pid
+
+        # the script itself: the process starts again (same pid), serving again
         (tmp_path / "app.py").write_text("import vuka\n\nvuka.run()  # edited\n")
         proc.wait(proc.out, "restarting the process")
         proc.wait(proc.out, "vuka: serving")
