@@ -320,8 +320,9 @@ def test_cancel_raises_cancelled_error_in_an_async_generator(host):
         "status": 200,
         "headers": {"Content-Type": "text/event-stream"},
         "stream": True,
-        "heartbeat": 15.0,
+        "heartbeat": 15,
     }
+    assert type(begin["r"]["heartbeat"]) is int  # whole seconds go as an int
     first = host.recv()
     assert base64.b64decode(first["params"]["data"]) == b"data: hello\n\n"
     host.answer(first)

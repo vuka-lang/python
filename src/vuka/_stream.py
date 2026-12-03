@@ -273,7 +273,8 @@ def begin(conn: Any, req: Any, body: StreamedResponse, head: dict[str, Any]) -> 
     out = AfterReply(head)
     out["stream"] = True
     if body.heartbeat is not None:
-        out["heartbeat"] = body.heartbeat
+        hb = body.heartbeat
+        out["heartbeat"] = int(hb) if float(hb).is_integer() else hb  # 15, not 15.0: whole seconds stay an int
     pump = _Pump(conn, req, body, contextvars.copy_context())
     streams = _streams(conn)
     old = streams.get(req)
