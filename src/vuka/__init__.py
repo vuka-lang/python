@@ -62,7 +62,7 @@ from . import cache, config
 from .cache import Cache
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
-from ._errors import Invalid, VukaError
+from ._errors import Invalid, UserError, VukaError
 from ._flash import flash
 from ._fields import Bind, Deferred, Presence, State, Stream, Upload, Url, defer
 from ._guard import Redirect, Refuse, guard
@@ -106,6 +106,7 @@ __all__ = [
     "UploadError",
     "UploadedFile",
     "Url",
+    "UserError",
     "Visitor",
     "VukaError",
     "cache",

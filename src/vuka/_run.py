@@ -28,7 +28,7 @@ from . import config as _config
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
-from ._errors import RemoteError, VukaError
+from ._errors import RemoteError, UserError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
 from ._pool import DEFAULT_WORKERS, WORKERS_ENV, resolve_workers
@@ -431,8 +431,12 @@ class Supervisor:
     def _error_message(self, e: BaseException) -> str:
         # what the engine shows the page for a raising handler: the exception
         # in development, nothing about the code otherwise (the traceback is
-        # on stderr either way)
-        return f"{type(e).__name__}: {e}" if self.dev else "internal error"
+        # on stderr either way, or a user error's line)
+        if not self.dev:
+            return "internal error"
+        if isinstance(e, UserError):
+            return e.message  # the line the console printed: located, no exception type
+        return f"{type(e).__name__}: {e}"
 
     def run(self) -> int:
         """Serve until stopped; the services are torn down on the way out,
@@ -575,6 +579,7 @@ class Supervisor:
             self.worker.handle,
             immediate={"unmount": lambda _p: {}},  # fire-and-forget: answered off the worker
             error_message=self._error_message,
+            user_error=self.console.user_error,
             workers=self.workers,
         ).start()
         self.worker.conn = self.conn

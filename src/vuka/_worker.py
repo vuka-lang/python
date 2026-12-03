@@ -53,7 +53,7 @@ from typing import Any
 from . import _aio, _context, _crons, _di, _endpoints, _flash
 from ._visitor import with_writes
 from . import _identity
-from ._errors import HandlerError, Invalid, did_you_mean
+from ._errors import HandlerError, Invalid, UserError, did_you_mean, site
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
 
@@ -300,7 +300,13 @@ class Worker:
         ctx = _di.context_of(call, params, event, dev=self.dev, read=self.read_upload)
         container = self.container
 
-        def refreshed(out: dict[str, Any], names: list[str]) -> dict[str, Any]:
+        def refreshed(names: list[str]) -> dict[str, Any]:
+            try:
+                out = reply()
+            except UserError as e:
+                # the state or the return value the handler left can't be sent:
+                # the handler's mistake, located at its definition
+                raise e.at(site(func)) from None
             # mount's result has no refresh: its render reads every variable afresh
             if names and call != "mount":
                 out["refresh"] = names
@@ -318,7 +324,7 @@ class Worker:
             if isinstance(result, Invalid):
                 return self._invalid(call, params, result)
             inst._vuka_result = result
-            return with_writes(refreshed(reply(), names), ctx.visitor)
+            return with_writes(refreshed(names), ctx.visitor)
 
         async def run() -> dict[str, Any]:
             token = _context.begin()
@@ -332,7 +338,7 @@ class Worker:
             if isinstance(result, Invalid):
                 return self._invalid(call, params, result)
             inst._vuka_result = result
-            return with_writes(refreshed(reply(), names), ctx.visitor)
+            return with_writes(refreshed(names), ctx.visitor)
 
         return _aio.submit(run())
 

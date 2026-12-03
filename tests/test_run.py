@@ -107,7 +107,7 @@ def test_publish_without_an_engine():
         vuka.publish("feed", {"x": 1}, timeout=0.05)
     with pytest.raises(TypeError, match="non-empty string"):
         vuka.publish("", None)
-    with pytest.raises(TypeError, match="has no JSON form"):
+    with pytest.raises(vuka.UserError, match="has no JSON form"):
         vuka.publish("feed", object())
 
 
