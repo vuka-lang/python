@@ -28,8 +28,9 @@ def test_a_handler_exception_reaches_the_hook_after_its_reply():
 
     @vuka.on_error
     def hook(exc, ctx):
-        # the reply went out before the hook ran
-        got.append((exc, ctx, replied.is_set()))
+        # the reply goes out without waiting for the hook: a hook on the
+        # reply's path would hold it, and this wait would time out
+        got.append((exc, ctx, replied.wait(5)))
 
     def handler(method, params):
         if method == "event":
