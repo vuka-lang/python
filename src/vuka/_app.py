@@ -42,6 +42,8 @@ class App:
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if any(f.upload is not None for c in self.components.values() for f in c.fields.values()):
+            out.append("uploads")
         kinds = {f.kind for p in self.pages for f in p.spec.fields.values()}
         if "stream" in kinds:
             out.append("streams")

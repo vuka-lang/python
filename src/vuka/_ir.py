@@ -153,6 +153,8 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     elif t == "for":
         yield from _path(d.get("over"), scope)
         yield from _walk(d.get("tree"), scope + (d.get("as"),))
+    elif t == "upload":
+        yield ("upload", d.get("field"))
     elif t == "stream":
         p = d.get("p")
         if isinstance(p, list) and p:
@@ -193,6 +195,14 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
             why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
     for kind, name in _walk(tree, ()):
+        if kind == "upload" and not (name in spec.fields and spec.fields[name].upload is not None):
+            line = _line_of(markup, rf"\bupload\s*=\s*\{{\s*{re.escape(str(name))}\b")
+            where = f"{display}:{line}" if line else display
+            if name in spec.fields:
+                why = f"{name} is a {spec.fields[name].kind} field: declare it {name}: vuka.Upload"
+            else:
+                why = f"{name} isn't a field of {spec.name}{did_you_mean(str(name), spec.fields)}"
+            raise VukaError(f"{where}: the markup renders an upload control for {name}, but {why}")
         if kind != "stream":
             continue
         f = spec.fields.get(name)

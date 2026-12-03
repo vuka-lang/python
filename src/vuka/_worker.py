@@ -37,6 +37,9 @@ from ._live import ComponentSpec
 #: A call's reply: built, or a future of it (an async handler's, on the event loop).
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
+#: How long one read_upload call may take, in seconds.
+READ_TIMEOUT = 60.0
+
 #: The protocol's optional parts this SDK takes, for ready's "caps".
 CAPS = ("update", "resubscribe", "endpoints")
 
@@ -60,6 +63,16 @@ class Worker:
         self.dev = dev
         #: the guards the guard call runs, by name
         self.guards = guards or {}
+        #: the engine's connection, which an event's uploaded files are read over
+        self.conn: Any = None
+
+    def read_upload(self, params: dict[str, Any]) -> Any:
+        """The engine's read_upload: a chunk of an event's uploaded file."""
+        if self.conn is None:
+            from ._uploads import UploadError
+
+            raise UploadError("no_engine", "no engine connection to read the file over")
+        return self.conn.call("read_upload", params, timeout=READ_TIMEOUT)
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -189,7 +202,7 @@ class Worker:
         """Run a handler — wire ``args`` in order, services and the call's
         Context injected — then build its ``reply``: here for a plain
         handler, on the event loop for an ``async def`` one (a future)."""
-        ctx = _di.context_of(call, params, event, dev=self.dev)
+        ctx = _di.context_of(call, params, event, dev=self.dev, read=self.read_upload)
         container = self.container
         if not _aio.is_async(func):
             container.call(spec, inst, func, ctx, args)
