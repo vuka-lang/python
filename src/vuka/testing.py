@@ -219,6 +219,10 @@ class LivePage(_Document):
     events and the patches broadcasts send it. An event method returns
     once the engine answered it, its patch applied; a broadcast's patch
     arrives when it arrives, so wait for it with :meth:`expect`.
+
+    What a reply pushes the page does as the browser's runtime would: a
+    ``navigate`` or ``patch`` moves it (:attr:`path`, :attr:`title`), and
+    the events it fires are kept in :attr:`pushed` as ``(name, detail)``.
     """
 
     def __init__(self, app: TestApp, path: str, *, timeout: float = TIMEOUT):
@@ -256,6 +260,10 @@ class LivePage(_Document):
             self._ws.close()
             raise AssertionError(f"join {path}: {first_msg.get('error') or first_msg}")
         self.html: str = first_msg["html"]
+        #: the document's title: the page's, then each navigation's
+        self.title: str | None = _title_of(first.html)
+        #: the events replies fired in the browser, (name, detail), in order
+        self.pushed: list[tuple[str, Any]] = []
         found = INSTANCE.search(self.html)
         #: the page's live instance: an event's target is "<instance>:<handler>"
         self.instance: str = found.group(1) if found else "c0"
@@ -290,7 +298,7 @@ class LivePage(_Document):
                 with self._cond:
                     self.messages.append(m)
                     if m.get("updates"):
-                        self.html = _markup.apply_updates(self.html, m["updates"])
+                        self.html = _updated(self.html, m["updates"])
                     ref = m.get("ref") or 0
                     if ref:
                         self._replies[ref] = m
@@ -344,7 +352,23 @@ class LivePage(_Document):
         reply = self._wait_reply(ref, f"{event} {target}", timeout)
         if reply.get("type") == "error" or reply.get("error"):
             raise EventError(target, str(reply.get("error", "")), reply)
+        self._follow(reply, timeout)
         return reply
+
+    def _follow(self, reply: dict[str, Any], timeout: float) -> None:
+        """Do what the reply pushed, in order: fire its events (kept in
+        :attr:`pushed`), then move the page."""
+        for js in reply.get("js") or []:
+            for op in js.get("ops") or []:
+                if not (isinstance(op, list) and len(op) == 2 and isinstance(op[1], dict)):
+                    continue
+                name, args = op
+                if name == "dispatch" and args.get("bubbles"):
+                    self.pushed.append((args.get("event"), args.get("detail")))
+                elif name == "navigate":
+                    self.navigate(str(args.get("href")), timeout=timeout)
+                elif name == "patch":
+                    self.patch(str(args.get("href")), timeout=timeout)
 
     def click(self, handler: str, *args: Any, timeout: float = TIMEOUT) -> dict[str, Any]:
         """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``."""
@@ -384,11 +408,27 @@ class LivePage(_Document):
 
     def patch(self, url: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
         """Move the page to another URL of its route (another query, another path parameter), keeping it."""
+        return self._move(url, True, timeout)
+
+    def navigate(self, url: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """Move to another page of the app over the live socket, as an in-app link does."""
+        return self._move(url, False, timeout)
+
+    def _move(self, url: str, patch: bool, timeout: float) -> dict[str, Any]:
+        what = f"{'patch' if patch else 'navigate'} {url}"
         ref = self._next_ref()
-        self._send(navigate_message(ref, url, patch=True))
-        reply = self._wait_reply(ref, f"patch {url}", timeout)
+        self._send(navigate_message(ref, url, patch=patch))
+        reply = self._wait_reply(ref, what, timeout)
         if reply.get("type") == "error" or reply.get("error"):
             raise EventError(url, str(reply.get("error", "")), reply)
+        if reply.get("type") == "redirect":
+            raise AssertionError(f"{what}: the engine answered with a load of {reply.get('url')} (join it: app.join)")
+        self.path = url
+        with self._cond:
+            if found := INSTANCE.search(self.html):
+                self.instance = found.group(1)  # another page's instance, after a navigation
+        if isinstance(reply.get("title"), str) and reply["title"]:
+            self.title = reply["title"]
         return reply
 
     # -- uploads
@@ -479,6 +519,31 @@ class LivePage(_Document):
         """Close the live socket: the engine unmounts the page."""
         self._ws.close()
         self._reader.join(timeout=5)
+
+
+def _updated(html: str, updates: list[dict[str, Any]]) -> str:
+    """``html`` with a patch's updates applied; an update carrying a whole
+    document (a navigation's: the page it moved to) replaces it."""
+    docs = [
+        u
+        for u in updates
+        if str(u.get("html", "")).lstrip()[:9].lower() in ("<!doctype", "<html>")
+        or str(u.get("html", "")).lstrip().lower().startswith("<html ")
+    ]
+    if docs:
+        html = docs[-1]["html"]
+        updates = [u for u in updates if u not in docs]
+    return _markup.apply_updates(html, updates) if updates else html
+
+
+_TITLE = re.compile(r"<title>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+
+
+def _title_of(html: str) -> str | None:
+    import html as _html
+
+    m = _TITLE.search(html)
+    return _html.unescape(m.group(1)) if m else None
 
 
 def _websockets() -> Any:
@@ -598,6 +663,7 @@ class TestApp:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            worker.push = isinstance(caps, list) and "push" in caps
             _config.apply(res.get("config") if isinstance(res, dict) else None)
             # eager singletons, once the app's settings are resolved (vuka.config)
             self._container.start()

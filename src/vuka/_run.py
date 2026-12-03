@@ -602,6 +602,7 @@ class Supervisor:
         # an engine predating caps lists none: replies then carry no topics
         caps = res.get("caps")
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+        self.worker.push = isinstance(caps, list) and "push" in caps
         asked = self.addr or _config.server().get("addr")
         if isinstance(asked, str) and asked.rsplit(":", 1)[-1] == "0":
             # a free port, once bound, is the app's: a restarted engine binds it again

@@ -990,6 +990,48 @@ class Team(vuka.Live):
 A component of your own named `ui.X` (a `components/ui/button.vuka.html`)
 wins over the kit's. `vuka ir -kit` prints every component's props.
 
+## Titles and the document head
+
+`title=` titles the document, a template over the page's `vuka.Url`
+fields; `crumbs=` are its breadcrumbs, each a label or a `(label, href)`
+pair of such templates. They are read from the URL before the page
+mounts — as a Go page's `Title()` and `Crumbs()` are — so a navigation's
+reply retitles the browser's tab, a patch's included. A `title(self)`
+method returning a string, an f-string of `self.<field>`, or a field is
+the same, lowered at startup; anything else is a startup error. Without
+either, the page is titled with the app's name.
+
+```python
+@vuka.live("/rooms/{room}", title="Room {room}", crumbs=[("Rooms", "/rooms"), "{room}"])
+class Room(vuka.Live):
+    room: vuka.Url[str] = ""
+```
+
+A layout reads them as a Go layout does, `{ui.PageTitle(ctx)}` and
+`for _, c := range ui.PageCrumbs(ctx) { <a href={c.Href}>{c.Label}</a> }`.
+`layouts/head.vuka.html` is markup every page's `<head>` holds (no
+`<title>`: the engine writes the page's); or a root layout writes the
+document, `<html lang="sw"><head>…</head><body>…{children}…</body></html>`,
+its `<body>` the layout and its `<head>` and `lang` the document's. An app
+has one head.
+
+## Moving the page from a handler
+
+An event handler, `info` or `update` moves the page once the reply is
+applied — `self.navigate(url, replace=False)` to another page,
+`self.patch(url)` to another URL of its own route — and
+`self.push_event(name, detail)` fires a `CustomEvent` the window hears.
+An event handler's return value is its result, what a push's Success
+reads. A move to a URL a script mustn't load (`javascript:`, `data:`…)
+is dropped, as a Go handler's redirect to one is (the engine logs it in
+development); the call goes on. They need an engine taking the `push` cap.
+
+```python
+def save(self, form: dict, notes: Notes):
+    note = notes.add(form["text"])
+    self.navigate(f"/notes/{note.id}")
+```
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:

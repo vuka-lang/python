@@ -159,6 +159,7 @@ def load_app(
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)
             if by_context:
                 spec._vuka_context = context  # type: ignore[attr-defined]
+            _compile_texts(spec, compile_ir, page)
         _ir.check(spec, spec.ir, page.display, page.header.markup, variables)
         _templates.check(spec, spec.ir, templates, page.display, page.header.markup)
         components[spec.name] = spec
@@ -171,6 +172,7 @@ def load_app(
         previous=previous.layouts if previous is not None else None,
         context=context if by_context else None,
     )
+    document = _layouts.load_head(_layouts.layouts_dir(pages_dir), layouts, getattr(compile_ir, "head", None))
     chains: dict[str, tuple[str, ...]] = {}
     guards: dict[str, _guard.GuardSpec] = {}
     for page in pages:
@@ -205,6 +207,7 @@ def load_app(
             templates=templates.manifest(),
             config=_config.manifest_part(project),
             islands=islands,
+            document=document,
         ),
         layouts=layouts,
         guards=guards,
@@ -228,6 +231,7 @@ def manifest_of(
     errors: dict[str, _errorpages.ErrorPage] | None = None,
     templates: list[dict[str, Any]] | None = None,
     islands: dict[str, str] | None = None,
+    document: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -241,8 +245,6 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
-        if p.spec.title:
-            r["title"] = p.spec.title
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -266,4 +268,18 @@ def manifest_of(
         m["errors"] = _errorpages.manifest(errors)
     if islands is not None:
         m["islands"] = dict(islands)
+    m.update(document or {})
     return m
+
+
+def _compile_texts(spec: ComponentSpec, compile_ir: Compiler, page: _pages.Page) -> None:
+    """The page's title and crumbs compiled (``vuka ir -text``) for its manifest."""
+    texts = spec.texts()
+    if not texts:
+        spec.set_texts([])
+        return
+    compile_texts = getattr(compile_ir, "texts", None)
+    where = f"{page.display}:{spec.source_line}" if spec.source_line else page.display
+    if compile_texts is None:
+        raise VukaError(f"{where}: {spec.name}'s title compiles with vuka ir -text, which this compiler hasn't")
+    spec.set_texts(compile_texts(texts, where))
