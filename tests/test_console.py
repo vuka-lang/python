@@ -465,3 +465,30 @@ def test_compiling_answers_as_the_compiler(tmp_path):
     assert seen == [{"signals": ["x"], "context": "[]", "state": []}]
     with c.compiling(tmp_path, lambda markup, filename, display, **kw: None) as counted:
         assert getattr(counted, "texts", None) is None and getattr(counted, "takes_context", False) is False
+
+
+def test_compiling_keeps_the_compilers_other_calls(tmp_path, monkeypatch):
+    """The startup compile's counting wrapper is still the compiler: its
+    title (texts), head and template-variable support reach load_app."""
+
+    class Compiler:
+        takes_context = True
+
+        def __call__(self, markup, filename, display, **kw):
+            return {"ir": markup}
+
+        def texts(self, templates, display):
+            return [{"lit": t} for t in templates]
+
+        def head(self, source, display):
+            return {"head": None}
+
+    c, _, _ = term(monkeypatch=monkeypatch)
+    (tmp_path / "index.vuka.html").write_text("<p></p>")
+    compiler = Compiler()
+    with c.compiling(tmp_path, compiler) as counted:
+        assert counted("<p></p>", "index.vuka.html", "pages/index.vuka.html") == {"ir": "<p></p>"}
+        assert counted.texts(["Notes"], "x") == [{"lit": "Notes"}]
+        assert counted.head("<head></head>", "x") == {"head": None}
+        assert getattr(counted, "takes_context", False) is True
+        assert getattr(counted, "nothing", None) is None
