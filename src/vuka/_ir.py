@@ -18,6 +18,7 @@ from typing import Any
 
 from ._errors import VukaError, did_you_mean
 from ._live import LIFECYCLE, ComponentSpec
+from ._pages import display_path
 
 
 class CliCompiler:
@@ -26,13 +27,25 @@ class CliCompiler:
     def __init__(self, vuka_bin: str):
         self.vuka_bin = vuka_bin
 
-    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
+    def __call__(
+        self,
+        markup: str,
+        filename: str,
+        display: str,
+        *,
+        layout: bool = False,
+        components: Path | None = None,
+        templates: Path | None = None,
+    ) -> Any:
+        if templates is not None:
+            return self._templates(Path(templates), display)
+        extra = ["-components", str(components)] if components is not None else []
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
+                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), *extra, str(tmp)],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -41,8 +54,12 @@ class CliCompiler:
                 raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
             if r.returncode != 0:
                 out = (r.stderr or r.stdout).replace(str(tmp), display).rstrip()
+                if components is not None:
+                    out = _relative(out, Path(components))
                 if "unknown command" in out.lower():
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
+                elif components is not None and "not defined: -components" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
                 elif layout and "-layout" in out:
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
                 raise VukaError(out)
@@ -50,6 +67,33 @@ class CliCompiler:
                 return json.loads(r.stdout)
             except json.JSONDecodeError as e:
                 raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
+
+    def _templates(self, dir: Path, display: str) -> Any:
+        """Every template component under ``dir``: ``vuka ir -compact -components <dir>``."""
+        try:
+            r = subprocess.run(
+                [self.vuka_bin, "ir", "-compact", "-components", str(dir)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except OSError as e:
+            raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
+        if r.returncode != 0:
+            out = _relative((r.stderr or r.stdout).rstrip(), dir)
+            if "not defined: -components" in out:
+                out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
+            raise VukaError(out)
+        try:
+            return json.loads(r.stdout)
+        except json.JSONDecodeError as e:
+            raise VukaError(f"{display}: vuka ir printed something that isn't component JSON: {e}") from e
+
+
+def _relative(out: str, dir: Path) -> str:
+    """The compiler's output with the components folder's absolute path shown as messages show paths."""
+    return out.replace(str(dir), display_path(dir))
 
 
 # -- reading the IR -------------------------------------------------------
@@ -122,6 +166,13 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    elif t == "call":
+        # a template component: its args and its children read the caller's scope
+        yield ("call", d.get("component"))
+        args = d.get("args")
+        for a in args.values() if isinstance(args, dict) else ():
+            yield from _operand(a, scope)
+        yield from _walk(d.get("children"), scope)
 
 
 # -- checking the IR against the class ------------------------------------
