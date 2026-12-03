@@ -7,6 +7,16 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+### Added
+
+- `@vuka.on_error`: the exceptions the app's code raises while serving
+  (mount, events, endpoints, crons) reach the app's hooks with a
+  `vuka.ErrorContext`, after the call is answered and off its path; a
+  failing hook is logged and dropped (vuka-lang/web#227).
+- `[server] health` and `[server] metrics`: the engine's health endpoint
+  (`/healthz`, readiness and liveness) and Prometheus metrics; the SDK
+  answers the engine's `ping` on the reader thread (vuka-lang/web#227).
+
 ## [0.1.0]
 
 The first release on PyPI.

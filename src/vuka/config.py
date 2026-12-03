@@ -382,6 +382,9 @@ _SERVER_SETTINGS = {
     "headers.csp": "string",
     "headers.hsts": "duration",
     "headers.hsts_subdomains": "bool",
+    # the health endpoint and the metrics (vuka-lang/web#227)
+    "health": "any",
+    "metrics": "any",
 }
 _SERVER_FIELDS.update(_SERVER_SETTINGS)
 

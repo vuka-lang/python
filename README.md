@@ -2157,6 +2157,74 @@ another. `replicas` above 1 without a `relay`, or a `relay` without a
 only the environment variables is enough: the app reads `[server]` when
 any of them is set.
 
+### Health, metrics and error reports
+
+**Health.** The engine answers a load balancer's probe itself, at
+`/healthz` unless `[server] health` moves it (`false` turns it off):
+
+- `GET /healthz` is readiness: `{"status": "ok", "host": {"processes": 1,
+  "answering": 1}}` (200) when the engine serves and your Python process
+  answers its ping within 750ms; `"degraded"` (200) when some of several
+  processes don't; `"down"` (503) when none does. The ping is answered on
+  the process's reader thread, so a process whose workers are all busy
+  still answers: only a process that stopped reading its socket is down.
+- `GET /healthz/live` is liveness: 200 while the engine serves, with no
+  call to Python.
+
+Neither sets a cookie, is cached or logged, or counts in the metrics.
+
+**Metrics.** `[server] metrics` turns on Prometheus metrics (off by
+default): an address of their own keeps them off the public port.
+
+```toml
+[server]
+health  = "/healthz"  # the default; SERVER_HEALTH
+metrics = ":9100"     # served at http://…:9100/metrics; or "/metrics" (true) on the app's port; SERVER_METRICS
+```
+
+The engine counts requests by route pattern and their latency, calls to
+your app by kind (`mount`, `event`, `request`, `cron`…) with their latency
+and errors, each process's calls in flight and the calls waiting for one,
+the page and shared caches' hits and misses, live connections,
+broadcasts and their fan-out, and cron runs — once for the app, however
+many processes serve it. Labels are route patterns (`/items/{id}`), never
+a visitor's path or query. The list: the engine's README, "Health and
+metrics".
+
+**Error reports.** `@vuka.on_error` hands the exceptions your code raises
+while serving — a page's `mount`, an event handler, an endpoint, a cron —
+to a function of yours, for an error tracker:
+
+```python
+import sentry_sdk
+import vuka
+
+
+@vuka.on_error
+def report(exc: BaseException, ctx: vuka.ErrorContext) -> None:
+    with sentry_sdk.new_scope() as scope:
+        scope.set_tag("vuka.kind", ctx.kind)  # mount, event, endpoint, cron, …
+        scope.set_tag("vuka.page", ctx.component or ctx.route)
+        scope.set_user({"id": ctx.visitor_id})
+        sentry_sdk.capture_exception(exc)
+```
+
+- The exception is the one your code raised, its traceback intact.
+  `ctx` holds the call's `kind` and `method`, the page's `component`, the
+  `route` (an endpoint's pattern), the `url`, the `event` or `cron` name,
+  the visitor's id (the engine's digest of the session, never its cookie)
+  and the `call_id` on the process (`pid`).
+- The visitor gets what they get without a hook — the error page, the
+  event's error, the endpoint's 500. The hook runs afterwards on a thread
+  of its own: it never delays or changes a response.
+- `vuka.UserError` (the mistakes the SDK points out on one line),
+  `vuka.Invalid` and a guard's `Redirect` or `Refuse` aren't reported.
+- A hook that raises is logged and its report dropped; what it raised is
+  never reported. Reports arriving faster than the hooks take them are
+  dropped past 1,000 waiting, and the drop logged. Several hooks run in
+  the order they were marked; an `async def` hook runs on the event loop.
+  Each process reports its own calls.
+
 ### Islands: browser components
 
 An island is a browser component placed in a page: the engine renders

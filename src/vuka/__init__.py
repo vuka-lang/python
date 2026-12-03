@@ -88,6 +88,7 @@ from ._identity import (
     users,
 )
 from ._live import Live, live, loads
+from ._onerror import ErrorContext, on_error
 from ._reads import From, query
 from ._routes import url, url_path
 from ._run import publish, run
@@ -100,6 +101,7 @@ __all__ = [
     "Cache",
     "Context",
     "Deferred",
+    "ErrorContext",
     "Form",
     "FormState",
     "From",
@@ -138,6 +140,7 @@ __all__ = [
     "loads",
     "login_failed",
     "login_wait",
+    "on_error",
     "override",
     "patch",
     "post",
