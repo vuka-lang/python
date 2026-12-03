@@ -388,6 +388,8 @@ def module_source(app: dict[str, Any]) -> str:
             d = (sec.get("defaults") or {}).get(name, zero(kind))
             lines.append(f"    {ident(name)}: {KINDS.get(kind, 'object')} = {lit(d)}")
         lines += ["", f"{cls}_section = vuka.config.section({sec['section']!r}, {cls})"]
+    for a in app.get("api") or []:
+        lines += ["", f"vuka.api({a['prefix']!r}, cors={a.get('cors')!r}, token_only={bool(a.get('token_only'))!r})"]
     for g in app.get("guards") or []:
         c = Ctx("guard")
         body = ops(g["do"], c, "    ") or ["    pass"]
