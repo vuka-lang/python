@@ -5,6 +5,7 @@ and a handler's refresh in its result."""
 import asyncio
 import dataclasses
 import json
+import types
 from typing import TypedDict
 
 import pytest
@@ -370,9 +371,6 @@ def test_ctx_is_reserved():
         def ctx() -> dict:
             return {}
 
-    class Spec:
-        name = "Orders"
-        fields = {"ctx": object()}
-
+    spec = types.SimpleNamespace(name="Orders", fields={"ctx": object()})
     with pytest.raises(VukaError, match=r"Orders declares a field ctx.*\(E0394\).*ctx\.user"):
-        _ir.check(Spec(), {"s": [""], "d": []}, "orders.vuka.html", "")
+        _ir.check(spec, {"s": [""], "d": []}, "orders.vuka.html", "")

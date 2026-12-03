@@ -127,7 +127,7 @@ def context_processor(func: Any = None, name: str | None = None, *, personal: bo
         raise VukaError(f"{what}: {vname!r} isn't a template variable's name (letters, digits and _)")
     if vname == CTX:
         raise VukaError(
-            f"{what}: ctx is the engine's template built-in, the signed-in visitor (ctx.user, ctx.can(\"perm\")), "
+            f'{what}: ctx is the engine\'s template built-in, the signed-in visitor (ctx.user, ctx.can("perm")), '
             "so no processor takes its name (E0394); name the processor otherwise — templates read the "
             "signed-in user as ctx.user with no processor"
         )
