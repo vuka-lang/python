@@ -54,6 +54,11 @@ class _State:
 
 state = _State()
 
+# the engine resolves [db] with use()'s URL as the url's default, as
+# settings() does: its reads (vuka.query) open the database the app's
+# handlers open
+_config._defaults_from(SECTION, lambda: {"url": state.default} if state.default else {})
+
 
 def use(url: str) -> None:
     """Declare the app's database, with ``url`` as its default.

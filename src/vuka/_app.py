@@ -8,7 +8,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _identity, _ir, _layouts, _pages, _templates
+from . import (
+    _context,
+    _crons,
+    _di,
+    _endpoints,
+    _errorpages,
+    _guard,
+    _identity,
+    _ir,
+    _layouts,
+    _pages,
+    _reads,
+    _templates,
+)
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -46,7 +59,8 @@ class App:
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
-        presence, bind (an ``on_change`` hook), the kit, deferred groups and caches, when it uses them."""
+        presence, bind (an ``on_change`` hook), the kit, deferred groups, crons and identity, when it uses them.
+        The SDK's own (``CAPS``) take the rest — ``cache`` among them, for :mod:`vuka.cache`."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -73,10 +87,6 @@ class App:
             out.append("crons")
         if _identity.loader is not None:
             out.append("identity")  # with the SDK's "session"
-        if any(p.spec.cache is not None for p in self.pages) or any(
-            e.cache is not None for e in _endpoints.endpoints()
-        ):
-            out.append("cache")
         return out
 
 
@@ -208,6 +218,7 @@ def load_app(
         from .db import auto as _db_auto
 
         _db_auto(project)  # a [db] table in vuka.toml declares the database (vuka.db)
+    _reads.declare([p.spec for p in pages])  # a page's queries (vuka.query) read the database
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()
@@ -302,6 +313,7 @@ def manifest_of(
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
+    m.update(_reads.manifest_part([p.spec for p in pages], None))  # "db", for the pages' queries
     return m
 
 
