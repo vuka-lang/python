@@ -134,7 +134,11 @@ func handle(method string, p req) (any, *protoErr) {
 	for k, v := range p.State {
 		st[k] = v
 	}
-	switch p.Component + "." + method {
+	comp := p.Component
+	if comp == "CachedCounter" { // the counter, its mount kept by the engine's page cache
+		comp = "Counter"
+	}
+	switch comp + "." + method {
 	case "Counter.mount":
 		if _, ok := st["count"]; !ok {
 			st["count"] = 0

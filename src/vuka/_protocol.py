@@ -151,6 +151,8 @@ class Connection:
         self._pool = Pool(workers)
         self.closed = threading.Event()
         self.close_reason: BaseException | None = None
+        #: the caps the engine's ready reply listed (an engine's end); None before it answered
+        self.engine_caps: list[str] | None = None
         self._reader = threading.Thread(target=self._read_loop, name="vuka-reader", daemon=True)
 
     def start(self) -> Connection:

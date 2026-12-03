@@ -42,6 +42,9 @@ signed-in user), :data:`require_user` / :func:`requires` / :func:`requires_any` 
 filled by the method marked :func:`loads`.
 :func:`cron` runs a module function on a schedule, in the engine's scheduler.
 ``Db`` and ``AsyncDb`` (:mod:`vuka.db`) for the app's database.
+:class:`Cache` (``@vuka.live(..., cache=…)``, ``@vuka.get(..., cache=…)``) lets
+the engine answer a page's loads and an endpoint's hits without calling the
+app; :func:`vuka.cache.purge` drops the entries by tag.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers, crons — may be an ``async def``; it runs on the SDK's event loop.
@@ -53,7 +56,8 @@ from typing import Any
 
 from ._context import context_processor, refresh
 from ._crons import cron
-from . import config
+from . import cache, config
+from .cache import Cache
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import Invalid, VukaError
@@ -81,6 +85,7 @@ from ._visitor import Visitor
 
 __all__ = [
     "Bind",
+    "Cache",
     "Context",
     "Deferred",
     "Gate",
@@ -101,6 +106,7 @@ __all__ = [
     "Url",
     "Visitor",
     "VukaError",
+    "cache",
     "context_processor",
     "config",
     "cron",

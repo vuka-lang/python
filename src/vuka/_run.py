@@ -602,6 +602,7 @@ class Supervisor:
             raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
         # an engine predating caps lists none: replies then carry no topics
         caps = res.get("caps")
+        self.conn.engine_caps = list(caps) if isinstance(caps, list) else []  # vuka.cache.purge reads them
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
         self.worker.form_errors = isinstance(caps, list) and "form_errors" in caps
         self.worker.push = isinstance(caps, list) and "push" in caps
