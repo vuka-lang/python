@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
+from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _identity, _ir, _layouts, _pages, _templates
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -71,6 +71,8 @@ class App:
             out.append("deferred")
         if self.crons:
             out.append("crons")
+        if _identity.loader is not None:
+            out.append("identity")  # with the SDK's "session"
         return out
 
 
@@ -206,6 +208,8 @@ def load_app(
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()
     _crons.plan(graph, crons)
+    _identity.plan(graph)
+    _identity.check_app(pages)
     return App(
         name=name,
         pages=pages,
@@ -262,6 +266,8 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
+        if p.spec.auth is not None:
+            r["auth"] = p.spec.auth.manifest()
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -285,6 +291,8 @@ def manifest_of(
         m["errors"] = _errorpages.manifest(errors)
     if islands is not None:
         m["islands"] = dict(islands)
+    if _identity.loader is not None:
+        m["identity"] = _identity.loader.manifest()
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)

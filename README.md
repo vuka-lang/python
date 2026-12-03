@@ -815,9 +815,9 @@ def login(req: vuka.Request, users: Users):
   after. A cookie needs an HTTP response, so it is for endpoints (and
   `mount` in a page's first render); in an event it raises. The live
   pages of the old session reload under the new one.
-- `ctx.user` / `visitor.user` is `None`: the engine has no sign-in for
-  host apps yet, so keep the signed-in user's id in the session, as
-  above. When engine-side identity lands, `user` fills in.
+- `ctx.user` / `visitor.user` is the signed-in user once the app has a
+  `@vuka.users` loader and signs visitors in — see [Users and sign-in](#users-and-sign-in);
+  `None` otherwise.
 - The engine keeps sessions in its memory: they end when it exits and
   aren't shared between engines; one lasts 14 days. An engine predating
   sessions sends no visitor: `ctx.visitor` is then empty, and writing it
@@ -826,6 +826,91 @@ def login(req: vuka.Request, users: Users):
 `vuka.testing` keeps cookies as a browser does (`app.cookies`), so a
 test's `app.get` and `app.join` are one visitor; `app.cookies.clear()`
 makes it a new one.
+
+## Users and sign-in
+
+The engine signs visitors in, as a Go app's auth module does: the app
+gives one loader — the user's id in, the user (or `None`) out, services
+injected — and signs visitors in and out from its handlers. The engine
+keeps the sign-in in the visitor's session, loads the user with the
+loader, and hands it to every call as `ctx.user`.
+
+```python
+@dataclass
+class User:
+    id: str
+    name: str
+    perms: list[str]
+
+@vuka.users(cache="5m")                 # the engine keeps a loaded user 5 minutes
+def load(id: str, db: Database) -> User | None:
+    return db.user(id)
+
+@vuka.post("/login")
+def login(body: dict):
+    email = body["email"]
+    user = DB.by_email(email)
+    if vuka.login_wait(email, user and user.id) is not None:     # throttled: don't check
+        return vuka.Response(303, headers={"Location": "/login?error=throttled"})
+    if user is None or not check_password(body["password"], user.hash):
+        vuka.login_failed(email, user and user.id)               # counted by the engine
+        return vuka.Response(303, headers={"Location": "/login?error=invalid"})
+    vuka.sign_in(user.id, login=email)
+    return vuka.Response(303, headers={"Location": "/"})
+
+@vuka.post("/logout")
+def logout():
+    vuka.sign_out()
+    return vuka.Response(303, headers={"Location": "/"})
+
+@vuka.live("/account", guards=[vuka.require_user])      # checked by the engine
+class Account(vuka.Live):
+    name: str = ""
+
+    def mount(self, ctx: vuka.Context):
+        self.name = ctx.user.name
+
+@vuka.get("/api/orders", auth=vuka.requires("orders.read"))
+def orders(): ...
+```
+
+- The loader takes the id (a `str`) first, then services by annotation,
+  and returns a dataclass or a dict (an `async def` is fine). `ctx.user`
+  is it again — a dataclass the loader is annotated to return is built
+  from its fields — or `None`. `ctx.visitor.user_id`, `.perms`, `.roles`
+  and `.can("orders.read")` read the rest; a user's `perms` and `roles`
+  are its own (attributes or keys), a role's perms come from
+  `@vuka.users(roles={"clerk": ["orders.*"]})`. `orders.*` grants
+  everything under orders, `*` everything.
+- `vuka.sign_in(id)` and `vuka.sign_out()` (or `ctx.visitor.sign_in`)
+  apply when the call returns. A sign-in loads the user, gives the
+  session a new id and cookie (its values kept) and reloads the
+  visitor's other live pages; a sign-out ends the session — sign-in and
+  values — and begins another. Both set a cookie, so they belong in
+  endpoints and a page's first-render `mount`; in an event they raise.
+  Signing in without a loader is a startup error.
+- Gates: `vuka.require_user`, `vuka.requires(*perms)` (all of them) and
+  `vuka.requires_any(*perms)`, one per page among its `guards=` or an
+  endpoint's `auth=`. The engine decides them before the app hears of the
+  request: an anonymous page visit goes to `login` (`"/login"`) with
+  `?next=`, a missing perm is a 403, an API client gets 401. A guard
+  reading `ctx.user` covers the rest (an owner check).
+- The engine loads a user once per request (or keeps it `cache` long);
+  a live page keeps the user it joined with. After changing a user's
+  perms or record, `vuka.refresh_user(id)`: the next request loads it,
+  and its live pages at their next call. Every `live_recheck` (60s) a
+  live page reloads its user, and reloads itself when the user is gone
+  or its perms changed.
+- Failed logins (`vuka.login_failed`) are throttled per login, per
+  account and per client address: 5 per login and 50 per address in
+  15 minutes (`throttle={"per_login", "per_ip", "window"}`); a failed
+  login's answer takes at least `failed_login_time` (300ms). A sign-in
+  of a locked login (`sign_in(id, login=…)`) is answered 429 with
+  `Retry-After` by the engine; `vuka.login_wait` asks first and returns a
+  `vuka.Throttled(retry_after, message)` or `None`.
+
+`vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
+(the loader loads it), `app.sign_out()` signs it out.
 
 ## Settings: vuka.toml
 

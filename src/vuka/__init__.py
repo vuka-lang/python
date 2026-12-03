@@ -31,6 +31,9 @@ request/response endpoints beside the pages: :func:`get`, :func:`post`,
 for a message the next page shows once (read as ``messages``);
 ``errors/404.vuka.html`` (``errors/default.vuka.html``) for error pages.
 :class:`Visitor` (``ctx.visitor``) for the visitor's session, which the engine keeps.
+:func:`users` for the app's user loader, :func:`sign_in` / :func:`sign_out` (``ctx.user`` the
+signed-in user), :data:`require_user` / :func:`requires` / :func:`requires_any` gates,
+:func:`login_failed` / :func:`login_wait` for the login throttle, :func:`refresh_user`.
 :mod:`vuka.config` for the app's ``vuka.toml`` settings.
 :func:`context_processor` for template variables every template reads, and
 :func:`refresh` to recompute them after an event.
@@ -58,6 +61,19 @@ from ._flash import flash
 from ._fields import Bind, Deferred, Presence, State, Stream, Upload, Url, defer
 from ._guard import Redirect, Refuse, guard
 from ._html import Html
+from ._identity import (
+    Gate,
+    Throttled,
+    login_failed,
+    login_wait,
+    refresh_user,
+    require_user,
+    requires,
+    requires_any,
+    sign_in,
+    sign_out,
+    users,
+)
 from ._live import Live, live, loads
 from ._run import publish, run
 from ._uploads import UploadedFile, UploadError
@@ -67,6 +83,7 @@ __all__ = [
     "Bind",
     "Context",
     "Deferred",
+    "Gate",
     "Html",
     "Invalid",
     "Live",
@@ -77,6 +94,7 @@ __all__ = [
     "Response",
     "State",
     "Stream",
+    "Throttled",
     "Upload",
     "UploadError",
     "UploadedFile",
@@ -93,6 +111,8 @@ __all__ = [
     "guard",
     "live",
     "loads",
+    "login_failed",
+    "login_wait",
     "override",
     "patch",
     "post",
@@ -100,8 +120,15 @@ __all__ = [
     "publish",
     "put",
     "refresh",
+    "refresh_user",
+    "require_user",
+    "requires",
+    "requires_any",
     "route",
     "run",
+    "sign_in",
+    "sign_out",
+    "users",
 ]
 
 __version__ = "0.1.0"

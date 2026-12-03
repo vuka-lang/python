@@ -19,6 +19,8 @@ length of a test::
             app.publish("feed", {"id": 1, "text": "hi"})
 
             app.run_cron("sweep")  # an @vuka.cron, run now by the engine
+            app.as_user("7")  # signed in as user 7 (the app's @vuka.users loads it)
+            assert app.get("/account").status == 200
 
 ``app.get`` renders a page over HTTP; ``app.join`` opens the page's live
 socket, as the browser's runtime does, and keeps the page's HTML current
@@ -56,7 +58,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
-from . import _di, _islands, _markup, _run
+from . import _di, _identity, _islands, _markup, _run
 from . import config as _config
 from ._app import load_app
 from ._errors import RemoteError, VukaError
@@ -88,6 +90,11 @@ TIMEOUT = 10.0
 TOKEN = re.compile(r'data-vk-token="([^"]+)"')
 #: A live instance's id.
 INSTANCE = re.compile(r'data-vk-id="(c\d+)"')
+
+#: The endpoint a test app signs its client in and out with (TestApp.as_user):
+#: added to the manifest by vuka.testing only, never by vuka.run, as Go's
+#: authtest honours its test identity in test binaries only.
+SIGN_IN_PATH = "/_vuka_testing/sign-in"
 
 
 class EventError(AssertionError):
@@ -651,6 +658,12 @@ class TestApp:
                 shutil.rmtree(self._tmp, ignore_errors=True)
                 self._tmp = Path(tempfile.mkdtemp(prefix="vkt", dir="/tmp"))
                 sock_path = self._tmp / "host.sock"
+            if _identity.loader is not None:
+                # the test sign-in endpoint (as_user): the app's manifest plus it
+                app.manifest = {
+                    **app.manifest,
+                    "endpoints": [*app.manifest.get("endpoints", []), {"method": "POST", "path": SIGN_IN_PATH}],
+                }
             manifest = self._tmp / "manifest.json"
             manifest.write_text(json.dumps(app.manifest), encoding="utf-8")
             self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -675,7 +688,7 @@ class TestApp:
             self._container = worker.container
             self._conn = Connection(
                 sock,
-                worker.handle,
+                _with_test_sign_in(worker.handle),
                 immediate={"unmount": lambda _p: {}},
                 # a test wants to read what a handler raised: the page gets its text, as in development
                 error_message=lambda e: f"{type(e).__name__}: {e}",
@@ -772,6 +785,37 @@ class TestApp:
         self.cookies.add_cookie_header(req)
         return req.get_header("Cookie")
 
+    def as_user(self, user_id: Any, *, timeout: float = TIMEOUT) -> Self:
+        """Sign this client in as ``user_id``, as a sign-in endpoint would: the engine
+        loads the user with the app's ``@vuka.users`` loader and rotates the session
+        cookie. Returns the app, so a test reads ``app.as_user("7").get("/account")``."""
+        if _identity.loader is None:
+            raise VukaError("vuka.testing: as_user: the app has no @vuka.users loader")
+        self._test_sign({"user": str(user_id)}, timeout)
+        return self
+
+    def sign_out(self, *, timeout: float = TIMEOUT) -> Self:
+        """Sign this client out: its session ends, and a new one begins."""
+        if _identity.loader is None:
+            raise VukaError("vuka.testing: sign_out: the app has no @vuka.users loader")
+        self._test_sign({"sign_out": True}, timeout)
+        return self
+
+    def _test_sign(self, body: dict[str, Any], timeout: float) -> None:
+        req = urllib.request.Request(
+            self.url(SIGN_IN_PATH),
+            data=json.dumps(body).encode(),
+            method="POST",
+            # same-origin, as a browser's form post is (the engine's CSRF check)
+            headers={"Content-Type": "application/json", "Origin": self.url("")},
+        )
+        try:
+            with self._opener.open(req, timeout=timeout) as r:
+                r.read()
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace") if e.fp is not None else ""
+            raise VukaError(f"vuka.testing: signing in: {e.code} {msg}") from None
+
     def join(self, path: str, *, timeout: float = TIMEOUT) -> LivePage:
         """Render ``path`` and join its live socket: a page the test drives with events."""
         live = LivePage(self, path, timeout=timeout)
@@ -808,6 +852,20 @@ class TestApp:
             self._conn.call("run_cron", {"name": name}, timeout=timeout)
         except RemoteError as e:
             raise CronError(name, e.code, e.message) from None
+
+
+def _with_test_sign_in(handle: Any) -> Any:
+    """``handle`` answering the test sign-in endpoint (TestApp.as_user) itself."""
+
+    def wrapped(method: str, params: Any) -> Any:
+        if method == "request" and isinstance(params, dict) and params.get("endpoint") == SIGN_IN_PATH:
+            body = (params.get("body") or {}).get("data") or {}
+            if body.get("sign_out"):
+                return {"status": 204, "session": {"sign_out": True}}
+            return {"status": 204, "session": {"sign_in": {"user": str(body.get("user"))}}}
+        return handle(method, params)
+
+    return wrapped
 
 
 def _locate(path: Path) -> tuple[Path, Path]:
