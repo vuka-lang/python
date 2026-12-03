@@ -1,0 +1,70 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "src/**", "scripts/gopins/**", "tests/test_docs.py", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["docs/**", "src/**", "scripts/gopins/**", "tests/test_docs.py", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # lastUpdated reads git history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scripts/gopins/go.mod
+          cache-dependency-path: scripts/gopins/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: pip install -e '.[test]'
+      # the compiler the wheels bundle, so every sample builds as an app
+      - name: vuka compiler
+        working-directory: scripts/gopins
+        run: go build -trimpath -o "$RUNNER_TEMP/bin/" github.com/vuka-lang/vuka/cmd/vuka/v2
+      - name: docs samples and links
+        env:
+          VUKA_BIN: ${{ runner.temp }}/bin/vuka
+        run: pytest tests/test_docs.py -rs
+      - name: site
+        working-directory: docs
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
