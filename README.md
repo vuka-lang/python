@@ -143,6 +143,7 @@ def sweep(sessions: Sessions): ...
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
+vuka.cache.remember("fx", fetch, ttl="5m")  # a value every worker shares (see The shared cache)
 vuka.run()                         # serve the app
 
 @vuka.provide                      # a service, injected by annotation (see Services)
@@ -779,6 +780,46 @@ def save(self, product: dict, catalog: Catalog):
 `vuka.cache.purge` waits for the engine's reply and returns how many
 entries it dropped; from a handler it is sent without waiting, as
 `vuka.publish` is, and returns `None`.
+
+## The shared cache
+
+A module-level dict is one process's: with several worker processes each
+computes its own copy, and a restart loses it. `vuka.cache` keeps the
+app's own values in the engine's memory instead, one cache for every
+thread and process of the app — from pages, events, endpoints, crons and
+your own threads:
+
+```python
+vuka.cache.set("fx:rates", rates, ttl="5m", tags=["rates"])
+rates = vuka.cache.get("fx:rates", default={})
+vuka.cache.delete("fx:rates")
+
+rates = vuka.cache.remember("fx:rates", fetch_rates, ttl="5m")
+
+@vuka.cache.memo(ttl="10m", tags=["rates"])
+def exchange_rate(base: str, quote: str) -> float: ...
+```
+
+- `remember` runs `fetch_rates` only when the key is missing, and once:
+  of the callers missing it at once — any thread, any process — one runs
+  it and the others wait for its value. If it raises, nothing is kept.
+- `@vuka.cache.memo` keys a function's result on its arguments, which must
+  be JSON (`f(1)` and `f(x=1)` are one call). An `async def` is memoized
+  as one.
+- Values are JSON — str, int, float, bool, None, lists, dicts with string
+  keys — and every get is a copy: a tuple comes back a list, and no two
+  callers share an object.
+- `ttl` is seconds or a duration; without one a value lives until it is
+  deleted, purged or evicted (the engine bounds the cache and drops the
+  least recently used values past it). Tags are the page cache's:
+  `vuka.cache.purge("rates")` and `vuka.publish("rates", …)` drop the
+  values tagged `rates` too, and `vuka.cache.purge()` drops every value.
+- In an `async def`, await `vuka.cache.aget`, `aset`, `adelete` and
+  `aremember`; the plain calls would block the event loop and refuse to.
+- The cache lives in the engine's memory: restarting the engine drops it,
+  and two engines (replicas) don't share it. Development keeps it as
+  production does. In one process a dict is faster; the shared cache pays
+  when the value is costly and the app runs more than one process.
 
 ## Flash messages and error pages
 
