@@ -662,6 +662,7 @@ class TestApp:
             except RemoteError as e:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
+            self._conn.engine_caps = list(caps) if isinstance(caps, list) else []  # vuka.cache.purge reads them
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
             worker.form_errors = isinstance(caps, list) and "form_errors" in caps
             worker.push = isinstance(caps, list) and "push" in caps

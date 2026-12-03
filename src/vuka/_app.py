@@ -44,7 +44,7 @@ class App:
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
-        presence, bind (an ``on_change`` hook), the kit and deferred groups, when it uses them."""
+        presence, bind (an ``on_change`` hook), the kit, deferred groups and caches, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -67,6 +67,10 @@ class App:
             out.append("kit")
         if any(p.spec.loaders for p in self.pages):
             out.append("deferred")
+        if any(p.spec.cache is not None for p in self.pages) or any(
+            e.cache is not None for e in _endpoints.endpoints()
+        ):
+            out.append("cache")
         return out
 
 
@@ -247,6 +251,8 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
+        if (c := p.spec.cache_manifest()) is not None:
+            r["cache"] = c
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,

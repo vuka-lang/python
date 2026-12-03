@@ -100,7 +100,7 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 ## The surface
 
 ```python
-@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())
+@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), cache=None)
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
@@ -125,6 +125,7 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
+vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
 vuka.run()                         # serve the app
 
 @vuka.provide                      # a service, injected by annotation (see Services)
@@ -647,6 +648,65 @@ nearest name. The manifest carries the compiled components in
 `templates`; there is nothing to import or register in Python. In
 `--dev`, saving a component recompiles it and the pages calling it, as
 saving a page does.
+
+## The page cache
+
+A page most visitors see the same way — a catalogue, an article, a
+landing page — doesn't need the app for every load. Give it a cache, and
+the engine keeps its mount and answers later loads from it without
+calling Python; a GET endpoint the same way:
+
+```python
+@vuka.live("/products", cache=vuka.Cache(ttl="60s", tags=["products"]))
+class Products(vuka.Live):
+    category: vuka.Url[str] = "all"
+    items: list = []
+
+    def mount(self, catalog: Catalog):
+        self.items = catalog.list(self.category)
+
+
+@vuka.get("/api/products", cache=vuka.Cache(ttl="5m", tags=["products"]))
+def products(catalog: Catalog):
+    return catalog.list("all")
+```
+
+An entry lives for its `ttl` (seconds, or `"500ms"`, `"60s"`, `"5m"`,
+`"1h"`), until `vuka.cache.purge("products")` drops the entries tagged
+`products` (`vuka.cache.purge()` drops every one), or until a
+`vuka.publish` on a topic one of its tags names — so a tag that is also a
+topic stays fresh with no purge of its own:
+
+```python
+def save(self, product: dict, catalog: Catalog):
+    catalog.save(product)
+    vuka.cache.purge("products")
+```
+
+- A page is kept per route and the values its URL binds: `/products?category=books`
+  and `/products?category=toys` are two entries; a query parameter the
+  page binds no field from (`?utm_source=…`) is the same entry.
+- Every load still renders: the visitor's flash messages, the CSRF token
+  and the live token are never cached into a page. The cached mount also
+  serves the page's live join; Python first hears of the page at its first
+  event, with the state the engine holds.
+- A page is kept per visitor when it is personal: `personal=True`, or its
+  `mount` reads `ctx.visitor` / `ctx.user` (or takes a `vuka.Visitor`), or
+  it reads a personal template variable. A mount reaching the visitor
+  another way — a provider reading it — needs `personal=True`. An endpoint
+  the same: one taking a `vuka.Visitor`, or reading `req.visitor`, is kept
+  per visitor.
+- Nothing that is one visitor's moment is kept: a mount that flashes or
+  writes the session, an endpoint response other than a plain 200 (another
+  status, a `Vary` header, `Cache-Control: no-store` or `private`).
+- A cached endpoint answers with an `ETag` and `Cache-Control: no-cache`,
+  and a 304 when the browser's copy is current.
+- Guards still run on every load. The entries are in the engine's memory:
+  restarting it drops them, and development (`--dev`) keeps none.
+
+`vuka.cache.purge` waits for the engine's reply and returns how many
+entries it dropped; from a handler it is sent without waiting, as
+`vuka.publish` is, and returns `None`.
 
 ## Flash messages and error pages
 

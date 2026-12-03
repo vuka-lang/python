@@ -37,6 +37,9 @@ for a message the next page shows once (read as ``messages``);
 :class:`Invalid` for a form's field errors.
 :class:`Deferred` fields (and :func:`defer`) load after the page renders,
 filled by the method marked :func:`loads`.
+:class:`Cache` (``@vuka.live(..., cache=…)``, ``@vuka.get(..., cache=…)``) lets
+the engine answer a page's loads and an endpoint's hits without calling the
+app; :func:`vuka.cache.purge` drops the entries by tag.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -47,7 +50,8 @@ from __future__ import annotations
 from typing import Any
 
 from ._context import context_processor, refresh
-from . import config
+from . import cache, config
+from .cache import Cache
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import Invalid, VukaError
@@ -62,6 +66,7 @@ from ._visitor import Visitor
 
 __all__ = [
     "Bind",
+    "Cache",
     "Context",
     "Deferred",
     "Html",
@@ -80,6 +85,7 @@ __all__ = [
     "Url",
     "Visitor",
     "VukaError",
+    "cache",
     "context_processor",
     "config",
     "defer",
