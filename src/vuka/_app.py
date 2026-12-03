@@ -8,7 +8,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _identity, _ir, _layouts, _pages, _templates
+from . import (
+    _context,
+    _crons,
+    _di,
+    _endpoints,
+    _errorpages,
+    _guard,
+    _identity,
+    _ir,
+    _layouts,
+    _pages,
+    _reads,
+    _templates,
+)
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -205,6 +218,7 @@ def load_app(
         from .db import auto as _db_auto
 
         _db_auto(project)  # a [db] table in vuka.toml declares the database (vuka.db)
+    _reads.declare([p.spec for p in pages])  # a page's queries (vuka.query) read the database
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()
@@ -299,6 +313,7 @@ def manifest_of(
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
+    m.update(_reads.manifest_part([p.spec for p in pages], None))  # "db", for the pages' queries
     return m
 
 
