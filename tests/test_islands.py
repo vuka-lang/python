@@ -149,7 +149,7 @@ def test_ir_reads_an_island():
     assert list(_ir.events(tree)) == ["pick"]
     assert sorted(map(tuple, _ir.paths(tree))) == [("count",), ("note",)]
     spec = ComponentSpec.__new__(ComponentSpec)
-    field = types.SimpleNamespace(kind="int", upload=None)
+    field = types.SimpleNamespace(kind="int", upload=None, group=None)
     spec.name, spec.events, spec.fields, spec.signals = "Index", {"pick"}, {"count": field}, {}
     with pytest.raises(VukaError, match="the markup reads note, but note isn't a field of Index"):
         _ir.check(spec, tree, "pages/index.vuka.html", "<Counter/>")

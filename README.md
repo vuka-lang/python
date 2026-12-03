@@ -116,6 +116,10 @@ class Page(vuka.Live):
     def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
     def add(self, n: int): ...     # an event: a public method
 
+    rows: vuka.Deferred[list] = []     # loaded after the page renders (Deferred loading)
+    @vuka.loads("rows")                # the group's loader: never an event
+    async def load_rows(self): ...
+
 @vuka.guard                        # a check before a page mounts
 def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(code, msg)
 
@@ -595,6 +599,20 @@ renders.
 ```html
 <!-- pages/index.vuka.html -->
 <script lang="python">
+
+## Deferred loading
+
+A page can go out before its slow data is ready: a report's totals, a
+feed, a count from another service. Mark those fields deferred, give
+their group a loader, and wrap the markup reading them in `<ui.Await>`
+or `<ui.Suspense>`. The page renders at once with the fallback; once its
+live socket joins, the engine asks for each group and patches the
+content in as each loader returns — a fast group doesn't wait for a slow
+one.
+
+```python
+from typing import Annotated
+
 import vuka
 
 
@@ -1074,6 +1092,81 @@ Returning `vuka.Invalid(...)` is the same. Only a form's submit handler
 takes field errors; from any other handler (or with an engine without the
 `form_errors` cap) it fails the call with code `invalid`.
 
+class Dashboard(vuka.Live):
+    title: str = "Orders"
+    orders: vuka.Deferred[list] = []                    # the group "orders"
+    total: Annotated[int, vuka.defer("orders")] = 0     # loads with "orders" too
+    comments: vuka.Deferred[list] = []                  # the group "comments"
+
+    @vuka.loads("orders")
+    async def load_orders(self, shop: Shop):            # services injected, as in handlers
+        self.orders = await shop.recent(10)
+        self.total = len(self.orders)
+
+    @vuka.loads("comments", when="visible")
+    def load_comments(self, posts: Posts):
+        self.comments = posts.comments()
+```
+
+```html
+<ui.Await key="orders">
+  <slot:pending><p>Loading orders…</p></slot:pending>
+  <slot:error let={err}><p role="alert">Orders are unavailable: {err}</p></slot:error>
+  <p>{total} orders</p>
+  <ul>
+    for _, o := range orders {
+      <li key={o.id}>{o.number}</li>
+    }
+  </ul>
+</ui.Await>
+```
+
+- **`vuka.Deferred[T]`** defers a field into the group of its own name;
+  `Annotated[T, vuka.defer("group")]` names the group, so several fields
+  load together. A deferred field is ordinary state: until its group has
+  loaded it holds its default. It can't also be `vuka.Url` (bound before
+  the first render). Group names are identifiers.
+- **`@vuka.loads("group")`** marks the group's loader: a `def` or an
+  `async def` taking provided services and `vuka.Context`
+  (`ctx.call == "load"`), no arguments from the page; it is never an
+  event. It runs on an instance built from the page's state, like an
+  event, so it reads what `mount` set and what the URL bound. **Only the
+  group's fields are taken** from it: anything else it changes is
+  dropped.
+- **Loads run side by side.** A page's loads run beside each other and
+  beside its events, not queued behind them (the engine applies their
+  results in order). An `async def` loader holds no worker while it
+  awaits; a slow plain `def` loader holds one.
+- **Errors.** A loader that raises fails its group only: the await's
+  `<slot:error>` shows, with `let={err}` naming the error's message (the
+  exception's text in development, `internal error` otherwise, as for
+  events). The rest of the page goes on loading and taking events.
+- **`<ui.Await key="group">`** shows one group: `<slot:pending>` while it
+  loads, `<slot:error>` once its loader failed, the rest once it loaded.
+  Both slots are optional.
+- **`<ui.Suspense>`** waits for several: `<ui.Suspense for={orders,
+  comments}>` names deferred fields and waits for their groups; without
+  `for` it waits for the groups of the deferred fields its content reads.
+  Its slots are `<slot:fallback>` and `<slot:error>`.
+- **Timings.** Both take `wait`, `delay` and `minShow` (`wait="200ms"
+  delay="150ms" minShow="400ms"`): `wait` holds the first render up to
+  that long for the loaders, so a quick one never shows its fallback;
+  `delay` (default 150ms) keeps the fallback invisible that long, so a
+  fast load never flashes it (`delay="0s"` shows it at once); `minShow`
+  keeps a fallback that did show for at least that long.
+- **`when="visible"`** loads the group only once its fallback scrolls
+  near the viewport — for sections far below the fold that many visits
+  never reach. The engine marks the fallback; nothing else to write.
+  The default, `when="mount"`, loads once the page's live socket joins.
+- **Mistakes are startup errors**, naming the class or the template's
+  file and line: a group with no loader, a loader for a group no field
+  defers, two loaders of one group, a deferred `Url` field, an
+  `<ui.Await key>` naming no group, a `<ui.Suspense for>` naming a field
+  that isn't deferred.
+
+An app deferring fields declares the `deferred` cap in `ready`; an app
+deferring none sends the manifest an older engine knows.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
@@ -1361,7 +1454,7 @@ process restarts (edit the script to restart it). `--dev` stays in
 
 ### How calls run
 
-The host holds nothing between calls: each `mount`, `update`, event or `info` builds
+The host holds nothing between calls: each `mount`, `update`, event, `info` or load builds
 a fresh instance from the state the engine sends, runs your method, and
 sends the fields back as the new state. The calls run on a pool of
 worker threads (next section). Services built per thread (`scope="worker"`)
@@ -1379,7 +1472,8 @@ Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
 - **Ordering.** Calls of one session — one live page — never run at the
   same time and run in the order they arrived, so an event always sees the
   state the previous call left. Calls of different sessions run side by
-  side. A page's `mount` is its session's first call.
+  side. A page's `mount` is its session's first call. A deferred group's
+  load is the exception: it runs beside its session's calls.
 - **Workers wake when calls stall.** One worker takes every call while
   calls finish promptly; when calls are queued and none has finished for
   0.5ms (the running ones are waiting on a database, an HTTP call, a

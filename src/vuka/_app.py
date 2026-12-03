@@ -44,7 +44,7 @@ class App:
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
-        presence, bind (an ``on_change`` hook) and the kit, when it uses them."""
+        presence, bind (an ``on_change`` hook), the kit and deferred groups, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -65,6 +65,8 @@ class App:
             out.append("bind")
         if _ir.uses_kit([p.spec.ir for p in self.pages] + [lay.ir for lay in self.layouts.values()]):
             out.append("kit")
+        if any(p.spec.loaders for p in self.pages):
+            out.append("deferred")
         return out
 
 

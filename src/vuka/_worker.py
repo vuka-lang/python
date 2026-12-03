@@ -30,6 +30,12 @@ container (``vuka._di``) maps the wire arguments and injects the rest.
 The call's visitor (``ctx.visitor``) rides its Context; what the handler
 wrote of the session is the reply's ``"session"`` (``vuka._visitor``).
 
+A ``load`` call runs a deferred group's loader (``@vuka.loads``) on an
+instance built from the state sent and replies with the whole state; the
+engine takes only the group's fields from it. Loads aren't ordered behind
+their session's calls (``_protocol``): they run beside its events and each
+other, as Go's loaders run on copies of the page.
+
 An ``async def`` handler (endpoint, guard) runs on the event loop
 (``vuka._aio``): the call's synchronous part — the page found, its instance
 built — runs here, and the call answers a future the connection replies
@@ -111,6 +117,8 @@ class Worker:
             return _flash.run(lambda: self.update(params))
         if method == "change":
             return _flash.run(lambda: self.change(params))
+        if method == "load":
+            return self.load(params)
         if method == "unmount":
             return {}
         if method == "request":
@@ -226,6 +234,17 @@ class Worker:
             lambda: self._result(spec, inst, state),
             [list(changed)],
         )
+
+    def load(self, params: dict[str, Any]) -> Reply:
+        """A deferred group loaded: its loader run on the state sent, the whole
+        state replied (the engine takes the group's fields from it)."""
+        spec = self._spec(params)
+        group = params.get("group")
+        if not isinstance(group, str):
+            raise HandlerError("bad_params", "group must be a string")
+        loader = spec.loader(group)
+        inst = self._new(spec, self._state(params), "load")
+        return self._call(spec, inst, loader.func, "load", params, lambda: {"state": spec.dump(inst)})
 
     def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""

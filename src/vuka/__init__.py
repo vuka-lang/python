@@ -35,6 +35,8 @@ for a message the next page shows once (read as ``messages``);
 :func:`context_processor` for template variables every template reads, and
 :func:`refresh` to recompute them after an event.
 :class:`Invalid` for a form's field errors.
+:class:`Deferred` fields (and :func:`defer`) load after the page renders,
+filled by the method marked :func:`loads`.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -50,10 +52,10 @@ from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import Invalid, VukaError
 from ._flash import flash
-from ._fields import Bind, Presence, State, Stream, Upload, Url
+from ._fields import Bind, Deferred, Presence, State, Stream, Upload, Url, defer
 from ._guard import Redirect, Refuse, guard
 from ._html import Html
-from ._live import Live, live
+from ._live import Live, live, loads
 from ._run import publish, run
 from ._uploads import UploadedFile, UploadError
 from ._visitor import Visitor
@@ -61,6 +63,7 @@ from ._visitor import Visitor
 __all__ = [
     "Bind",
     "Context",
+    "Deferred",
     "Html",
     "Invalid",
     "Live",
@@ -79,11 +82,13 @@ __all__ = [
     "VukaError",
     "context_processor",
     "config",
+    "defer",
     "delete",
     "flash",
     "get",
     "guard",
     "live",
+    "loads",
     "override",
     "patch",
     "post",

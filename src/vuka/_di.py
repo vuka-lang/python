@@ -86,8 +86,9 @@ class Context:
     ``session`` is the page's live session id, ``url`` its URL and
     ``params`` its path parameters (as the engine sent them for this call;
     absent ones are ``None`` / empty). ``call`` is ``"mount"``, ``"event"``,
-    ``"info"``, ``"update"``, ``"change"`` (``on_change``) or, in a context processor, ``"context"`` (no
-    ``session``: a processor runs for a render, not an instance); ``event`` the event's name on an event call,
+    ``"info"``, ``"update"``, ``"change"`` (``on_change``), ``"load"`` (a deferred group's loader) or, in a
+    context processor, ``"context"`` (no ``session``: a processor runs for a render, not an instance); ``event``
+    the event's name on an event call,
     else ``None``. ``dev`` is whether the app runs in development.
 
     ``visitor`` is the browser the call is for (:class:`vuka.Visitor`):
@@ -418,6 +419,8 @@ class Graph:
                     g.plan(spec, spec.method(name))
             for ev in spec.events.values():
                 g.plan(spec, ev.func)
+            for ld in spec.loaders.values():
+                g.plan(spec, ld.func)
         return g
 
     def _missing(self, tp: Any) -> str:
@@ -532,6 +535,8 @@ class Graph:
             "presence_diff": "presence_diff(self, topic, joins, leaves)",
             "on_change": "on_change(self, changed)",
         }.get(name)
+        if hasattr(func, "__vuka_loads__"):
+            hook, name = f"{name}(self) (a loader takes no arguments from the page)", "load"
         if hook is not None:
             n = {"info": 2, "presence_diff": 3, "on_change": 1}.get(name, 0)
             positional = [p for p in wire if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
