@@ -69,7 +69,7 @@ jobs:
         run: |
           env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" -m pytest -rs | tee pytest.log
           # the end-to-end test must run on the bundled binaries, not skip
-          if grep -q "SKIPPED.*test_e2e" pytest.log; then
+          if grep -qE "SKIPPED.*tests/test_e2e\.py:" pytest.log; then
             echo "the end-to-end test was skipped: the wheel's binaries weren't found"
             exit 1
           fi
