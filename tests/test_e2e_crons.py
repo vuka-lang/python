@@ -15,9 +15,9 @@ import textwrap
 import time
 
 import pytest
+from test_e2e import pytestmark  # noqa: F401 — the same skip
 
 import vuka.testing
-from test_e2e import pytestmark  # noqa: F401 — the same skip
 
 JOBS = """
 import asyncio
