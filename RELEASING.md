@@ -44,9 +44,20 @@ Do these once, before the first release.
 ## Each release
 
 1. **Check the pinned binaries.** The wheels bundle the engine and the
-   compiler at the versions in `scripts/gopins/go.mod`. Move the pins if
-   the release needs newer ones (the docs' "Building the wheels from source", docs/guide/deploying.md), and let
-   the wheels workflow pass on that pull request.
+   compiler at the versions in `scripts/gopins/go.mod`. A release pins
+   them at a vuka release, never `@main` (0.1.0: v2.27.0). Move the pins
+   when the release needs newer ones (the docs' "Building the wheels from
+   source", docs/guide/deploying.md), with `GO_RELEASE` in
+   `src/vuka/_run.py` (the no-binaries message names it) and the
+   `go install` lines of the README and the docs:
+
+   ```console
+   $ cd scripts/gopins
+   $ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0
+   $ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
+   ```
+
+   Let the wheels workflow pass on that pull request.
 
 2. **Set the version and the changelog** in a pull request:
    - `__version__` in `src/vuka/__init__.py` (`0.1.0` for the first

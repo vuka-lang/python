@@ -7,7 +7,7 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-04
 
 The first release on PyPI.
 
@@ -33,6 +33,10 @@ The first release on PyPI.
 - Page titles, crumbs and the document head; `navigate`, `patch` and
   `push_event` from handlers.
 - Flash messages and `errors/` error pages.
+- `ctx` in markup: `{ctx.user.name}`, `if ctx.user` and `ctx.can("perm")`,
+  answered by the engine with no Python call.
+- Named routes: `name=` on pages and endpoints, `vuka.url(...)` and
+  `route(...)` links, moves by name.
 
 ### Application structure
 
@@ -42,6 +46,8 @@ The first release on PyPI.
 - `@vuka.context_processor` and `vuka.refresh`: template variables for every
   page, layout and component.
 - Endpoints: `@vuka.get`, `post`, `put`, `patch` and `delete` beside the pages.
+- APIs: `vuka.api` token-only prefixes, bearer tokens with `vuka.tokens`, JWTs,
+  and `vuka.CORS`.
 - Dependency injection: `@vuka.provide`, `vuka.Context`, `vuka.override`.
 - Crons: `@vuka.cron`.
 - `async def` handlers, endpoints, guards and providers.
@@ -63,6 +69,10 @@ The first release on PyPI.
   pages the engine fills from the database itself, with no Python call.
 - `vuka.toml` settings: `vuka.config`, `[server]`, `--config` and
   `--config-dump`.
+- Production settings in `[server]`: `trusted_proxies`, `compression`,
+  `max_body` and response `headers`.
+- Several replicas of one app behind a load balancer: `[server]` `relay`,
+  `live_key` and `replicas`.
 
 ### Frontend
 
