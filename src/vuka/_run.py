@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _build, _css, _di, _islands
+from . import _aio, _build, _css, _di, _islands, _procs
 from . import config as _config
 from ._app import App, load_app
 from ._console import Console
@@ -191,6 +191,7 @@ def run(
     dev: bool | None = None,
     name: str | None = None,
     workers: int | None = None,
+    processes: int | str | None = None,
 ) -> None:
     """Serve the app: every page under ``pages/`` (beside the script), live.
 
@@ -202,13 +203,18 @@ def run(
     the script's folder name); ``workers`` is how many threads run the
     page calls (``$VUKA_WORKERS``, default ``min(8, cpu count)``): calls of
     one session run one at a time in arrival order, calls of different
-    sessions side by side. Startup problems print with their file and
-    line and exit with status 1 (in development the app waits for a fix
-    instead); Ctrl-C stops the engine and returns.
+    sessions side by side; ``processes`` is how many processes serve the
+    app's calls (``$VUKA_PROCESSES``, default 1; ``"auto"``: one per core),
+    which the engine schedules as one pool — module-level state, singleton
+    services and threads are then per process (see :mod:`vuka._procs`).
+    Startup problems print with their file and line and exit with status 1
+    (in development the app waits for a fix instead); Ctrl-C stops the
+    engine and returns.
 
-    Without ``addr`` and ``workers`` (and ``$VUKA_ADDR``, ``$VUKA_WORKERS``),
-    ``[server]`` of the app's ``vuka.toml`` sets them, through the same layers
-    as any setting (``SERVER_ADDR``, ``SERVER_WORKERS``; see
+    Without ``addr``, ``workers`` and ``processes`` (and ``$VUKA_ADDR``,
+    ``$VUKA_WORKERS``, ``$VUKA_PROCESSES``), ``[server]`` of the app's
+    ``vuka.toml`` sets them, through the same layers as any setting
+    (``SERVER_ADDR``, ``SERVER_WORKERS``, ``SERVER_PROCESSES``; see
     :mod:`vuka.config`). ``python app.py --config-dump`` prints every
     setting, its value and where it came from, and exits.
     """
@@ -233,6 +239,7 @@ def run(
         return
     try:
         n_workers = resolve_workers(workers)
+        asked = _procs.resolve(processes)
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
         prebuilt = None if dev else _build.prebuilt(base, pages_dir)
     except VukaError as e:
@@ -300,6 +307,8 @@ def run(
     sup = Supervisor(
         app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers, console=console, workers_given=workers_given
     )
+    sup.processes = asked
+    sup.processes_hint = asked is None and _procs.configured(_config.files(base))
     code = sup.run()
     if code == REEXEC:
         if sup.pinned:
@@ -427,6 +436,11 @@ class Supervisor:
         self._tmp: Path | None = None
         self._gen = 0
         self._services_started = False
+        #: the processes asked for (vuka.run, $VUKA_PROCESSES); None: [server] processes, else 1
+        self.processes: int | str | None = None
+        #: whether the config may ask for processes: the spawner is forked in case
+        self.processes_hint = False
+        self._procs: _procs.Processes | None = None
 
     def _error_message(self, e: BaseException) -> str:
         # what the engine shows the page for a raising handler: the exception
@@ -447,6 +461,7 @@ class Supervisor:
             self.worker.container.close()
 
     def _serve(self) -> int:
+        self._procs = self._spawner()  # before this process starts a thread
         tmp = Path(tempfile.mkdtemp(prefix="vk"))
         sock_path = tmp / "host.sock"
         if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
@@ -475,8 +490,11 @@ class Supervisor:
                         self._stop()
                         raise
                 self.console.serving(self.app.name, served, len(self.app.pages))
+                self._grow(listener)
                 rc = self._wait(listener, sock_path)
                 _set_conn(None)
+                if self._procs is not None:
+                    self._procs.pause()  # the next engine's first connection is this process's
                 if time.monotonic() - started > HEALTHY:
                     restarts = 0
                 if restarts >= MAX_RESTARTS:
@@ -515,6 +533,8 @@ class Supervisor:
             return 1
         finally:
             _set_conn(None)
+            if self._procs is not None:
+                self._procs.close()
             for s, old in old_signals.items():
                 signal.signal(s, old)
             listener.close()
@@ -527,6 +547,78 @@ class Supervisor:
                 tmp.rmdir()
             except OSError:
                 pass
+
+    def _spawner(self) -> _procs.Processes | None:
+        """The worker processes' spawner, forked now when the app may run as
+        several processes (asked for, or the config may ask): None otherwise,
+        and under --dev or where processes can't be forked (with a note)."""
+        asked = self.processes
+        if asked is None and not self.processes_hint:
+            return None
+        if asked is not None and _procs.count(asked) <= 1:
+            return None
+        if self.dev:
+            if asked is not None:
+                print(
+                    f"vuka: processes={asked} runs as one process under --dev (the dev loop reloads code in place)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            self.processes_hint = False
+            self.processes = None
+            return None
+        if not _procs.supported():
+            print(
+                "vuka: several processes need os.fork and socket.send_fds: serving from one",
+                file=sys.stderr,
+                flush=True,
+            )
+            self.processes_hint = False
+            self.processes = None
+            return None
+        serve = _procs.worker_serve(
+            self.app,
+            dev=self.dev,
+            threads=self.workers,
+            threads_given=self.workers_given,
+            error_message=self._error_message,
+        )
+        return _procs.Processes(serve).fork()
+
+    def _grow(self, listener: socket.socket) -> None:
+        """Once the engine is ready: the worker processes running and the
+        engine asked for their connections (the processes call)."""
+        if self._procs is None or self.conn is None:
+            return
+        asked = self.processes
+        if asked is None:
+            raw = _config.server().get("processes")
+            try:
+                asked = _procs.parse(raw, "[server] processes") if raw is not None else 1
+            except VukaError as e:
+                print(f"vuka: {e}; serving from one process", file=sys.stderr, flush=True)
+                asked = 1
+        n = _procs.count(asked)
+        if n <= 1:
+            self._procs.close()
+            self._procs = None
+            return
+        self._procs.run(n - 1)
+        self._procs.accept(listener)
+        try:
+            self.conn.call("processes", {"count": n, "concurrency": self.workers}, timeout=READY_TIMEOUT)
+        except RemoteError as e:
+            if e.code != "unknown_method":
+                raise VukaError(f"processes: {e.message}") from None
+            print(
+                "vuka: this engine predates serving from several processes: serving from one",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._procs.close()
+            self._procs = None
+            return
+        self.console.say(f"vuka: serving from {n} processes")
 
     def _write_manifest(self, app: App) -> Path:
         """The app's manifest in a file of its own: an engine reads the one it was started with."""
