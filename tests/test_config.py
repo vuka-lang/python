@@ -165,6 +165,7 @@ def test_manifest_part(tmp_path, monkeypatch):
             "fields": {
                 "addr": "string",
                 "workers": "int",
+                "processes": "any",
                 "relay": "string",
                 "live_key": "string",
                 "replicas": "int",

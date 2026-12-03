@@ -291,7 +291,8 @@ def section(name: str, cls: type[T]) -> Section[T]:
         raise VukaError(f"{where}: vuka.config.section({name!r}, {cls!r}): the table's type is a @dataclass")
     if name == SERVER:
         raise VukaError(
-            f"{where}: [server] is the SDK's (addr, workers, relay, live_key, replicas): name the app's table something else"
+            f"{where}: [server] is the SDK's (addr, workers, processes, relay, live_key, replicas): "
+            "name the app's table something else"
         )
     fields = _fields(cls, where)
     s = Section(name, cls, fields, _defaults(cls), where)
@@ -340,7 +341,14 @@ def sections() -> list[Section[Any]]:
 #: [server]'s fields, declared by the SDK for every app reading config. relay,
 #: live_key and replicas are the engine's alone (several engines serving the
 #: app, vuka-lang/web#186): the SDK declares them and the engine reads them.
-_SERVER_FIELDS = {"addr": "string", "workers": "int", "relay": "string", "live_key": "string", "replicas": "int"}
+_SERVER_FIELDS = {
+    "addr": "string",
+    "workers": "int",
+    "processes": "any",
+    "relay": "string",
+    "live_key": "string",
+    "replicas": "int",
+}
 
 #: The replicas' settings set by the environment alone still make the engine
 #: resolve the config: a deployment may set nothing else.
