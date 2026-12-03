@@ -9,6 +9,9 @@ class Home(vuka.Live):
 
     def inc(self):
         self.count += 1
+
+    def save(self):
+        vuka.flash("Saved", level="success")
 </script>
 
-<p class="home">{count}<button class="inc" onClick={inc}>+</button></p>
+<p class="home">{count}<button class="inc" onClick={inc}>+</button><button class="save" onClick={save}>save</button></p>

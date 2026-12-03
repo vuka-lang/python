@@ -297,17 +297,20 @@ class Console:
                 print(line, file=self.out, flush=True)
 
     @contextmanager
-    def compiling(self, pages_dir: Path, compile_ir: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
-        """The startup compile as a stage: yields ``compile_ir`` counting the pages it compiles."""
+    def compiling(
+        self, pages_dir: Path, compile_ir: Callable[..., Any], verb: str = "compiling"
+    ) -> Iterator[Callable[..., Any]]:
+        """The startup compile as a stage: yields ``compile_ir`` counting the pages it compiles
+        (``verb`` "loading" for pages taken from the build artifact)."""
         total = _count_pages(pages_dir)
-        with self.stage("compiling", plural(total, "page"), total=total) as st:
+        with self.stage(verb, plural(total, "page"), total=total) as st:
 
             def counted(markup: str, filename: str, display: str, **kw: Any) -> Any:
                 st.current = display
                 try:
                     return compile_ir(markup, filename, display, **kw)
                 finally:
-                    if not kw.get("layout"):  # a layout compiles beside the pages, uncounted
+                    if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
                         st.count += 1
                     self.tick()
 
