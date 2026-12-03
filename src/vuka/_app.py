@@ -14,7 +14,8 @@ from ._live import ComponentSpec
 #: The manifest version this SDK writes (host protocol v0).
 MANIFEST_VERSION = 0
 
-#: compile(markup, filename, display) -> IR tree; a layout's with layout=True
+#: compile(markup, filename, display) -> IR tree; a layout's with layout=True,
+#: a page's with signals=[names] when it declares vuka.State fields
 Compiler = Callable[..., Any]
 
 
@@ -124,7 +125,10 @@ def load_app(
                 f"{page.display}:{spec.source_line}: the route {spec.route} is also {routes[spec.route].display}'s"
             )
         if not reused:
-            spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **comp_kw)
+            kw = dict(comp_kw)
+            if spec.signals:
+                kw["signals"] = sorted(spec.signals)
+            spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)
             _ir.check(spec, spec.ir, page.display, page.header.markup)
         _templates.check(spec, spec.ir, templates, page.display, page.header.markup)
         components[spec.name] = spec

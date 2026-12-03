@@ -22,7 +22,7 @@ Services come from providers, injected by parameter annotation::
     class Invoices(vuka.Live):
         def pay(self, id: int, billing: Billing): ...  # id from the page, billing injected
 
-The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
+The surface: :func:`live`, :class:`Live`, :class:`Url`, :class:`State`, :func:`publish`,
 :func:`run`, :func:`provide`, :class:`Context`, :class:`override`. Plain
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
@@ -44,7 +44,7 @@ from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
 from ._flash import flash
-from ._fields import Presence, Stream, Upload, Url
+from ._fields import Presence, State, Stream, Upload, Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
 from ._run import publish, run
@@ -59,6 +59,7 @@ __all__ = [
     "Refuse",
     "Request",
     "Response",
+    "State",
     "Stream",
     "Upload",
     "UploadError",
@@ -85,12 +86,8 @@ __version__ = "0.1.0"
 
 
 def __getattr__(name: str) -> Any:
-    # vuka.State and vuka.Prop are reserved: naming them (vuka.State[int],
-    # from vuka import State) is a startup error saying what's pending
-    if name == "State":
-        from ._fields import State
-
-        State.__class_getitem__(None)
+    # vuka.Prop is reserved: naming it (vuka.Prop[int], from vuka import
+    # Prop) is a startup error saying what's pending
     if name == "Prop":
         from ._fields import Prop
 
