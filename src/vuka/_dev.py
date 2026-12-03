@@ -31,6 +31,7 @@ database pool) and tears down the rest, last built first.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import os
@@ -43,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _css, _di
+from . import config as _config
 from ._app import App, Compiler, load_app
 from ._console import Console
 from ._errors import VukaError
@@ -77,6 +79,9 @@ class Rebuild:
     restart: bool = False
     engine: bool = False
     files: list[str] = field(default_factory=list)
+    #: the app's settings files changed: the engine restarts and resolves
+    #: them again, its services built afresh
+    config: bool = False
 
 
 def describe(e: BaseException) -> str:
@@ -113,7 +118,12 @@ class DevLoop:
         self.clock = clock
         self.console = console or Console()
         self.css = css
-        self.watcher = watcher or Watcher(lambda: watched(pages_dir, app_dir, self._css_inputs()), clock=clock)
+        self.watcher = watcher or Watcher(
+            lambda: watched(pages_dir, app_dir, self._css_inputs() + self._config_files()), clock=clock
+        )
+
+    def _config_files(self) -> list[Path]:
+        return _config.files(self.app_dir)
 
     def _css_inputs(self) -> list[Path]:
         return self.css.inputs() if self.css is not None else []
@@ -145,14 +155,27 @@ class DevLoop:
         changes = self.watcher.poll()
         if not changes:
             return None
-        p = plan(changes, pages_dir=self.pages_dir, main_file=self.main_file, css=self._css_inputs())
+        p = plan(
+            changes,
+            pages_dir=self.pages_dir,
+            main_file=self.main_file,
+            css=self._css_inputs(),
+            config=self._config_files(),
+        )
         if p is None:
             return None
         with self.console.heartbeat("rebuilding", ", ".join(display_path(f) for f in p.files) or "the app"):
             return self.rebuild(app, p)
 
     def rebuild(self, app: App | None, p: Plan) -> Rebuild:
-        r = Rebuild(plan=p, started=self.clock(), files=[display_path(f) for f in p.files])
+        r = Rebuild(plan=p, started=self.clock(), files=[display_path(f) for f in p.files], config=p.config)
+        if p.kind == "config" and app is not None:
+            # the app as it is, served by an engine resolving the settings
+            # again (a vuka.toml created or removed changes the manifest's file)
+            m = {k: v for k, v in app.manifest.items() if k not in ("config", "config_file")}
+            m.update(_config.manifest_part(self.app_dir))
+            r.app, r.engine = dataclasses.replace(app, manifest=m), True
+            return r
         if p.kind == "css" and app is not None:
             # the app as it is: the engine reads the rebuilt file itself
             if self.build_css():
@@ -162,7 +185,13 @@ class DevLoop:
         try:
             if p.kind == "pages" and app is not None:
                 new = load_app(
-                    self.pages_dir, self.compile_ir, self.name, previous=app, changed=p.pages, css=self._css_output()
+                    self.pages_dir,
+                    self.compile_ir,
+                    self.name,
+                    previous=app,
+                    changed=p.pages,
+                    css=self._css_output(),
+                    project=self.app_dir,
                 )
             else:
                 new = self.reimport()
@@ -177,7 +206,7 @@ class DevLoop:
         if p.kind != "restart":
             self.build_css()  # a page may use new class names; the app swaps in whatever it says
         r.restart = p.kind == "restart"
-        r.engine = app is None or not same_manifest(app.manifest, new.manifest)
+        r.engine = app is None or p.config or not same_manifest(app.manifest, new.manifest)
         return r
 
     def reimport(self) -> App:
@@ -201,7 +230,7 @@ class DevLoop:
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
         try:
-            return load_app(self.pages_dir, self.compile_ir, self.name, css=self._css_output())
+            return load_app(self.pages_dir, self.compile_ir, self.name, css=self._css_output(), project=self.app_dir)
         except BaseException:
             for name in project_modules(self.app_dir):
                 if name != "__main__":
@@ -214,6 +243,13 @@ class DevLoop:
         ms = (self.clock() - r.started) * 1000
         what = ", ".join(r.files) or "the app"
         self.console.say(f"vuka: reloaded {what} ({ms:.0f}ms)")
+
+    def wait_change(self, interval: float = INTERVAL, sleep: Callable[[float], None] = time.sleep) -> None:
+        """Wait for a calm batch of changes to the watched files (a settings
+        file among them): after the engine refused the app at startup."""
+        self.console.say("vuka: waiting for a change to try again")
+        while not self.watcher.poll():
+            sleep(interval)
 
     # -- a broken start -------------------------------------------------
 

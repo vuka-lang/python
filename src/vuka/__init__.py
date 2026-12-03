@@ -27,10 +27,11 @@ The surface: :func:`live`, :class:`Live`, :class:`Url`, :class:`State`, :func:`p
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
-:class:`Visitor` (``ctx.visitor``) for the visitor's session, which the engine keeps;
 ``layouts/`` beside ``pages/`` for the markup around them; :func:`flash`
 for a message the next page shows once (read as ``messages``);
 ``errors/404.vuka.html`` (``errors/default.vuka.html``) for error pages.
+:class:`Visitor` (``ctx.visitor``) for the visitor's session, which the engine keeps.
+:mod:`vuka.config` for the app's ``vuka.toml`` settings.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import config
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
@@ -67,6 +69,7 @@ __all__ = [
     "Url",
     "Visitor",
     "VukaError",
+    "config",
     "delete",
     "flash",
     "get",

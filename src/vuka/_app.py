@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
+from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -65,6 +66,7 @@ def load_app(
     previous: App | None = None,
     changed: Collection[Path] = (),
     css: Path | str | None = None,
+    project: Path | None = None,
 ) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
@@ -84,6 +86,9 @@ def load_app(
 
     ``css``, the built stylesheet's path (``_css.Stylesheet.output``), is
     the manifest's ``css``: the engine links it from every page.
+
+    ``project`` is the app's folder, where its ``vuka.toml`` is: the
+    manifest declares the config sections (``vuka.config``) and the file.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -160,7 +165,16 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css, errors=errors, templates=templates.manifest()),
+        manifest=manifest_of(
+            name,
+            pages,
+            layouts,
+            chains,
+            css=css,
+            errors=errors,
+            templates=templates.manifest(),
+            config=_config.manifest_part(project),
+        ),
         layouts=layouts,
         guards=guards,
         chains=chains,
@@ -177,6 +191,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    config: dict[str, Any] | None = None,
     errors: dict[str, _errorpages.ErrorPage] | None = None,
     templates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -207,6 +222,8 @@ def manifest_of(
         m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
+    if config:
+        m.update(config)  # "config" and "config_file" (vuka.config)
     if errors:
         m["errors"] = _errorpages.manifest(errors)
     return m

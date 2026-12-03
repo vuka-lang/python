@@ -121,6 +121,9 @@ vuka.run()                         # serve the app
 
 @vuka.provide                      # a service, injected by annotation (see Services)
 def billing(db: Database) -> Billing: ...
+
+Pay = vuka.config.section("pay", PayConfig)   # vuka.toml's [pay] (see Settings)
+vuka.config.get("feature.beta", False)        # one key
 ```
 
 **Fields.** A plain annotated field is server state: it is in the state
@@ -721,16 +724,127 @@ def login(req: vuka.Request, users: Users):
 test's `app.get` and `app.join` are one visitor; `app.cookies.clear()`
 makes it a new one.
 
+## Settings: vuka.toml
+
+An app's settings live in `vuka.toml` beside the script, and in
+environment variables, read the way a Go vuka app reads its own: a table is
+a dataclass, declared once at module level.
+
+```toml
+#:schema https://vuka-lang.github.io/vuka.toml.schema.json
+
+[server]
+addr = "127.0.0.1:8000"
+
+[pay]
+retries = 5
+timeout = "1m"
+```
+
+```python
+from dataclasses import dataclass
+from datetime import timedelta
+
+import vuka
+
+
+@dataclass
+class PayConfig:
+    retries: int = 3
+    timeout: timedelta = timedelta(seconds=30)
+    currency: str = "USD"
+
+
+Pay = vuka.config.section("pay", PayConfig)
+
+
+@vuka.live("/checkout")
+class Checkout(vuka.Live):
+    def pay(self, pay: PayConfig):          # injected, as any service
+        for _ in range(pay.retries): ...
+```
+
+`Pay.get()` is the table anywhere a handler, provider, endpoint or guard
+runs; a parameter annotated `PayConfig` gets it injected (a singleton, so
+a provider building a client from it builds it once). One key reads with
+`vuka.config.get("pay.retries", 3)`, converted to the default's type (or
+`type=`).
+
+**Where a value comes from.** Each key resolves on its own, the first
+layer that sets it winning:
+
+| layer | where |
+|---|---|
+| env | the key's variable: `pay.retries` is `PAY_RETRIES`, `server.addr` is `SERVER_ADDR` |
+| env file | the files a top-level `dotenv = [".env", "!secrets.env"]` names (`!`: must exist), never over the real environment |
+| `--config` | the file `python app.py --config ops.toml` (or `VUKA_CONFIG`) names |
+| project | `vuka.toml` beside the script |
+| default | the dataclass's default (`get`'s argument) |
+
+`${VAR}` and `${VAR:-default}` in a file's strings expand at startup. The
+engine resolves the layers — the SDK declares the tables in the manifest
+and takes the values from the engine's `ready` reply — so the rules and
+the errors are the Go app's own: a key of `[pay]` no field takes, or a
+value that doesn't convert, stops the app at startup naming the file and
+line (or the variable), never the value:
+
+```text
+vuka: the engine refused the app (ready_failed): /srv/shop/vuka.toml:7: unknown key retrys in [pay]: did you mean retries? its keys are currency, retries, timeout (declared by Section at pages/checkout.vuka.html:12)
+```
+
+Values are there once `vuka.run()` has started the engine, not at import:
+read them in handlers and providers. `--config`, `--config=file` and
+`--config-dump` are taken out of `sys.argv` when `vuka` is imported, so the
+script's own argument parser never sees them.
+
+**Fields** are `str`, `int`, `float`, `bool`, `timedelta` (`"30s"`, `"1h30m"`
+in the file; a number of seconds from the engine), `Any`, or a `list` or
+`dict[str, …]` of those; a field that is a dataclass is a sub-table
+(`[pay.smtp]`), and `field(metadata={"toml": "key"})` names a field's key.
+
+**`python app.py --config-dump`** prints every key, its value (a secret's
+masked), the layer and where, then exits:
+
+```text
+# embedded: /srv/shop/vuka.toml
+KEY             VALUE   LAYER     FROM
+pay.currency    "TZS"   env       PAY_CURRENCY
+pay.retries     5       embedded  /srv/shop/vuka.toml:6
+pay.timeout     "30s"   default   [pay] at pages/checkout.vuka.html:12
+```
+
+(The project's file is the layer the dump calls `embedded`, as a Go app's
+module file is under `vuka run`.)
+
+**`[server]`** is the SDK's own table, the documented home of the settings
+the `VUKA_*` variables set: `addr` (where the engine listens) and `workers`
+(the worker threads). `vuka.run(addr=, workers=)` and `VUKA_ADDR` /
+`VUKA_WORKERS` still win over it; a platform's `$PORT` wins over a file's
+`addr`, not over `SERVER_ADDR`. Development stays a switch of the real
+environment (`--dev`, `VUKA_DEV`), never a file's: a `vuka.toml` deployed
+with the app can't turn development on.
+
+**The `vuka` command** reads the same file: `vuka fmt` (and the editor)
+lays out the pages by `[fmt]` (`width`, `tailwind`), and the editor
+completes the file's keys from the schema on its first line. `[db]` is the
+Go build's (the orm's dialects and migrations): a Python app opens its
+database itself, and the engine refuses the table.
+
+**In the dev loop** a save of `vuka.toml` (or of the `--config` file)
+restarts the engine, which resolves the settings again; the services are
+built afresh from the new values. Settings that don't resolve print their
+error, and the running build keeps serving.
+
 ## Running
 
 `vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
 
 | setting | environment | default |
 |---|---|---|
-| where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
+| where the engine listens | `VUKA_ADDR`, else `[server] addr` (`SERVER_ADDR`) | the engine's: `:$PORT`, else `:8080` |
 | development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
-| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS` | `min(8, os.cpu_count())` |
+| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS`, else `[server] workers` (`SERVER_WORKERS`) | `min(8, os.cpu_count())` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the build artifact (see [Deploying](#deploying-python-apppy-build)) | `VUKA_BUILD` | `auto` |
@@ -1167,6 +1281,11 @@ in.
 `python app.py build` and serves them from the artifact with `VUKA_BIN`
 pointing nowhere, then edits a page: refused with `VUKA_BUILD=required`,
 compiled with a warning otherwise.
+
+`tests/test_config_e2e.py` serves an app reading `vuka.toml`: a section's
+values through the layers in a handler (injected and by its handle) and a
+key by `vuka.config.get`, a typo stopping it at startup with the engine's
+message, `--config-dump`, and `--dev` picking up an edited `vuka.toml`.
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
