@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
-from . import _di
+from . import _di, _forms
 from . import _reads
 from . import cache as _cache
 from ._errors import HandlerError, VukaError, did_you_mean
@@ -233,12 +233,16 @@ class FieldSpec:
     #: a stream's key, limit and trim; a presence list's topic
     stream: StreamBinding | None = None
     presence: PresenceBinding | None = None
+    #: a form field's form (vuka.Form[T], _forms.py); None for state
+    form: Any = None
     #: the query the engine fills it with (vuka.query); None: the app's
     query: Any = None
 
     def manifest(self) -> dict[str, Any]:
         if self.upload is not None:
             return self.upload.manifest()
+        if self.form is not None:
+            return {"kind": "form", "form": self.form.manifest()}
         out: dict[str, Any] = {"kind": self.kind}
         if self.url is not None:
             out["url"] = self.url
@@ -396,6 +400,9 @@ class ComponentSpec:
                 continue
             if f.presence is not None:
                 object.__setattr__(inst, f.name, [])
+                continue
+            if f.form is not None:
+                object.__setattr__(inst, f.name, _forms.FormState(f.form, f"{self.name}.{f.name}", state.get(f.name)))
                 continue
             if f.name in state:
                 value = load_value(f.kind, state[f.name])
@@ -955,6 +962,15 @@ def _unwrap_all(tp: Any) -> tuple[Any, Any, BindBinding | None, bool, DeferBindi
     return tp, url, bind, optional, deferred
 
 
+def _form_binding(tp: Any) -> Any:
+    """A vuka.Form[T] annotation's binding; None for any other."""
+    if typing.get_origin(tp) is Annotated:
+        for m in typing.get_args(tp)[1:]:
+            if isinstance(m, _forms.FormBinding):
+                return m
+    return None
+
+
 def kind_of(tp: Any) -> str:
     return KINDS.get(tp, "any")
 
@@ -976,6 +992,16 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
                 )
             out[fname] = FieldSpec(
                 fname, "stream" if stream else "presence", None, None, False, stream=stream, presence=presence
+            )
+            continue
+        form = _form_binding(tp)
+        if form is not None:
+            if getattr(cls, fname, None) is not None:
+                raise VukaError(f"{cls.__name__}.{fname}: a form is the engine's: it takes no default (load it in mount)")
+            if binding is not None or bind is not None or deferred is not None:
+                raise VukaError(f"{cls.__name__}.{fname}: a form field has its form alone: no URL, binding or deferral")
+            out[fname] = FieldSpec(
+                fname, "form", None, None, False, form=_forms.form_spec(cls.__name__, fname, form.tp)
             )
             continue
         url = binding
@@ -1181,6 +1207,10 @@ def load_value(kind: str, v: Any) -> Any:
 def dump_value(comp: str, f: FieldSpec, v: Any) -> Any:
     """A field's value for the state object; a value its kind can't hold raises."""
     where = f"{comp}.{f.name}"
+    if f.form is not None:
+        if not isinstance(v, _forms.FormState):
+            raise TypeError(f"{where} is a form (vuka.Form[{f.form.tp.__name__}]): set its values, self.{f.name}.values")
+        return v.dump()
     if v is None:
         return None
     if f.kind == "string":

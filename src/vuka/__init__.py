@@ -67,6 +67,7 @@ from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import Invalid, VukaError
 from ._flash import flash
+from ._forms import Form, FormState, configure_forms, field
 from ._fields import Bind, Deferred, Presence, State, Stream, Upload, Url, defer
 from ._guard import Redirect, Refuse, guard
 from ._html import Html
@@ -94,6 +95,8 @@ __all__ = [
     "Cache",
     "Context",
     "Deferred",
+    "Form",
+    "FormState",
     "From",
     "Gate",
     "Html",
@@ -116,9 +119,11 @@ __all__ = [
     "cache",
     "context_processor",
     "config",
+    "configure_forms",
     "cron",
     "defer",
     "delete",
+    "field",
     "flash",
     "get",
     "guard",
