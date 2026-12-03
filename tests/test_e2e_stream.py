@@ -14,8 +14,10 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import sys
 import textwrap
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +36,7 @@ import threading
 import vuka
 
 GATE = threading.Event()
+AWAITING = threading.Event()
 CLOSED = []
 
 
@@ -50,6 +53,17 @@ def download(n: int = 4, length: bool = False):
     if length:
         headers["Content-Length"] = str(n << 18)
     return vuka.stream(gen(), headers=headers)
+
+
+MIB = bytes(range(256)) * 4096
+
+
+@vuka.get("/api/big")
+def big(mib: int = 100):
+    def gen():
+        for _ in range(mib):
+            yield MIB
+    return vuka.stream(gen(), headers={"Content-Length": str(mib << 20)})
 
 
 @vuka.get("/api/events")
@@ -79,6 +93,7 @@ async def waiting():
     async def feed():
         try:
             yield "hello"
+            AWAITING.set()
             await asyncio.sleep(120)
             yield "never"
         except asyncio.CancelledError:
@@ -130,10 +145,16 @@ import files  # noqa: F401 — the endpoints and raw handlers
 
 @vuka.live("/")
 class Index(vuka.Live):
-    pass
+    n: int = 0
+
+    def add(self):
+        self.n += 1
 </script>
 
-<p>home</p>
+<main>
+  <p class="n">{n}</p>
+  <button onClick={add}>+1</button>
+</main>
 """
 
 
@@ -204,12 +225,14 @@ def test_sse_delivered_as_yielded(app):
     r = c.getresponse()
     assert r.status == 200
     assert r.getheader("Content-Type", "").startswith("text/event-stream")
-    assert r.getheader("Cache-Control") == "no-cache"
+    # no-cache unless the engine's session cookie made it no-store
+    assert r.getheader("Cache-Control") in ("no-cache", "no-store")
+    assert r.getheader("X-Accel-Buffering") == "no"
 
     def event():
         lines = []
         while True:
-            line = r.fp.readline()
+            line = r.readline()
             assert line, "the stream ended"
             line = line.decode().rstrip("\r\n")
             if line.startswith(":"):
@@ -228,7 +251,7 @@ def test_sse_delivered_as_yielded(app):
     c.close()
 
 
-def _close_mid_stream(app, path):
+def _close_mid_stream(app, path, before_close=None):
     s = socket.create_connection(_addr(app), timeout=10)
     s.sendall(f"GET {path} HTTP/1.1\r\nHost: test\r\n\r\n".encode())
     got = b""
@@ -237,12 +260,70 @@ def _close_mid_stream(app, path):
         assert more
         got += more
     assert got.startswith(b"HTTP/1.1 200")
+    if before_close is not None:
+        before_close()
     s.close()
 
 
 def _addr(app):
     u = urllib.parse.urlsplit(app.base)
     return (u.hostname, u.port)
+
+
+def _rss_kib(pid):
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return int(out.stdout.strip() or 0)
+
+
+def test_a_large_download_holds_little_in_the_engine(app):
+    """100 MiB through the engine: its memory grows by far less than the body (the window of 4 chunks)."""
+    pid = app._proc.pid
+    base = _rss_kib(pid)
+    samples, done = [], threading.Event()
+
+    def sample():
+        while not done.is_set():
+            samples.append(_rss_kib(pid))
+            time.sleep(0.05)
+
+    t = threading.Thread(target=sample, daemon=True)
+    t.start()
+    c = conn(app, timeout=120)
+    c.request("GET", "/api/big?mib=100")
+    r = c.getresponse()
+    assert r.status == 200 and r.getheader("Content-Length") == str(100 << 20)
+    n, h = 0, hashlib.sha256()
+    while chunk := r.read(1 << 20):
+        n += len(chunk)
+        h.update(chunk)
+    done.set()
+    t.join()
+    c.close()
+    assert n == 100 << 20 and h.digest() == hashlib.sha256(files().MIB * 100).digest()
+    peak = max(samples + [base])
+    print(
+        f"engine RSS: before {base / 1024:.1f} MiB, peak {peak / 1024:.1f} MiB, "
+        f"growth {(peak - base) / 1024:.1f} MiB over {len(samples)} samples for a 100 MiB body"
+    )
+    assert peak - base < 40 * 1024
+
+
+def test_live_events_flow_while_an_event_stream_is_open(app):
+    files().GATE.clear()
+    c = conn(app)
+    c.request("GET", "/api/events")
+    r = c.getresponse()
+    assert r.status == 200
+    assert r.readline() == b"data: first\n"
+    live = app.join("/")
+    for _ in range(5):
+        live.click("add")
+    assert live.find("p.n").text == "5"
+    assert not files().GATE.is_set()  # the stream is still open, its source waiting
+    files().GATE.set()
+    rest = r.read().decode()
+    assert "data: third" in rest
+    c.close()
 
 
 def test_a_client_going_away_closes_the_generator(app):
@@ -253,7 +334,9 @@ def test_a_client_going_away_closes_the_generator(app):
 
 def test_a_client_going_away_cancels_an_async_generator_awaiting(app):
     files().CLOSED.clear()
-    _close_mid_stream(app, "/api/waiting")
+    files().AWAITING.clear()
+    # closed once the generator awaits its source: the cancel lands on that await
+    _close_mid_stream(app, "/api/waiting", lambda: files().AWAITING.wait(5))
     wait_for(lambda: "async" in files().CLOSED)
 
 
