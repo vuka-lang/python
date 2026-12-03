@@ -53,7 +53,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import _aio
-from ._errors import HandlerError, VukaError, did_you_mean
+from ._errors import HandlerError, UserError, VukaError, did_you_mean, site
 from ._visitor import visitor_of
 
 
@@ -131,17 +131,17 @@ class GuardSpec:
             out = self.func(ctx, *args)
         except (Redirect, Refuse) as e:
             out = e
-        return answer(self.name, out)
+        return answer(self.name, out, self.func)
 
     async def _acall(self, ctx: dict[str, Any], args: list[Any]) -> dict[str, Any]:
         try:
             out = await self.func(ctx, *args)
         except (Redirect, Refuse) as e:
             out = e
-        return answer(self.name, out)
+        return answer(self.name, out, self.func)
 
 
-def answer(name: str, out: Any) -> dict[str, Any]:
+def answer(name: str, out: Any, func: Any = None) -> dict[str, Any]:
     """A guard's return value as the guard call's result."""
     if out is None or out is True:
         return {"ok": True}
@@ -151,9 +151,11 @@ def answer(name: str, out: Any) -> dict[str, Any]:
         return {"redirect": out.url}
     if isinstance(out, Refuse):
         return {"error": {"code": out.code, "message": out.message}}
-    raise TypeError(
-        f"guard {name} returned {out!r}: a guard returns None or True (pass), False, "
-        "vuka.Redirect(url) or vuka.Refuse(code, message)"
+    where = site(func) if func is not None else None
+    raise UserError(
+        f"the guard {name}{f' ({where})' if where else ''} returned {type(out).__name__} {out!r}: "
+        "return None or True (pass), False, vuka.Redirect(url) or vuka.Refuse(code, message)",
+        where=where,
     )
 
 

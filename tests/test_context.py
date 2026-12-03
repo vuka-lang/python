@@ -286,7 +286,7 @@ def test_a_processor_returning_another_field(write_page, tmp_path):
         return {"count": 1, "total": 2}  # type: ignore[typeddict-unknown-key]
 
     w = worker_for(write_page, tmp_path)
-    with pytest.raises(TypeError, match=r"returned the field 'total', which its type doesn't declare"):
+    with pytest.raises(vuka.UserError, match=r"returned the field 'total', which its type doesn't declare"):
         w.handle("context", {"name": "cart", "params": {}})
 
 

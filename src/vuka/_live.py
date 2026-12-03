@@ -25,7 +25,7 @@ from typing import Annotated, Any, ClassVar, Union
 from . import _di, _forms
 from . import _reads
 from . import cache as _cache
-from ._errors import HandlerError, VukaError, did_you_mean
+from ._errors import HandlerError, UserError, VukaError, did_you_mean
 from ._fields import (
     GROUP_NAME,
     Bind,
@@ -922,7 +922,7 @@ def _signals_of(cls: type) -> dict[str, Any]:
             raise VukaError(f"{cls.__name__}.{fname} is both a field and a method")
         try:
             out[fname] = to_json(default, f"{cls.__name__}.{fname}")
-        except (TypeError, ValueError) as e:
+        except UserError as e:
             raise VukaError(
                 f"{cls.__name__}.{fname}: a vuka.State signal's default is its initial value in the browser, "
                 f"so it is JSON: {e}"
@@ -1232,7 +1232,7 @@ def dump_value(comp: str, f: FieldSpec, v: Any) -> Any:
             return str(v)
     else:
         return to_json(v, where)
-    raise TypeError(f"{where} is a {f.kind} field, but holds {type(v).__name__} {v!r}")
+    raise UserError(f"{where} is a {f.kind} field, but holds {type(v).__name__} {v!r}")
 
 
 def to_json(v: Any, where: str) -> Any:
@@ -1241,7 +1241,7 @@ def to_json(v: Any, where: str) -> Any:
         return v
     if isinstance(v, float):
         if v != v or v in (float("inf"), float("-inf")):
-            raise TypeError(f"{where}: {v!r} has no JSON form")
+            raise UserError(f"{where}: {v!r} has no JSON form")
         return v
     if isinstance(v, (list, tuple)):
         return [to_json(x, f"{where}[{i}]") for i, x in enumerate(v)]
@@ -1249,12 +1249,12 @@ def to_json(v: Any, where: str) -> Any:
         out = {}
         for k, x in v.items():
             if not isinstance(k, str):
-                raise TypeError(f"{where}: a state object's keys are strings, not {k!r}")
+                raise UserError(f"{where}: a state object's keys are strings, not {k!r}")
             out[k] = to_json(x, f"{where}.{k}")
         return out
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
         return to_json({f.name: getattr(v, f.name) for f in dataclasses.fields(v)}, where)
-    raise TypeError(f"{where} holds {type(v).__name__} {v!r}, which has no JSON form")
+    raise UserError(f"{where} holds {type(v).__name__} {v!r}, which has no JSON form")
 
 
 # -- event arguments ------------------------------------------------------

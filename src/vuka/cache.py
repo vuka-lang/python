@@ -79,7 +79,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from ._errors import VukaError
+from ._errors import UserError, VukaError
 
 __all__ = ["Cache", "adelete", "aget", "aremember", "aset", "delete", "get", "memo", "purge", "remember", "set"]
 
@@ -349,7 +349,7 @@ def memo(
                     try:
                         json.dumps(v, allow_nan=False)
                     except (TypeError, ValueError) as e:
-                        raise VukaError(
+                        raise UserError(
                             f"vuka.cache.memo: {name}({n}={v!r}): the arguments are the memo's key, so JSON — "
                             f"{_JSON_TYPES} ({e})"
                         ) from None
