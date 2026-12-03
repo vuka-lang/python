@@ -24,19 +24,21 @@ from ._pages import display_path
 
 class CliCompiler:
     """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``,
-    a page's signals with ``-signals a,b``).
+    a page's signals with ``-signals a,b``, a build's islands with ``-islands dir``).
 
     With ``context`` — the app's template variables, the manifest's
     ``context`` as JSON — the compiler checks the markup's reads of them
     and of the built-ins (``-context``); with ``state`` too, a page's
     fields (``-state``), which win a read named like a variable.
+    ``islands``, the app's islands folder, is what its tags place (``-islands``).
     """
 
     #: load_app passes context= and state=
     takes_context = True
 
-    def __init__(self, vuka_bin: str):
+    def __init__(self, vuka_bin: str, islands: Path | None = None):
         self.vuka_bin = vuka_bin
+        self.islands = islands
 
     def __call__(
         self,
@@ -66,7 +68,14 @@ class CliCompiler:
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *flags, str(tmp)],
+                    [
+                        self.vuka_bin,
+                        "ir",
+                        "-compact",
+                        *flags,
+                        *(["-islands", str(self.islands)] if self.islands is not None and not layout else []),
+                        str(tmp),
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -206,6 +215,13 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         args = d.get("args")
         for a in args.values() if isinstance(args, dict) else ():
             yield from _operand(a, scope)
+        yield from _walk(d.get("children"), scope)
+    elif t == "island":
+        for op in (d.get("props") or {}).values():
+            yield from _operand(op, scope)
+        for ev in (d.get("events") or {}).values():
+            yield ("event", ev)
+        yield from _walk(d.get("fallback"), scope)
         yield from _walk(d.get("children"), scope)
     elif t in ("bind", "battr"):
         yield from _expr(d.get("x"), scope)

@@ -73,6 +73,7 @@ def load_app(
     changed: Collection[Path] = (),
     css: Path | str | None = None,
     project: Path | None = None,
+    islands: dict[str, str] | None = None,
 ) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
@@ -95,6 +96,8 @@ def load_app(
 
     ``project`` is the app's folder, where its ``vuka.toml`` is: the
     manifest declares the config sections (``vuka.config``) and the file.
+    ``islands`` (``_islands.Islands.manifest()``) is its ``islands``: the
+    built islands folder the engine serves.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -197,6 +200,7 @@ def load_app(
             errors=errors,
             templates=templates.manifest(),
             config=_config.manifest_part(project),
+            islands=islands,
         ),
         layouts=layouts,
         guards=guards,
@@ -219,11 +223,12 @@ def manifest_of(
     config: dict[str, Any] | None = None,
     errors: dict[str, _errorpages.ErrorPage] | None = None,
     templates: list[dict[str, Any]] | None = None,
+    islands: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, the endpoints, the stylesheet and the error pages, when there
-    are any."""
+    layouts, the endpoints, the stylesheet, the error pages and the
+    islands, when there are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -255,4 +260,6 @@ def manifest_of(
         m.update(config)  # "config" and "config_file" (vuka.config)
     if errors:
         m["errors"] = _errorpages.manifest(errors)
+    if islands is not None:
+        m["islands"] = dict(islands)
     return m

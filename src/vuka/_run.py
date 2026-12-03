@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _build, _css, _di
+from . import _aio, _build, _css, _di, _islands
 from . import config as _config
 from ._app import App, load_app
 from ._console import Console
@@ -239,22 +239,33 @@ def run(
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
     console = Console(dev=dev)
+    islands = None
     if prebuilt is not None:
         compiler: Any = prebuilt
         css = None
     else:
         vuka_bin = _binary_or_exit(VUKA_ENV, "vuka")
-        compiler = CliCompiler(vuka_bin)
+        islands = _islands.Islands.of(pages_dir, base, vuka_bin, dev=dev)
+        compiler = CliCompiler(vuka_bin, islands=islands.source if islands is not None else None)
         css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
     if _config.dump_requested():
         raise SystemExit(_dump_config(pages_dir, base, compiler, name, engine))
-    loop = DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css) if dev else None
+    loop = (
+        DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css, islands=islands)
+        if dev
+        else None
+    )
     if loop is not None:
         loop.build_css(announce=True)  # a failure prints; the next good build is linked as it lands
-    elif css is not None:
+        loop.build_islands(announce=True)  # likewise: the engine serves the next good build as it lands
+    else:
         try:
-            with console.stage("building", "css"):
-                css.build()
+            if css is not None:
+                with console.stage("building", "css"):
+                    css.build()
+            if islands is not None:
+                with console.stage("building", "islands"):
+                    islands.build()
         except VukaError as e:
             print(f"vuka: {e}", file=sys.stderr, flush=True)
             raise SystemExit(1) from None
@@ -262,7 +273,14 @@ def run(
         verb = "loading" if prebuilt is not None else "compiling"
         with console.compiling(pages_dir, compiler, verb) as counted:
             sheet = prebuilt.css if prebuilt is not None else css.output if css is not None else None
-            app = load_app(pages_dir, counted, name, css=sheet, project=base)
+            app = load_app(
+                pages_dir,
+                counted,
+                name,
+                css=sheet,
+                islands=islands.manifest() if islands is not None else None,
+                project=base,
+            )
     except Exception as e:
         if loop is None:
             if not isinstance(e, VukaError):
