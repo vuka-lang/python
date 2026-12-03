@@ -32,6 +32,8 @@ engine is a child process, stopped when the app closes.
 from __future__ import annotations
 
 import contextlib
+import html
+import http.cookiejar
 import json
 import os
 import re
@@ -232,8 +234,15 @@ class LivePage(_Document):
         #: every message the engine sent the page, in order
         self.messages: list[dict[str, Any]] = []
         base = app.url("")
+        headers: dict[str, str] = {}
+        cookie = app._cookie_header(path)
+        if cookie:
+            headers["Cookie"] = cookie  # the page's socket carries its cookies, as a browser's does
         self._ws = connect(
-            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1), origin=base, open_timeout=timeout
+            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1),
+            origin=base,
+            open_timeout=timeout,
+            additional_headers=headers,
         ).__enter__()  # closed by close()
         self._send(join_message(1))
         first_msg = json.loads(self._ws.recv(timeout=timeout))
@@ -365,6 +374,65 @@ class LivePage(_Document):
             raise EventError(url, str(reply.get("error", "")), reply)
         return reply
 
+    # -- uploads
+
+    def upload(
+        self,
+        field: str,
+        data: bytes | str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        content_type: str = "application/octet-stream",
+        timeout: float = TIMEOUT,
+    ) -> dict[str, Any]:
+        """Send a file to the upload field ``field``, as a browser's form does.
+
+        ``data`` is the file's bytes, or a path to read them from (its name
+        the file's, unless ``name`` is given). The file goes to the engine's
+        upload route as multipart, with the ticket the field's control
+        rendered. Returns the engine's answer with its ``status``:
+        ``{"status": 200, "ref", "name", "size"}``, or ``{"status": 413,
+        "error": "max"}`` for a file the field refused. The page's patches
+        follow; wait for them with :meth:`expect`.
+        """
+        if not isinstance(data, bytes):
+            path = Path(data)
+            data, name = path.read_bytes(), name or path.name
+        m = re.search(rf'name="_vk_upload\.{re.escape(field)}" value="([^"]*)"', self.html)
+        if m is None:
+            raise AssertionError(f"upload {field}: the page renders no upload control for {field}")
+        ticket = html.unescape(m.group(1))
+        boundary = "vuka-testing-" + os.urandom(8).hex()
+
+        def part(disposition: str, ctype: str | None, body: bytes) -> bytes:
+            head = f"--{boundary}\r\nContent-Disposition: form-data; {disposition}\r\n"
+            if ctype:
+                head += f"Content-Type: {ctype}\r\n"
+            return head.encode() + b"\r\n" + body + b"\r\n"
+
+        filename = (name or "file").replace('"', "%22").replace("\r", "").replace("\n", "")
+        body = (
+            part(f'name="_vk_upload.{field}"', None, ticket.encode())
+            + part(f'name="_vk_file.{field}"; filename="{filename}"', content_type, data)
+            + f"--{boundary}--\r\n".encode()
+        )
+        req = urllib.request.Request(
+            self.app.url("/_vuka/upload"),
+            data=body,
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": self.app.url("")},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read() if e.fp is not None else b"{}"
+        try:
+            answer = json.loads(raw or b"{}")
+        except ValueError:
+            answer = {"body": raw.decode("utf-8", "replace")}
+        return {"status": status, **answer}
+
     # -- waiting
 
     def expect(self, text: str, *, timeout: float = 5.0) -> LivePage:
@@ -435,6 +503,11 @@ class TestApp:
         self._added_path = False
         self._previous_conn: Connection | None = None
         self._container: _di.Container | None = None
+        #: the cookies the engine set, sent with every request and live socket, as a
+        #: browser keeps them: the visitor's session cookie among them. A test
+        #: becomes a new visitor with ``app.cookies.clear()``.
+        self.cookies = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
 
     def __repr__(self) -> str:
         return f"<TestApp {self.name} {self.base or '(not started)'}>"
@@ -484,6 +557,7 @@ class TestApp:
                 # a test wants to read what a handler raised: the page gets its text, as in development
                 error_message=lambda e: f"{type(e).__name__}: {e}",
             ).start()
+            worker.conn = self._conn
             try:
                 res = self._conn.call(
                     "ready", {"manifest": app.manifest, "caps": list(CAPS) + app.caps()}, timeout=_run.READY_TIMEOUT
@@ -559,11 +633,16 @@ class TestApp:
         """``GET path``: the page's HTTP render. Any status returns (a 404 is a Page with status 404)."""
         req = urllib.request.Request(self.url(path), headers=dict(headers or {}))
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with self._opener.open(req, timeout=timeout) as r:
                 return Page(path, r.status, dict(r.headers.items()), r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace") if e.fp is not None else ""
             return Page(path, e.code, dict(e.headers.items()), body)
+
+    def _cookie_header(self, path: str) -> str | None:
+        req = urllib.request.Request(self.url(path))
+        self.cookies.add_cookie_header(req)
+        return req.get_header("Cookie")
 
     def join(self, path: str, *, timeout: float = TIMEOUT) -> LivePage:
         """Render ``path`` and join its live socket: a page the test drives with events."""

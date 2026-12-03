@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from ._errors import VukaError, did_you_mean
+from ._flash import ENGINE_VARS
 from ._live import LIFECYCLE, ComponentSpec
+from ._pages import display_path
 
 
 class CliCompiler:
@@ -28,21 +30,27 @@ class CliCompiler:
         self.vuka_bin = vuka_bin
 
     def __call__(
-        self, markup: str, filename: str, display: str, *, layout: bool = False, signals: list[str] | None = None
+        self,
+        markup: str,
+        filename: str,
+        display: str,
+        *,
+        layout: bool = False,
+        components: Path | None = None,
+        templates: Path | None = None,
+        signals: list[str] | None = None,
     ) -> Any:
+        if templates is not None:
+            return self._templates(Path(templates), display)
+        extra = ["-components", str(components)] if components is not None else []
+        if signals:
+            extra += ["-signals", ",".join(signals)]
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [
-                        self.vuka_bin,
-                        "ir",
-                        "-compact",
-                        *(["-layout"] if layout else []),
-                        *(["-signals", ",".join(signals)] if signals else []),
-                        str(tmp),
-                    ],
+                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), *extra, str(tmp)],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -51,8 +59,12 @@ class CliCompiler:
                 raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
             if r.returncode != 0:
                 out = (r.stderr or r.stdout).replace(str(tmp), display).rstrip()
+                if components is not None:
+                    out = _relative(out, Path(components))
                 if "unknown command" in out.lower():
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
+                elif components is not None and "not defined: -components" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
                 elif layout and "-layout" in out:
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
                 elif signals and "-signals" in out:
@@ -62,6 +74,33 @@ class CliCompiler:
                 return json.loads(r.stdout)
             except json.JSONDecodeError as e:
                 raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
+
+    def _templates(self, dir: Path, display: str) -> Any:
+        """Every template component under ``dir``: ``vuka ir -compact -components <dir>``."""
+        try:
+            r = subprocess.run(
+                [self.vuka_bin, "ir", "-compact", "-components", str(dir)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except OSError as e:
+            raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
+        if r.returncode != 0:
+            out = _relative((r.stderr or r.stdout).rstrip(), dir)
+            if "not defined: -components" in out:
+                out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
+            raise VukaError(out)
+        try:
+            return json.loads(r.stdout)
+        except json.JSONDecodeError as e:
+            raise VukaError(f"{display}: vuka ir printed something that isn't component JSON: {e}") from e
+
+
+def _relative(out: str, dir: Path) -> str:
+    """The compiler's output with the components folder's absolute path shown as messages show paths."""
+    return out.replace(str(dir), display_path(dir))
 
 
 # -- reading the IR -------------------------------------------------------
@@ -128,10 +167,28 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     elif t == "for":
         yield from _path(d.get("over"), scope)
         yield from _walk(d.get("tree"), scope + (d.get("as"),))
+    elif t == "upload":
+        yield ("upload", d.get("field"))
+    elif t == "stream":
+        p = d.get("p")
+        if isinstance(p, list) and p:
+            yield ("stream", p[0])
+    elif t == "rows":
+        over = d.get("over")
+        if isinstance(over, list) and over:
+            yield ("stream", over[0])
+        yield from _walk(d.get("tree"), scope + (d.get("as"),))
     elif t in ("send", "submit"):
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    elif t == "call":
+        # a template component: its args and its children read the caller's scope
+        yield ("call", d.get("component"))
+        args = d.get("args")
+        for a in args.values() if isinstance(args, dict) else ():
+            yield from _operand(a, scope)
+        yield from _walk(d.get("children"), scope)
     elif t in ("bind", "battr"):
         yield from _expr(d.get("x"), scope)
     elif t == "js":
@@ -188,6 +245,26 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         else:
             why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
+    for kind, name in _walk(tree, ()):
+        if kind == "upload" and not (name in spec.fields and spec.fields[name].upload is not None):
+            line = _line_of(markup, rf"\bupload\s*=\s*\{{\s*{re.escape(str(name))}\b")
+            where = f"{display}:{line}" if line else display
+            if name in spec.fields:
+                why = f"{name} is a {spec.fields[name].kind} field: declare it {name}: vuka.Upload"
+            else:
+                why = f"{name} isn't a field of {spec.name}{did_you_mean(str(name), spec.fields)}"
+            raise VukaError(f"{where}: the markup renders an upload control for {name}, but {why}")
+        if kind != "stream":
+            continue
+        f = spec.fields.get(name)
+        if f is None or f.kind != "stream":
+            line = _line_of(markup, rf"\b{re.escape(name)}\.Rows\(\)")
+            where = f"{display}:{line}" if line else display
+            what = "isn't a field" if f is None else f"is a {f.kind} field"
+            raise VukaError(
+                f"{where}: the markup ranges over {name}.Rows(), but {name} {what} of {spec.name}: "
+                f"declare it a stream, {name}: vuka.Stream[Row]"
+            )
     for p in signal_paths(tree):
         root = p[0] if isinstance(p, list) and p else p
         if root in spec.signals:
@@ -197,7 +274,14 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         )
     for p in paths(tree):
         root = p[0]
-        if root in spec.fields:
+        if root in spec.fields and spec.fields[root].kind == "stream":
+            line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
+            where = f"{display}:{line}" if line else display
+            raise VukaError(
+                f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} is a stream, whose rows the page "
+                f"keeps: range over {root}.Rows() as its element's only content"
+            )
+        if root in spec.fields or root in ENGINE_VARS:
             continue
         if root in spec.signals:
             raise VukaError(

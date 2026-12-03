@@ -25,6 +25,7 @@ from typing import Any
 
 from . import _ir
 from ._errors import VukaError, did_you_mean
+from ._flash import ENGINE_VARS
 from ._pages import SUFFIX, discover, display_path
 
 #: A page without layout= renders in this layout, when the app has it.
@@ -110,7 +111,7 @@ def check_reads(spec: Any, chain: tuple[str, ...], layouts: dict[str, Layout], w
     """Every field a page's layouts read is one of the page's."""
     for n in chain:
         for f in layouts[n].reads():
-            if f not in spec.fields:
+            if f not in spec.fields and f not in ENGINE_VARS:
                 raise VukaError(
                     f"{layouts[n].display}: the layout reads {f}, but {f} isn't a field of {spec.name} "
                     f"({where}), which renders in it{did_you_mean(f, spec.fields)}"
