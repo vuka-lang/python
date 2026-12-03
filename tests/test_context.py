@@ -5,6 +5,7 @@ and a handler's refresh in its result."""
 import asyncio
 import dataclasses
 import json
+import types
 from typing import TypedDict
 
 import pytest
@@ -286,7 +287,7 @@ def test_a_processor_returning_another_field(write_page, tmp_path):
         return {"count": 1, "total": 2}  # type: ignore[typeddict-unknown-key]
 
     w = worker_for(write_page, tmp_path)
-    with pytest.raises(TypeError, match=r"returned the field 'total', which its type doesn't declare"):
+    with pytest.raises(vuka.UserError, match=r"returned the field 'total', which its type doesn't declare"):
         w.handle("context", {"name": "cart", "params": {}})
 
 
@@ -356,3 +357,20 @@ def test_messages_is_a_built_in():
         @vuka.context_processor
         def messages() -> dict:
             return {}
+
+
+def test_ctx_is_reserved():
+    """ctx, the signed-in visitor, is a built-in: no processor, and no page
+    field, takes its name (E0394)."""
+    from vuka import _ir
+
+    assert _context.BUILTINS["ctx"] == ("user",)
+    with pytest.raises(VukaError, match=r"ctx is the engine's template built-in.*\(E0394\)"):
+
+        @vuka.context_processor
+        def ctx() -> dict:
+            return {}
+
+    spec = types.SimpleNamespace(name="Orders", fields={"ctx": object()})
+    with pytest.raises(VukaError, match=r"Orders declares a field ctx.*\(E0394\).*ctx\.user"):
+        _ir.check(spec, {"s": [""], "d": []}, "orders.vuka.html", "")

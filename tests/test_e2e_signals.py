@@ -112,33 +112,52 @@ class Page:
 
 def _browse(base, check):
     """Opens base in headless Chrome and runs check(page) on it."""
-    with tempfile.TemporaryDirectory(prefix="vkchrome") as profile:
-        chrome = subprocess.Popen(
-            [
-                CHROME,
-                "--headless=new",
-                "--remote-debugging-port=0",
-                f"--user-data-dir={profile}",
-                "--no-first-run",
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    profile = tempfile.mkdtemp(prefix="vkchrome")
+    chrome = subprocess.Popen(
+        [
+            CHROME,
+            "--headless=new",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        port_file = Path(profile) / "DevToolsActivePort"
+        deadline = time.monotonic() + 20
+        while not port_file.is_file() or not port_file.read_text().strip():
+            if time.monotonic() > deadline:
+                raise AssertionError("Chrome never opened its DevTools port")
+            time.sleep(0.05)
+        port = port_file.read_text().split()[0]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as r:
+            target = next(t for t in json.load(r) if t["type"] == "page")
+        asyncio.run(_session(target["webSocketDebuggerUrl"], base, check))
+    finally:
+        chrome.terminate()
         try:
-            port_file = Path(profile) / "DevToolsActivePort"
-            deadline = time.monotonic() + 20
-            while not port_file.is_file() or not port_file.read_text().strip():
-                if time.monotonic() > deadline:
-                    raise AssertionError("Chrome never opened its DevTools port")
-                time.sleep(0.05)
-            port = port_file.read_text().split()[0]
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as r:
-                target = next(t for t in json.load(r) if t["type"] == "page")
-            asyncio.run(_session(target["webSocketDebuggerUrl"], base, check))
-        finally:
+            chrome.wait(timeout=10)
+        except subprocess.TimeoutExpired:
             chrome.kill()
             chrome.wait()
+        _rmtree_retry(profile)
+
+
+def _rmtree_retry(path, attempts=20, delay=0.25):
+    # the browser's helper processes may still be writing the profile as it
+    # exits; retry briefly so a straggler doesn't fail the run — a real leak
+    # still raises on the last attempt
+    for i in range(attempts):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 async def _session(ws_url, base, check):

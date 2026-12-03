@@ -33,7 +33,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from ._errors import HandlerError, ProtocolError, RemoteError
+from ._errors import HandlerError, ProtocolError, RemoteError, UserError, locate
 from ._pool import Deferred, Pool, session_key
 
 MAX_FRAME = 64 << 20
@@ -123,6 +123,10 @@ class _Pending:
                 traceback.print_exc()
 
 
+def _print_user_error(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 #: handle(method, params) -> result; runs on a worker thread.
 Handler = Callable[[str, Any], Any]
 
@@ -137,6 +141,7 @@ class Connection:
         *,
         immediate: dict[str, Callable[[Any], Any]] | None = None,
         error_message: Callable[[BaseException], str] | None = None,
+        user_error: Callable[[str], None] | None = None,
         workers: int = 1,
     ):
         self._sock = sock
@@ -144,6 +149,7 @@ class Connection:
         self._handler = handler
         self._immediate = immediate or {}
         self._error_message = error_message or (lambda e: f"{type(e).__name__}: {e}")
+        self._user_error = user_error or _print_user_error
         self._wlock = threading.Lock()
         self._plock = threading.Lock()
         self._next_id = 0
@@ -259,6 +265,12 @@ class Connection:
             result = run()
         except HandlerError as e:
             self._send_reply(fid, None, e)
+            return None
+        except UserError as e:
+            # the app's mistake, which the SDK caught: one line naming the
+            # app's file and line, no traceback of the SDK's frames
+            self._user_error(f"vuka: {locate(e)}")
+            self._send_reply(fid, None, HandlerError("internal", self._error_message(e)))
             return None
         except Exception as e:  # noqa: BLE001 — a handler's exception is an internal err frame
             traceback.print_exc(file=sys.stderr)

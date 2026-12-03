@@ -39,9 +39,11 @@ with another visitor's. The SDK marks it so when it takes
 (or ``False``) says it outright.
 
 The engine's built-ins need no processor: ``request`` (``path``,
-``query`` — each parameter's first value —, ``params``), ``csrfToken``
-and ``page`` (``title``, ``component``, ``route``). A processor can't take
-one of their names.
+``query`` — each parameter's first value —, ``params``), ``csrfToken``,
+``page`` (``title``, ``component``, ``route``) and ``ctx``, the signed-in
+visitor — ``{ctx.user.name}``, ``if ctx.user``, ``if ctx.can("perm")``,
+filled by the engine with no call to the app (vuka-lang/web#217). A
+processor can't take one of their names.
 """
 
 from __future__ import annotations
@@ -59,16 +61,21 @@ from pathlib import Path
 from typing import Any
 
 from . import _aio
-from ._errors import HandlerError, VukaError, did_you_mean
+from ._errors import HandlerError, UserError, VukaError, did_you_mean
 
 #: The engine's built-in variables and their fields (``()``: a value with no
 #: members; ``None``: members unchecked). The table grows with the engine.
 BUILTINS: dict[str, tuple[str, ...] | None] = {
     "csrfToken": (),
     "messages": None,  # the visitor's flash messages (vuka.flash): a list of {level, text}
+    "ctx": ("user",),  # the signed-in visitor: ctx.user (the user's record, or None) and ctx.can("perm")
     "page": ("component", "route", "title"),
     "request": ("params", "path", "query"),
 }
+
+#: The built-in of the signed-in visitor: a reserved name in templates — no
+#: processor, page field or loop's item takes it (E0394).
+CTX = "ctx"
 
 #: The attributes of :class:`vuka.Context` that say who the visitor is: a
 #: processor reading one is personal.
@@ -118,6 +125,12 @@ def context_processor(func: Any = None, name: str | None = None, *, personal: bo
     what = f"{where}: @vuka.context_processor on {func.__qualname__}"
     if not vname.isidentifier() or keyword.iskeyword(vname) or not vname.isascii():
         raise VukaError(f"{what}: {vname!r} isn't a template variable's name (letters, digits and _)")
+    if vname == CTX:
+        raise VukaError(
+            f'{what}: ctx is the engine\'s template built-in, the signed-in visitor (ctx.user, ctx.can("perm")), '
+            "so no processor takes its name (E0394); name the processor otherwise — templates read the "
+            "signed-in user as ctx.user with no processor"
+        )
     if vname in BUILTINS:
         raise VukaError(
             f"{what}: {vname} is a built-in variable ({', '.join(sorted(BUILTINS))}), which the engine gives; "
@@ -256,18 +269,22 @@ def values_of(spec: ProcessorSpec, out: Any) -> dict[str, Any]:
     """What a processor returned as the variable's values: an object of its fields."""
     from ._live import to_json
 
-    what = f"the context processor {spec.name}"
+    what = f"the context processor {spec.name} ({spec.where})"
     if dataclasses.is_dataclass(out) and not isinstance(out, type):
         out = {f.name: getattr(out, f.name) for f in dataclasses.fields(out)}
     if not isinstance(out, Mapping):
-        raise TypeError(f"{what} returned {type(out).__name__} {out!r}: a processor returns a dataclass or a dict")
+        raise UserError(f"{what} returned {type(out).__name__} {out!r}: return a dataclass or a dict", where=spec.where)
     if spec.fields is not None:
         for k in out:
             if k not in spec.fields:
-                raise TypeError(
-                    f"{what} returned the field {k!r}, which its type doesn't declare ({', '.join(spec.fields)})"
+                raise UserError(
+                    f"{what} returned the field {k!r}, which its type doesn't declare ({', '.join(spec.fields)})",
+                    where=spec.where,
                 )
-    return to_json(dict(out), what)
+    try:
+        return to_json(dict(out), what)
+    except UserError as e:
+        raise UserError(e.message, where=spec.where) from None
 
 
 # -- refresh -----------------------------------------------------------------

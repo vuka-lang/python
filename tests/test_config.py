@@ -162,7 +162,24 @@ def test_manifest_part(tmp_path, monkeypatch):
     assert part["config"] == [
         {
             "section": "server",
-            "fields": {"addr": "string", "workers": "int", "processes": "any"},
+            "fields": {
+                "addr": "string",
+                "workers": "int",
+                "processes": "any",
+                "relay": "string",
+                "live_key": "string",
+                "replicas": "int",
+                "trusted_proxies": "[]string",
+                "compression": "any",
+                "max_body": "int",
+                "headers.enabled": "bool",
+                "headers.content_type_options": "string",
+                "headers.referrer_policy": "string",
+                "headers.frame_options": "string",
+                "headers.csp": "string",
+                "headers.hsts": "duration",
+                "headers.hsts_subdomains": "bool",
+            },
             "from": "the vuka SDK",
         }
     ]
@@ -171,6 +188,52 @@ def test_manifest_part(tmp_path, monkeypatch):
     part = cfg.manifest_part(tmp_path)
     assert "config_file" not in part and [s["section"] for s in part["config"]] == ["server", "pay"]
     assert cfg.manifest_part(None, force=True)["config"][0]["section"] == "server"
+
+
+def test_manifest_part_replicas(tmp_path, monkeypatch):
+    # several engines (vuka-lang/web#186): the replicas' settings set by the
+    # environment alone make the engine resolve [server]
+    monkeypatch.delenv(cfg.EXPLICIT_ENV, raising=False)
+    monkeypatch.setattr(cfg, "_explicit", None)
+    for v in cfg._REPLICA_ENV:
+        monkeypatch.delenv(v, raising=False)
+    assert cfg.manifest_part(tmp_path) == {}
+    monkeypatch.setenv("SERVER_RELAY", "redis://cache:6379")
+    part = cfg.manifest_part(tmp_path)
+    fields = part["config"][0]["fields"]
+    assert part["config"][0]["section"] == "server"
+    assert (fields["relay"], fields["live_key"], fields["replicas"]) == ("string", "string", "int")
+
+
+def test_manifest_part_settings(tmp_path, monkeypatch):
+    # the production settings (vuka-lang/web#193): declared without defaults,
+    # the engine's being a Go app's; one set by the environment alone makes
+    # the engine resolve [server]
+    monkeypatch.delenv(cfg.EXPLICIT_ENV, raising=False)
+    monkeypatch.setattr(cfg, "_explicit", None)
+    for k in cfg._SERVER_SETTINGS:
+        monkeypatch.delenv("SERVER_" + k.replace(".", "_").upper(), raising=False)
+    assert cfg.manifest_part(tmp_path) == {}
+    for var in ("SERVER_TRUSTED_PROXIES", "SERVER_MAX_BODY", "SERVER_HEADERS_CSP"):
+        monkeypatch.setenv(var, "x")
+        server = cfg.manifest_part(tmp_path)["config"][0]
+        assert server["section"] == "server" and "defaults" not in server
+        assert server["fields"]["headers.hsts"] == "duration"
+        monkeypatch.delenv(var)
+    assert cfg.manifest_part(tmp_path) == {}
+
+
+def test_server_table_is_the_sdks():
+    @dataclass
+    class Server:
+        max_body: int = 0
+
+    with pytest.raises(
+        VukaError,
+        match=r"\[server\] is the SDK's "
+        r"\(addr, workers, processes, relay, live_key, replicas, and the engine's settings\)",
+    ):
+        vuka.config.section("server", Server)
 
 
 def test_plan_config(tmp_path):

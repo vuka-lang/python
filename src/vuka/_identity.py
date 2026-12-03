@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _aio
-from ._errors import HandlerError, VukaError
+from ._errors import HandlerError, UserError, VukaError
 
 # -- gates -------------------------------------------------------------------
 
@@ -196,6 +196,8 @@ def users(
     throttle: Mapping[str, Any] | None = None,
     live_recheck: Any = None,
     failed_login_time: Any = None,
+    token_ttl: Any = None,
+    jwt: bool = False,
 ) -> Any:
     """Declare the app's user loader: ``@vuka.users`` or ``@vuka.users(cache="5m", …)``.
 
@@ -212,11 +214,17 @@ def users(
     ``live_recheck`` how often a live page loads its user again (60s);
     ``failed_login_time`` the least time a failed login's answer takes
     (300ms). They are the Go auth module's settings, with its defaults.
+
+    ``token_ttl`` is how long a bearer token :func:`vuka.tokens.issue`
+    makes lasts (30 days); ``jwt=True`` declares the ``[jwt]`` table of
+    ``vuka.toml`` (``key``, ``public_key``, ``issuer``, ``audience``,
+    ``leeway``; ``JWT_KEY`` and the like from the environment) whose
+    settings verify bearer JWTs another service signed (:mod:`vuka.tokens`).
     """
     if func is None:
         return lambda f: users(
             f, cache=cache, login=login, roles=roles, throttle=throttle,
-            live_recheck=live_recheck, failed_login_time=failed_login_time,
+            live_recheck=live_recheck, failed_login_time=failed_login_time, token_ttl=token_ttl, jwt=jwt,
         )  # fmt: skip
     global loader
     if not isinstance(func, types.FunctionType):
@@ -236,6 +244,10 @@ def users(
         config["live_recheck"] = _duration("live_recheck", live_recheck)
     if failed_login_time is not None:
         config["failed_login_time"] = _duration("failed_login_time", failed_login_time)
+    if token_ttl is not None:
+        config["token_ttl"] = _duration("token_ttl", token_ttl)
+    if jwt:
+        _declare_jwt()
     if login is not None:
         if not isinstance(login, str) or not login.startswith("/"):
             raise VukaError(f'{what}: login={login!r}: a path of the app ("/login")')
@@ -260,6 +272,27 @@ def users(
     loader = UsersSpec(func=func, where=where, source=source, returns=_returns(func), config=config)
     func.__vuka_users__ = loader  # type: ignore[attr-defined]
     return func
+
+
+@dataclass
+class JwtConfig:
+    """``[jwt]``: how the engine verifies bearer JWTs another service signed
+    (Go's ``auth.JWT``): ``key`` (HS256's secret, at least 32 bytes) or
+    ``public_key`` (RS256's, a PEM block or a PEM file's path), one of them;
+    ``issuer`` and ``audience`` a token must carry when set; ``leeway`` the
+    clock skew allowed (a minute when zero)."""
+
+    key: str = ""
+    public_key: str = ""
+    issuer: str = ""
+    audience: str = ""
+    leeway: datetime.timedelta = datetime.timedelta(0)
+
+
+def _declare_jwt() -> None:
+    from . import config as _config
+
+    _config.section("jwt", JwtConfig)
 
 
 def _returns(func: Any) -> Any:
@@ -336,7 +369,7 @@ def load_user(params: Mapping[str, Any], container: Any) -> dict[str, Any] | con
                 await scope.aclose(e)
                 raise
             await scope.aclose(None)
-            return result_of(out)
+            return result_of(out, spec.where)
 
         return _aio.submit(run())
     scope = CallScope(ctx)
@@ -347,25 +380,32 @@ def load_user(params: Mapping[str, Any], container: Any) -> dict[str, Any] | con
         scope.close(e)
         raise
     scope.close(None)
-    return result_of(out)
+    return result_of(out, spec.where)
 
 
-def result_of(user: Any) -> dict[str, Any]:
+def result_of(user: Any, where: str | None = None) -> dict[str, Any]:
     """What the loader returned as load_user's result."""
     from ._live import to_json
 
     if user is None:
         return {"user": None}
-    rec = to_json(user, "the user the loader returned")
+    what = f"the user loader ({where})" if where else "the user loader"
+    try:
+        rec = to_json(user, f"the user returned by {what}")
+    except UserError as e:
+        raise UserError(e.message, where=where) from None
     if not isinstance(rec, dict):
-        raise TypeError(f"the user loader returned {type(user).__name__} {user!r}: a user is a dataclass or a dict")
+        raise UserError(
+            f"{what} returned {type(user).__name__} {user!r}: return a dataclass or a dict (or None: no such user)",
+            where=where,
+        )
     out: dict[str, Any] = {"user": rec}
     for k in ("perms", "roles"):
         v = rec.get(k)
         if v is None:
             continue
         if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
-            raise TypeError(f"the user loader's user has {k} {v!r}: a list of non-empty strings")
+            raise UserError(f"{what} returned a user whose {k} is {v!r}: a list of non-empty strings", where=where)
         out[k] = v
     return out
 

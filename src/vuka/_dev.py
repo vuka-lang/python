@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _crons, _css, _di, _islands
+from . import _api, _crons, _css, _di, _islands
 from . import config as _config
 from ._app import App, Compiler, load_app
 from ._console import Console
@@ -273,6 +273,7 @@ class DevLoop:
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
         _crons.registry.forget(saved)  # and their crons
+        _api.forget(saved)  # and their API prefixes
         try:
             return load_app(
                 self.pages_dir,

@@ -14,7 +14,7 @@ validation; it serves cached pages, static responses, signal updates
 and JS chains without calling Python at all. What reaches your process
 is the part only your app can answer: `mount`, an event, a broadcast
 message. The split shows up directly in the numbers
-([bench/BENCH.md](bench/BENCH.md)): a cached page serves **45,815
+([bench/BENCH.md](https://github.com/vuka-lang/python/blob/main/bench/BENCH.md)): a cached page serves **45,815
 requests/s — 86% of the same page written in Go** — because a cached
 GET never leaves the engine, and your state is safe in the engine's
 memory whatever happens to the Python process. Plain Python, engine
@@ -71,19 +71,23 @@ vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
 the whole setup:
 
 ```console
-$ pip install vuka                              # once published to PyPI
-$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+$ pip install vuka
 ```
 
-There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
-and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
-installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
-SDK reaches the engine over a unix socket, which CPython doesn't offer on
-Windows.
+**Platform notes.**
 
-Without a platform wheel (a source checkout, `pip install -e .`, another
-platform), `go install` both binaries; the SDK finds them on `PATH`, else
-in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+- Wheels: macOS (arm64, x86_64; macOS 12 or newer), Linux (x86_64,
+  arm64; glibc and musl) and Windows (amd64). Python 3.11 or newer.
+- **Windows:** the wheel installs and compiles pages, but `vuka.run()`
+  doesn't serve there yet: the SDK reaches the engine over a unix socket,
+  which CPython doesn't offer on Windows.
+- **Anywhere else** pip installs the sdist, which carries no binaries:
+  `vuka.run()` then stops with a message naming the wheels and the
+  `go install` commands below.
+
+Without a platform wheel (the sdist, a source checkout, `pip install -e .`,
+another platform), `go install` both binaries; the SDK finds them on
+`PATH`, else in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
 
 ```console
 $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
@@ -142,6 +146,7 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 @vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
 def sweep(sessions: Sessions): ...
 
+signup: vuka.Form[Signup]          # a form: a dataclass of vuka.field(...)s (see Forms)
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
@@ -1026,8 +1031,116 @@ def orders(): ...
   `Retry-After` by the engine; `vuka.login_wait` asks first and returns a
   `vuka.Throttled(retry_after, message)` or `None`.
 
+Markup reads the signed-in visitor with no code of the app's: `ctx` is a
+built-in of every page, layout and component, filled by the engine from
+the user it already holds (no call to the app):
+
+```html
+if ctx.user {
+  <a href="/account">{ctx.user.name}</a>
+  if ctx.can("orders.read") {
+    <a href="/orders">Orders</a>
+  }
+} else {
+  <a href="/login">Sign in</a>
+}
+```
+
+`ctx.user` is the loader's record (its fields as the dataclass or dict
+has them), `None` for an anonymous visitor; `ctx.can("perm")` matches the
+user's perms as the gates do (`orders.*`, `*`). A page reading `ctx` is
+the visitor's own: it shares no broadcast render, and a cached page
+(`vuka.Cache`) is kept per visitor. `ctx` is reserved: a field or a
+processor named `ctx` is a startup error (E0394).
+
 `vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
 (the loader loads it), `app.sign_out()` signs it out.
+
+## APIs: tokens and CORS
+
+Clients that aren't the app's pages — a mobile app, a CLI, a partner's
+server, a script on another origin — call endpoints under a prefix the
+app declares an API, and sign in with a bearer token rather than the
+visitor's cookie:
+
+```python
+import vuka
+
+vuka.api("/api/", cors=vuka.CORS(origins=["https://shop.example"]))
+
+
+@vuka.post("/api/token")
+def token(body: dict, users: Users):
+    email = body["email"]
+    u = users.by_email(email)
+    if (wait := vuka.login_wait(email, u and u.id)) is not None:
+        return vuka.Response(429, {"error": wait.message}, {"Retry-After": str(wait.retry_after)})
+    if u is None or not check_password(body["password"], u.hash):
+        vuka.login_failed(email, u and u.id)
+        return vuka.Response(401, {"error": "invalid login or password"})
+    t = vuka.tokens.issue(u.id, name="mobile")
+    return {"access_token": t.token, "token_type": "Bearer", "expires_in": t.expires_in}
+
+
+@vuka.get("/api/orders", auth=vuka.requires("orders.read"))
+def orders(req: vuka.Request, store: Store):
+    return store.orders_of(req.visitor.user_id)
+
+
+@vuka.post("/api/logout")
+def logout(req: vuka.Request):
+    vuka.tokens.revoke(req.headers["authorization"])
+```
+
+- `vuka.api(prefix, cors=None, token_only=True)` — Go's `web.TokenOnly`
+  and `web.CORS`. Under a token-only prefix the engine takes the
+  request's cookies off and drops its answer's `Set-Cookie`: a browser's
+  session never signs it in, so a cross-site script can't ride it, and
+  the cross-origin check is lifted there. Its endpoints see the
+  `Authorization` header in `req.headers`; `req.visitor` has no session
+  (`id` is `""`, and writing the session raises), but `login_failed` and
+  `login_wait` count in the throttle as anywhere. No page may live under a
+  token-only prefix: pages need the cookie.
+- `vuka.CORS(origins, methods=…, headers=…, expose_headers=…,
+  credentials=False, max_age=…)` — Go's `web.CORSConfig` and its
+  defaults: the engine answers preflights (204) before any route or gate,
+  allows GET, HEAD and POST and the `Content-Type` header (and
+  `Authorization` under a token-only prefix), and says which origin may
+  read each answer; `["*"]` allows any origin; an origin not listed gets
+  answers without the CORS headers, which its browser keeps from the
+  page. CORS is not access control: gate the endpoints.
+- `vuka.tokens.issue(user_id, name="", ttl=None)` returns a
+  `vuka.tokens.Token` (`token`, `expires`, `expires_in`) — the token is
+  `vka_` and 32 random bytes, shown once: the engine keeps only its
+  SHA-256. It lasts `ttl` (seconds, a timedelta or `"720h"`), else
+  `@vuka.users(token_ttl=…)`, 30 days by default. `vuka.tokens.revoke(token)`
+  ends one (its live pages close); `vuka.tokens.revoke_user(id)` ends
+  every token and session of a user and the JWTs issued for it before now.
+- A request with `Authorization: Bearer <token>` — on any route, as in a
+  Go app — is signed in as the token's user (the `@vuka.users` loader
+  loads it) for the gates, `req.visitor.user` and `ctx.user`. A token
+  that doesn't verify (unknown, expired, revoked) is answered 401 by the
+  engine before the app hears of it, never served as anonymous. A gate
+  refusing an anonymous API client answers 401 JSON with
+  `WWW-Authenticate: Bearer` (a browser's page visit, `Accept:
+  text/html`, goes to the login page instead), a missing perm 403.
+- **Tokens live in the engine's memory**, as the Go auth module's default
+  store: an engine restart ends them all (clients sign in again), and two
+  engines don't share them. Use JWTs when that matters.
+- **JWTs** another service signs (an identity provider, a gateway):
+  `@vuka.users(jwt=True)` declares the `[jwt]` table, Go's `auth.JWT`
+  fields — `key` (HS256's secret, at least 32 bytes) or `public_key`
+  (RS256's, a PEM block or a file's path), one of them, which also pins
+  the algorithm; `issuer` and `audience` a token must carry when set;
+  `leeway` (a minute). Set it in `vuka.toml` or the environment
+  (`JWT_KEY`); without a key JWTs are refused. A token's `sub` is the user
+  id, its `exp` required.
+
+```toml
+[jwt]
+audience = "shop"
+# key comes from the environment: JWT_KEY
+```
 
 ## Settings: vuka.toml
 
@@ -1129,6 +1242,54 @@ the `VUKA_*` variables set: `addr` (where the engine listens), `workers`
 `addr`, not over `SERVER_ADDR`. Development stays a switch of the real
 environment (`--dev`, `VUKA_DEV`), never a file's: a `vuka.toml` deployed
 with the app can't turn development on.
+
+**Production settings.** `[server]` also holds the engine's settings for
+serving behind a load balancer, read by the engine as a Go vuka app reads
+its own (`web.TrustedProxies`, `web.Compression`, `web.MaxRequestBody`,
+`web.Headers`). Unset, each is the Go app's default:
+
+```toml
+[server]
+trusted_proxies = ["10.0.0.0/8"]  # SERVER_TRUSTED_PROXIES="10.0.0.0/8,10.1.2.3"; default none
+compression     = 5               # 1 (fastest) to 11 (smallest), or "off"; SERVER_COMPRESSION; default 5
+max_body        = 67108864        # bytes, negative for no limit; SERVER_MAX_BODY; default 32 MiB
+
+[server.headers]                  # SERVER_HEADERS_CSP, SERVER_HEADERS_HSTS, …
+enabled              = true       # false: none of the security headers (a proxy sets them)
+content_type_options = "nosniff"
+referrer_policy      = "strict-origin-when-cross-origin"
+frame_options        = "DENY"     # or "SAMEORIGIN"; "-" leaves a header out
+csp                  = "frame-ancestors 'none'"
+hsts                 = "8760h"    # sent on HTTPS requests; negative leaves it out
+hsts_subdomains      = false
+```
+
+- `trusted_proxies` names the proxies in front of the app (CIDRs or
+  addresses). Only from them does the engine read `X-Forwarded-For` for
+  the visitor's address and `X-Forwarded-Proto` for HTTPS (which `hsts`
+  needs). The login throttle (see [Users and sign-in](#users-and-sign-in))
+  counts failures by that address: behind a load balancer without it, every
+  visitor is the balancer's address, and one visitor's failures lock all of
+  them out. Without it, `X-Forwarded-For` is ignored, so a client can't pick
+  its own address.
+- `compression` covers pages and endpoints; `"off"` for a proxy that
+  compresses.
+- `max_body` answers a longer request body — a form, a page's push, an
+  endpoint's — with 413 before a handler runs. An endpoint's body is also
+  capped at 1 MiB whatever `max_body` allows, and upload fields keep their
+  own `max_size`: `max_body` doesn't cut a file an upload field takes.
+- A value the engine can't serve — an entry of `trusted_proxies` that is
+  neither a CIDR nor an address, a `compression` outside 1–11, a `max_body`
+  of 0, a `frame_options` other than `DENY`/`SAMEORIGIN`, `enabled = false`
+  beside another header key — stops the app at startup, naming the key and
+  where it was set:
+
+```text
+vuka: the engine refused the app (ready_failed): server.compression (SERVER_COMPRESSION): a level from 1 (fastest) to 11 (smallest), or "off" for no compression
+```
+
+Setting only the environment variables is enough: the app reads `[server]`
+when any of them is set.
 
 **The `vuka` command** reads the same file: `vuka fmt` (and the editor)
 lays out the pages by `[fmt]` (`width`, `tailwind`), and the editor
@@ -1494,9 +1655,10 @@ personal, which keeps the pages reading it from sharing broadcast renders;
 `@vuka.context_processor(personal=True)` says so outright.
 
 The engine gives built-ins with no processor: `request` (`path`, `query` —
-each parameter's first value — and `params`), `csrfToken`, and `page`
+each parameter's first value — and `params`), `csrfToken`, `page`
 (`title` — `@vuka.live(title="…")`, else the app's name — `component` and
-`route`). A processor can't take one of their names. An app with
+`route`) and `ctx`, the signed-in visitor (see Users and sign-in). A
+processor can't take one of their names. An app with
 processors declares the `context` cap in `ready`.
 
 ## The ui kit
@@ -1624,6 +1786,71 @@ def save(self, form: dict, notes: Notes):
     note = notes.add(form["text"])
     self.navigate(f"/notes/{note.id}")
 ```
+
+## Forms
+
+A form is a dataclass. A page holds it as a `vuka.Form[T]` field and
+renders it with `<ui.Form for={…}>`; the engine keeps it as a Go page's
+form is kept — binding what the visitor sends, checking the declared rules
+with Go's messages as the visitor goes, keeping what was typed, the error
+summary, the dirty state — and runs the submit handler only once every rule
+passed, with the checked values as a `T`:
+
+```python
+@dataclass
+class Signup:
+    name: str = vuka.field(label="Full name", validate="max=80")
+    email: str = vuka.field(widget="email", validate="email")
+    plan: str = vuka.field(widget="radio", choices=[("free", "Free"), ("pro", "Pro")])
+    country: str = vuka.field(choices={"tz": "Tanzania", "ke": "Kenya"})
+    city: str = vuka.field(depends="country")
+    nickname: str | None = vuka.field(help="What we call you")
+    agree: bool = vuka.field(label="I accept the terms", validate="required",
+                             msg={"required": "Accept the terms to continue"})
+
+    def city_choices(self):            # the city's choices, from the form's values
+        return CITIES.get(self.country, [])
+
+@vuka.live("/join")
+class Join(vuka.Live):
+    signup: vuka.Form[Signup]
+
+    def mount(self):
+        self.signup.load(current_user_profile())   # optional: a record to edit
+
+    def save(self, form: Signup, users: Users):
+        if users.exists(form.email):
+            raise vuka.Invalid(email="That email address is already registered")
+        users.create(form)
+```
+
+```html
+<ui.Form for={signup} onSubmit={save} submitLabel="Join"/>
+```
+
+- **What is required follows the type**: a plain `str`, `int` or `float`
+  must be filled, `T | None` may stay empty (and is `None`), a `bool` is a
+  checkbox (unticked is `False`; `validate="required"` makes it a must),
+  `list[str]` a checkbox per choice. `validate` takes the Go form's rules
+  (`required`, `min=n`, `max=n`, `len=n`, `email`, `oneof=a b`), `widget`
+  its controls (`textarea`, `radio`, `password`, `email`, `numeric`, …).
+- **The markup** is the form's own when `<ui.Form>` has none: every field
+  and a submit button. Between its tags it is yours, `<ui.Field
+  for={signup.email}/>` being one whole field.
+- **In a handler** `self.signup` is the form: `self.signup.values` (a
+  `Signup`; `self.signup.email` reads and writes it), `dirty`,
+  `changed`, `touched`, `errors`, `valid`, `submitted`, `saved`, and
+  `load(record)` (a dict, a dataclass or an object: the values the form
+  edits and compares with, taken by every control) and `reset()`. The
+  templates read the same: `{signup.values.email}`, `if signup.dirty`.
+- **On success** the form empties, unless the handler loaded or reset it.
+  `vuka.Invalid` answers with errors, shown at their fields and in the
+  summary. Without script, the form posts to its page: 422 with its
+  errors, 303 once the handler succeeded.
+- **Messages** come from the app's catalogue, in the visitor's language:
+  `vuka.configure_forms(messages={"sw": {"validate.required": "Weka
+  {label}", "form.problem": "Kuna tatizo"}})` (beside `mark_required`,
+  `required_attr` and `browser_checks`, a Go app's `ui.Configure`).
 
 ## Linking by name
 
@@ -1898,6 +2125,37 @@ RUN python app.py build
 ENV VUKA_BUILD=required
 CMD ["python", "app.py"]
 ```
+
+### Several replicas
+
+Several copies of the app — each `python app.py` with its engine — can
+serve one hostname behind a load balancer. They share what the engine
+shares between replicas through a Redis every copy names, in `[server]`
+or the environment:
+
+```toml
+[server]
+relay    = "redis://cache.internal:6379/0"   # SERVER_RELAY; rediss:// over TLS
+live_key = "…at least 32 bytes, the same on every replica…"  # SERVER_LIVE_KEY
+replicas = 3                                 # SERVER_REPLICAS
+```
+
+- `vuka.publish` from any replica reaches the subscribed pages of all of
+  them, and drops every replica's cached pages tagged with the topic.
+- `vuka.cache.purge(...)` reaches every replica; each keeps its own
+  cached pages.
+- Presence lists show the members of every replica.
+- A cron's tick runs on one replica.
+- A page one replica rendered can reconnect to another (`live_key`).
+
+Each replica keeps its own live pages, visitors' sessions and sign-ins,
+uploads, and workers: the load balancer keeps a page's socket on the
+replica that accepted it, and should send a visitor to one replica
+(cookie or address affinity), or a sign-in made on one isn't known on
+another. `replicas` above 1 without a `relay`, or a `relay` without a
+`live_key`, stops the app at startup with the engine's message. Setting
+only the environment variables is enough: the app reads `[server]` when
+any of them is set.
 
 ### Islands: browser components
 
@@ -2567,9 +2825,9 @@ bundled binaries, and the job fails if it is skipped. The macOS x86_64
 wheel is cross-compiled on the arm64 runner and tested with an x64 Python
 under Rosetta; the Windows wheel gets the smoke check
 (`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
-artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
-commented trusted-publishing job to enable once a PyPI trusted publisher
-is set up for it.
+artifacts. `.github/workflows/release.yml` calls it on a `v*` tag, builds
+and checks the sdist beside the wheels, and publishes them all to PyPI
+with Trusted Publishing; RELEASING.md is the maintainer's checklist.
 
 ## License
 

@@ -9,11 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    _api,
     _context,
     _crons,
     _di,
     _endpoints,
     _errorpages,
+    _forms,
     _guard,
     _identity,
     _ir,
@@ -80,6 +82,8 @@ class App:
             out.append("presence")
         if any(p.spec.has_on_change for p in self.pages):
             out.append("bind")
+        if "form" in kinds:
+            out.append("forms")
         if _ir.uses_kit([p.spec.ir for p in self.pages] + [lay.ir for lay in self.layouts.values()]):
             out.append("kit")
         if any(p.spec.loaders for p in self.pages):
@@ -217,6 +221,7 @@ def load_app(
     )
 
     _endpoints.check_routes(routes)
+    _api.check_routes(routes)  # no page under a token-only prefix
     if project is not None:
         from .db import auto as _db_auto
 
@@ -327,9 +332,13 @@ def manifest_of(
         m["islands"] = dict(islands)
     if _identity.loader is not None:
         m["identity"] = _identity.loader.manifest()
+    if apis := _api.manifest():
+        m["api"] = apis
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
+    if _forms.forms_config is not None:
+        m["forms"] = dict(_forms.forms_config)  # vuka.configure_forms
     m.update(_reads.manifest_part([p.spec for p in pages], None))  # "db", for the pages' queries
     return m
 
