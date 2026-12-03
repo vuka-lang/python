@@ -304,17 +304,7 @@ class Console:
         (``verb`` "loading" for pages taken from the build artifact)."""
         total = _count_pages(pages_dir)
         with self.stage(verb, plural(total, "page"), total=total) as st:
-
-            def counted(markup: str, filename: str, display: str, **kw: Any) -> Any:
-                st.current = display
-                try:
-                    return compile_ir(markup, filename, display, **kw)
-                finally:
-                    if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
-                        st.count += 1
-                    self.tick()
-
-            yield counted
+            yield _Counted(compile_ir, st, self.tick)
 
     # -- the engine -----------------------------------------------------
 
@@ -396,3 +386,26 @@ def _count_pages(pages_dir: Path) -> int:
         return len(discover(Path(pages_dir)))
     except OSError:
         return 0
+
+
+class _Counted:
+    """A compiler counting the pages it compiles into a stage: its other
+    calls and attributes (``texts``, ``head``, ``takes_context``) are the
+    wrapped compiler's."""
+
+    def __init__(self, compile_ir: Callable[..., Any], st: Any, tick: Callable[[], None]):
+        self._compile_ir = compile_ir
+        self._st = st
+        self._tick = tick
+
+    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
+        self._st.current = display
+        try:
+            return self._compile_ir(markup, filename, display, **kw)
+        finally:
+            if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
+                self._st.count += 1
+            self._tick()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._compile_ir, name)
