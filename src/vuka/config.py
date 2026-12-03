@@ -302,7 +302,8 @@ def section(name: str, cls: type[T]) -> Section[T]:
         raise VukaError(f"{where}: vuka.config.section({name!r}, {cls!r}): the table's type is a @dataclass")
     if name == SERVER:
         raise VukaError(
-            f"{where}: [server] is the SDK's (addr, workers, processes): name the app's table something else"
+            f"{where}: [server] is the SDK's (addr, workers, processes, and the engine's settings): "
+            "name the app's table something else"
         )
     fields = _fields(cls, where)
     s = Section(name, cls, fields, _defaults(cls), where)
@@ -351,6 +352,31 @@ def sections() -> list[Section[Any]]:
 #: [server]'s fields, declared by the SDK for every app reading config.
 _SERVER_FIELDS = {"addr": "string", "workers": "int", "processes": "any"}
 
+#: [server]'s production settings, the engine's alone (vuka-lang/web#193): the
+#: SDK declares them without defaults (unset, the engine's are a Go app's) and
+#: the engine reads them, as a Go app's TrustedProxies, Compression,
+#: MaxRequestBody and Headers / NoSecurityHeaders.
+_SERVER_SETTINGS = {
+    "trusted_proxies": "[]string",
+    "compression": "any",
+    "max_body": "int",
+    "headers.enabled": "bool",
+    "headers.content_type_options": "string",
+    "headers.referrer_policy": "string",
+    "headers.frame_options": "string",
+    "headers.csp": "string",
+    "headers.hsts": "duration",
+    "headers.hsts_subdomains": "bool",
+}
+_SERVER_FIELDS.update(_SERVER_SETTINGS)
+
+
+def _settings_in_env() -> bool:
+    """Whether the environment sets one of the production settings
+    (``SERVER_MAX_BODY``, ``SERVER_HEADERS_CSP``, …): a deployment setting
+    nothing else still has the engine resolve ``[server]``."""
+    return any(os.environ.get("SERVER_" + k.replace(".", "_").upper()) for k in _SERVER_SETTINGS)
+
 
 def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any]:
     """The manifest's ``config`` and ``config_file`` for an app whose project
@@ -359,7 +385,8 @@ def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any
     file = project / FILE if project is not None else None
     has_file = file is not None and file.is_file()
     secs = sections()
-    if not (force or has_file or secs or _explicit or os.environ.get(EXPLICIT_ENV)):
+    settings = _settings_in_env()
+    if not (force or has_file or secs or settings or _explicit or os.environ.get(EXPLICIT_ENV)):
         return {}
     out: dict[str, Any] = {
         "config": [{"section": SERVER, "fields": dict(_SERVER_FIELDS), "from": "the vuka SDK"}]
