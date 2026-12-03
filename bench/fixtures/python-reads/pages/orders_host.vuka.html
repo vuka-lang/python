@@ -1,0 +1,24 @@
+<script lang="python">
+import vuka
+
+
+# before: the app's mount reads the rows (a mount call per load)
+@vuka.live("/orders-host")
+class OrdersHost(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = []
+
+    def mount(self, db: vuka.Db):
+        self.orders = db.fetchall(
+            "select id, customer, total from orders where status = ? order by id limit 50", (self.status,)
+        )
+</script>
+
+<main>
+  <h1>Orders</h1>
+  <table>
+    for _, o := range orders {
+      <tr key={o.id}><td>{o.id}</td><td>{o.customer}</td><td>{o.total}</td></tr>
+    }
+  </table>
+</main>
