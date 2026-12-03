@@ -75,6 +75,59 @@ def test_prebuilt_compiler_refuses_markup_it_has_not_seen(tmp_path):
         p("<div></div>", "index.vuka.html", "pages/index.vuka.html", layout=True)
 
 
+class _Compiler:
+    takes_context = True
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, markup, filename, display, **kw):
+        self.calls.append(kw)
+        if kw.get("templates") is not None:
+            return [{"name": "components.Card"}]
+        return {"markup": markup, "layout": bool(kw.get("layout"))}
+
+    def texts(self, templates, display):
+        return [f"text {t}" for t in templates]
+
+    def head(self, markup, filename, display):
+        return {"head": markup}
+
+
+def test_recorder_and_prebuilt_answer_as_the_compiler(tmp_path):
+    """The build's recorder and its artifact are the compiler to load_app: every
+    call the compiler takes, they take, and the artifact answers what the
+    recorder saw (vuka-lang/python#55)."""
+    from vuka._ir import CliCompiler
+
+    surface = {n for n in dir(CliCompiler) if not n.startswith("_")}
+    assert surface == {"takes_context", "texts", "head"}  # a new attribute: pass it through and test it here
+    inner = _Compiler()
+    rec = _build.Recorder(inner)
+    page = rec("<div/>", "a.vuka.html", "a", components=tmp_path, signals=["x"], context="[]", state=["n"])
+    layout = rec("<div/>", "l.vuka.html", "l", layout=True, context="[]")
+    decls = rec("", "", "components", templates=tmp_path)
+    head = rec.head("<head/>", "head.vuka.html", "head")
+    texts = rec.texts(["Note {id}", "Notes"], "a")
+    assert inner.calls[0] == {"components": tmp_path, "signals": ["x"], "context": "[]", "state": ["n"]}
+    assert rec.takes_context is True
+
+    built = _build.Prebuilt(tmp_path, {"ir": json.loads(json.dumps(rec.ir))})
+    for w in (rec, built):
+        for name in surface:
+            assert hasattr(w, name), (w, name)
+    assert built.takes_context is True
+    assert built("<div/>", "a.vuka.html", "a", components=tmp_path, signals=["x"], context="[]", state=["n"]) == page
+    assert built("<div/>", "l.vuka.html", "l", layout=True, context="[]") == layout
+    assert built("", "", "components", templates=tmp_path) == decls
+    assert built.head("<head/>", "head.vuka.html", "head") == head
+    assert built.texts(["Note {id}", "Notes"], "a") == texts
+    with pytest.raises(VukaError, match="not in the build artifact"):
+        built.texts(["Other"], "b")
+    with pytest.raises(VukaError, match="not in the build artifact"):
+        built.head("<head lang='x'/>", "head.vuka.html", "head")
+
+
 def test_mode(monkeypatch):
     monkeypatch.delenv("VUKA_BUILD", raising=False)
     assert _build.mode() == "auto"
