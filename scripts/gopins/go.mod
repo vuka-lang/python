@@ -14,9 +14,9 @@ require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/evanw/esbuild v0.28.2 // indirect
 	github.com/vuka-lang/orm/v2 v2.25.1-0.20261130180115-3966935a52b8 // indirect
-	github.com/vuka-lang/ui/v2 v2.26.1-0.20261202234254-7e11d45b7822 // indirect
-	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203000052-0286ec8ff026 // indirect
-	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203000052-0286ec8ff026 // indirect
+	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203124051-96372f460912 // indirect
+	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203130145-5fe134b59802 // indirect
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203122121-993c0c4221d4 // indirect
 	github.com/vuka-lang/web/v2 v2.26.1-0.20261202234952-863aa3cd8dcc // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect

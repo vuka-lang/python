@@ -124,10 +124,11 @@ def test_the_dev_loop_serves_a_component_edit(board):
         a.wait_for(a.out, r"vuka: reloaded components/card\.vuka\.html")
         assert cards(get(base + "/")) == [("One!", "first"), ("Two!", "second")]
 
-        # a new param: the page's call no longer fits, the last good build serves on
+        # a new param the page's call leaves out: null, as a Go component's
+        # field left out is its zero value
         edit(card, "<h2>{post.title}!</h2>", "<h2>{post.title}{subtitle}</h2>")
-        a.wait_for(a.err, r"subtitle")
-        assert cards(get(base + "/")) == [("One!", "first"), ("Two!", "second")]
+        a.wait_for(a.out, r"vuka: reloaded components/card\.vuka\.html")
+        assert cards(get(base + "/")) == [("One", "first"), ("Two", "second")]
         assert a.proc.poll() is None
 
         # the page passes it: both compile again and the new markup is served
