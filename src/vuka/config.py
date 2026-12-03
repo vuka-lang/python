@@ -216,8 +216,10 @@ class Section(Generic[T]):
 
     def manifest(self) -> dict[str, Any]:
         m: dict[str, Any] = {"section": self.name, "fields": {f.key: f.kind for f in self._fields}, "from": self.where}
-        if self._defaults:
-            m["defaults"] = self._defaults
+        source = _code_defaults.get(self.name)
+        defaults = {**self._defaults, **(source() if source is not None else {})}
+        if defaults:
+            m["defaults"] = defaults
         return m
 
     def get(self) -> T:
@@ -266,6 +268,16 @@ def _build(cls: type, values: Mapping[str, Any], kinds: Mapping[str, str], prefi
 
 _lock = threading.Lock()
 _sections: dict[str, Section[Any]] = {}
+#: defaults set in code over a section's dataclass defaults, by section: a
+#: function giving them when the manifest is built (vuka.db.use's url), which
+#: the engine resolves as the declared ones and any layer overrides
+_code_defaults: dict[str, Any] = {}
+
+
+def _defaults_from(section: str, source: Any) -> None:
+    """Take ``[section]``'s code defaults from ``source()`` (a dict by key)."""
+    with _lock:
+        _code_defaults[section] = source
 
 
 def section(name: str, cls: type[T]) -> Section[T]:
@@ -289,7 +301,9 @@ def section(name: str, cls: type[T]) -> Section[T]:
     if not (isinstance(cls, type) and dataclasses.is_dataclass(cls)):
         raise VukaError(f"{where}: vuka.config.section({name!r}, {cls!r}): the table's type is a @dataclass")
     if name == SERVER:
-        raise VukaError(f"{where}: [server] is the SDK's (addr, workers): name the app's table something else")
+        raise VukaError(
+            f"{where}: [server] is the SDK's (addr, workers, processes): name the app's table something else"
+        )
     fields = _fields(cls, where)
     s = Section(name, cls, fields, _defaults(cls), where)
     module = frame.f_globals.get("__name__", "")
@@ -335,7 +349,7 @@ def sections() -> list[Section[Any]]:
 
 
 #: [server]'s fields, declared by the SDK for every app reading config.
-_SERVER_FIELDS = {"addr": "string", "workers": "int"}
+_SERVER_FIELDS = {"addr": "string", "workers": "int", "processes": "any"}
 
 
 def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any]:

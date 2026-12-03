@@ -152,6 +152,38 @@ GETs; the cached row's ~250,000 GETs add one mount, and their parked
 sessions expire with no unmount sent. The Go column's spread is the
 shared machine's (load 13–20), not the cache.
 
+### Engine-run reads: a list page over SQLite (vuka-lang/web#203)
+
+`fixtures/python-reads`: one Python app, a SQLite file of 1,000 orders
+(seeded at start, WAL), and the same list page twice — 50 rows of
+`status = 'open'`, the same 3,090-byte markup:
+
+| page | how its rows are read |
+|---|---|
+| `/orders-host` (before) | the app's `mount(self, db: vuka.Db)` runs the query: every GET is a mount call to the Python worker |
+| `/orders-read` (after) | `orders: list[dict] = vuka.query("… where status = :status order by id limit 50")`, no `mount`: the engine runs the query on its own pool and calls the app for nothing |
+
+`./reads.sh` (`driver http`): 5 runs, a fresh server each, the two rows'
+order alternating run to run, each row as `http c=32` (32 connections,
+1s warm-up, 5s measured); `MAX_LOAD=14`, `GOMAXPROCS=4` for the engine and
+the driver. Median of 5 (`results/2026-12-03-m1pro-reads.jsonl`), engine at
+web `feat/engine-reads` (d895b8d), ui `v2.26.1-0.20261203145515-f57d1611fac5`;
+load average 13–17 throughout.
+
+| | before: `/orders-host` | after: `/orders-read` |
+|---|---:|---:|
+| requests/s | 1,248 | 6,404 |
+| p50 / p99 ms | 20.2 / 65.9 | 4.06 / 17.4 |
+| spread | 18% | 16% |
+| host calls per run | 6,100–9,100 mounts | 0 |
+
+5.1× the requests at a fifth of the latency: the after row is the engine's
+query (one read-only transaction, 50 rows) and its render, with the Python
+worker idle (`results/2026-12-03-m1pro-reads.hostcalls.txt`: every mount
+counted is the before row's). An earlier 5-run pass at load 10–30 gave
+the same ratio (652 against 3,791 requests/s, spread up to 95%); on this
+shared machine read the absolute numbers loosely, the ratio less so.
+
 ### Where the Python host's time goes
 
 The Python fixture times its worker's calls (`app.py` wraps
@@ -243,6 +275,9 @@ to fall below it before each run), `DRIVER_ARGS` (`./build/driver run -h`:
 durations, publish counts, concurrency). Results land in `out/`: the rows
 (`results-*.jsonl`), the versions (`meta-*.txt`), each server's log and the
 Python host's call counts (`hostcalls-*.txt`).
+
+`./reads.sh` runs the engine-run reads rows alone (same settings;
+`RUNS=1 ./reads.sh` for a quick look).
 
 A quick check that the harness works, ~2 minutes:
 

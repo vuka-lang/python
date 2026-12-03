@@ -176,36 +176,70 @@ def compute(app_dir: Path, pages_dir: Path) -> Hash:
 # -- the IR table ---------------------------------------------------------
 
 
-def ir_key(markup: str, layout: bool) -> str:
-    return _digest((("layout\0" if layout else "page\0") + markup).encode())
+def ir_key(markup: str, layout: bool = False, *, kind: str = "") -> str:
+    """The IR table's key for ``markup``: a page's or a layout's, or ``kind``'s
+    ("templates" for the components folder, "head", "texts")."""
+    kind = kind or ("layout" if layout else "page")
+    return _digest((kind + "\0" + markup).encode())
+
+
+def _kind(kw: dict[str, Any]) -> str:
+    return "templates" if kw.get("templates") is not None else "layout" if kw.get("layout") else "page"
+
+
+def _texts_key(templates: list[str]) -> str:
+    return ir_key(json.dumps(templates), kind="texts")
 
 
 class Recorder:
-    """A compiler recording every IR it returns, by markup."""
+    """A compiler recording every IR it returns, by markup: pages, layouts and
+    the components folder, the document's head and the pages' texts."""
 
     def __init__(self, compile_ir: Any):
         self.compile_ir = compile_ir
         self.ir: dict[str, Any] = {}
+        self.takes_context = getattr(compile_ir, "takes_context", False)
 
-    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
-        tree = self.compile_ir(markup, filename, display, **({"layout": True} if layout else {}))
-        self.ir[ir_key(markup, layout)] = tree
+    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
+        tree = self.compile_ir(markup, filename, display, **kw)
+        self.ir[ir_key(markup, kind=_kind(kw))] = tree
         return tree
+
+    def head(self, markup: str, filename: str, display: str) -> Any:
+        doc = self.compile_ir.head(markup, filename, display)
+        self.ir[ir_key(markup, kind="head")] = doc
+        return doc
+
+    def texts(self, templates: list[str], display: str) -> list[Any]:
+        out = self.compile_ir.texts(templates, display)
+        self.ir[_texts_key(templates)] = out
+        return out
 
 
 class Prebuilt:
     """A fresh artifact: a compiler answering from its IR table, and its stylesheet."""
+
+    #: load_app passes context= and state= as to the compiler that built the table
+    takes_context = True
 
     def __init__(self, folder: Path, meta: dict[str, Any]):
         self.folder = folder
         self.ir: dict[str, Any] = meta.get("ir") or {}
         self.css: Path | None = folder / CSS if meta.get("css") else None
 
-    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
-        tree = self.ir.get(ir_key(markup, layout))
-        if tree is None:
+    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
+        return self._lookup(ir_key(markup, kind=_kind(kw)), display)
+
+    def head(self, markup: str, filename: str, display: str) -> Any:
+        return self._lookup(ir_key(markup, kind="head"), display)
+
+    def texts(self, templates: list[str], display: str) -> list[Any]:
+        return self._lookup(_texts_key(templates), display)
+
+    def _lookup(self, key: str, display: str) -> Any:
+        if key not in self.ir:
             raise VukaError(f"{display}: not in the build artifact {display_path(self.folder)}; run the build again")
-        return tree
+        return self.ir[key]
 
 
 # -- building ---------------------------------------------------------------
