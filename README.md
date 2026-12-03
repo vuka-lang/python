@@ -1157,6 +1157,54 @@ the `VUKA_*` variables set: `addr` (where the engine listens), `workers`
 environment (`--dev`, `VUKA_DEV`), never a file's: a `vuka.toml` deployed
 with the app can't turn development on.
 
+**Production settings.** `[server]` also holds the engine's settings for
+serving behind a load balancer, read by the engine as a Go vuka app reads
+its own (`web.TrustedProxies`, `web.Compression`, `web.MaxRequestBody`,
+`web.Headers`). Unset, each is the Go app's default:
+
+```toml
+[server]
+trusted_proxies = ["10.0.0.0/8"]  # SERVER_TRUSTED_PROXIES="10.0.0.0/8,10.1.2.3"; default none
+compression     = 5               # 1 (fastest) to 11 (smallest), or "off"; SERVER_COMPRESSION; default 5
+max_body        = 67108864        # bytes, negative for no limit; SERVER_MAX_BODY; default 32 MiB
+
+[server.headers]                  # SERVER_HEADERS_CSP, SERVER_HEADERS_HSTS, …
+enabled              = true       # false: none of the security headers (a proxy sets them)
+content_type_options = "nosniff"
+referrer_policy      = "strict-origin-when-cross-origin"
+frame_options        = "DENY"     # or "SAMEORIGIN"; "-" leaves a header out
+csp                  = "frame-ancestors 'none'"
+hsts                 = "8760h"    # sent on HTTPS requests; negative leaves it out
+hsts_subdomains      = false
+```
+
+- `trusted_proxies` names the proxies in front of the app (CIDRs or
+  addresses). Only from them does the engine read `X-Forwarded-For` for
+  the visitor's address and `X-Forwarded-Proto` for HTTPS (which `hsts`
+  needs). The login throttle (see [Users and sign-in](#users-and-sign-in))
+  counts failures by that address: behind a load balancer without it, every
+  visitor is the balancer's address, and one visitor's failures lock all of
+  them out. Without it, `X-Forwarded-For` is ignored, so a client can't pick
+  its own address.
+- `compression` covers pages and endpoints; `"off"` for a proxy that
+  compresses.
+- `max_body` answers a longer request body — a form, a page's push, an
+  endpoint's — with 413 before a handler runs. An endpoint's body is also
+  capped at 1 MiB whatever `max_body` allows, and upload fields keep their
+  own `max_size`: `max_body` doesn't cut a file an upload field takes.
+- A value the engine can't serve — an entry of `trusted_proxies` that is
+  neither a CIDR nor an address, a `compression` outside 1–11, a `max_body`
+  of 0, a `frame_options` other than `DENY`/`SAMEORIGIN`, `enabled = false`
+  beside another header key — stops the app at startup, naming the key and
+  where it was set:
+
+```text
+vuka: the engine refused the app (ready_failed): server.compression (SERVER_COMPRESSION): a level from 1 (fastest) to 11 (smallest), or "off" for no compression
+```
+
+Setting only the environment variables is enough: the app reads `[server]`
+when any of them is set.
+
 **The `vuka` command** reads the same file: `vuka fmt` (and the editor)
 lays out the pages by `[fmt]` (`width`, `tailwind`), and the editor
 completes the file's keys from the schema on its first line. `[db]` is the
