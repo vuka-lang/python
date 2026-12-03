@@ -61,7 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _aio
-from ._errors import HandlerError, VukaError, did_you_mean
+from ._errors import HandlerError, UserError, VukaError, did_you_mean
 
 #: The engine's built-in variables and their fields (``()``: a value with no
 #: members; ``None``: members unchecked). The table grows with the engine.
@@ -269,18 +269,22 @@ def values_of(spec: ProcessorSpec, out: Any) -> dict[str, Any]:
     """What a processor returned as the variable's values: an object of its fields."""
     from ._live import to_json
 
-    what = f"the context processor {spec.name}"
+    what = f"the context processor {spec.name} ({spec.where})"
     if dataclasses.is_dataclass(out) and not isinstance(out, type):
         out = {f.name: getattr(out, f.name) for f in dataclasses.fields(out)}
     if not isinstance(out, Mapping):
-        raise TypeError(f"{what} returned {type(out).__name__} {out!r}: a processor returns a dataclass or a dict")
+        raise UserError(f"{what} returned {type(out).__name__} {out!r}: return a dataclass or a dict", where=spec.where)
     if spec.fields is not None:
         for k in out:
             if k not in spec.fields:
-                raise TypeError(
-                    f"{what} returned the field {k!r}, which its type doesn't declare ({', '.join(spec.fields)})"
+                raise UserError(
+                    f"{what} returned the field {k!r}, which its type doesn't declare ({', '.join(spec.fields)})",
+                    where=spec.where,
                 )
-    return to_json(dict(out), what)
+    try:
+        return to_json(dict(out), what)
+    except UserError as e:
+        raise UserError(e.message, where=spec.where) from None
 
 
 # -- refresh -----------------------------------------------------------------

@@ -4,22 +4,39 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vuka"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Live pages from Python, served by a Go engine: sockets, rendering, diffing, state and caching in a compiled binary; your Python runs only the handlers"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "vuka-lang" }]
 requires-python = ">=3.11"
 dependencies = []
+keywords = [
+    "vuka",
+    "live views",
+    "server-rendered",
+    "web framework",
+    "websocket",
+    "html templates",
+    "real-time",
+]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: POSIX",
-    "Operating System :: MacOS",
-    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Go",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
@@ -32,7 +49,15 @@ sqlite = ["aiosqlite>=0.20"]
 sqlalchemy = ["SQLAlchemy[asyncio]>=2"]
 
 [project.urls]
+Homepage = "https://github.com/vuka-lang/python"
+Documentation = "https://github.com/vuka-lang/python#readme"
 Source = "https://github.com/vuka-lang/python"
+Issues = "https://github.com/vuka-lang/python/issues"
+Changelog = "https://github.com/vuka-lang/python/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+# the one place the version lives: vuka.__version__ (the release workflow checks the tag against it)
+path = "src/vuka/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vuka"]

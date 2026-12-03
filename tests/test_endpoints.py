@@ -192,7 +192,7 @@ def test_response_over_the_cap():
     def big():
         return "x" * (_endpoints.MAX_BODY + 1)
 
-    with pytest.raises(ValueError, match="over the 1048576-byte cap"):
+    with pytest.raises(vuka.UserError, match="over the 1048576-byte cap"):
         call(req("GET", "/big"))
 
 

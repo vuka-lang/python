@@ -57,7 +57,7 @@ def test_html_field_is_kind_html():
     assert dump_value("Page", f, vuka.Html("<i>")) == "<i>"
     assert type(dump_value("Page", f, vuka.Html("<i>"))) is str
     assert dump_value("Page", f, "<plain str>") == "<plain str>"
-    with pytest.raises(TypeError, match="Page.body is a html field, but holds int 1"):
+    with pytest.raises(vuka.UserError, match="Page.body is a html field, but holds int 1"):
         dump_value("Page", f, 1)
     v = load_value("html", "<b>")
     assert isinstance(v, vuka.Html) and v == "<b>"

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import difflib
+import inspect
+import os
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 
 class VukaError(Exception):
@@ -12,6 +15,72 @@ class VukaError(Exception):
     ``vuka.run()`` prints it without a Python traceback and exits with
     status 1; its message names the file (and line, when known) to fix.
     """
+
+
+class UserError(VukaError):
+    """A mistake in the app's code the SDK caught while serving: a context
+    processor returning a string, a state field holding a set, a memo
+    called with an argument that isn't JSON.
+
+    It is the app's to fix, not the SDK's, so the call that hit it prints
+    one line naming the app's file and line — no Python traceback, whose
+    frames would all be the SDK's — and the engine is answered with the
+    same message. ``where`` is the app's ``file:line`` the message already
+    names (the definition of what returned the wrong thing); None when the
+    mistake is in a call the app made, whose line :func:`locate` reads
+    from the traceback.
+    """
+
+    def __init__(self, message: str, *, where: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.where = where
+
+    def at(self, where: str) -> UserError:
+        """The error located at the app's ``where``, unless it names a place already."""
+        if self.where is not None:
+            return self
+        return UserError(f"{where}: {self.message}", where=where)
+
+
+def site(func: Any) -> str:
+    """Where ``func`` is defined: ``file:line``."""
+    code = getattr(inspect.unwrap(func), "__code__", None)
+    if code is None:
+        return getattr(func, "__qualname__", repr(func))
+    return f"{_shown(code.co_filename)}:{code.co_firstlineno}"
+
+
+def _shown(file: str) -> str:
+    """``file`` relative to the working directory when it is under it."""
+    try:
+        rel = os.path.relpath(file)
+    except ValueError:
+        return file
+    return file if rel.startswith("..") else rel
+
+
+#: The SDK's own source, whose frames a user error's traceback skips.
+_PACKAGE = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def locate(e: UserError) -> str:
+    """The one line a user error prints: its message, located — when it
+    names no place — at the app's line that made the call (the innermost
+    frame of the traceback outside the SDK)."""
+    if e.where is None:
+        caller = None
+        tb = e.__traceback__
+        while tb is not None:
+            f = tb.tb_frame.f_code.co_filename
+            if not f.startswith("<") and not os.path.abspath(f).startswith(_PACKAGE):
+                caller = f"{_shown(f)}:{tb.tb_lineno}"
+            tb = tb.tb_next
+        if caller is not None:
+            e.where = caller
+            e.message = f"{caller}: {e.message}"
+            e.args = (e.message,)
+    return e.message
 
 
 class ProtocolError(Exception):

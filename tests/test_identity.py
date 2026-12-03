@@ -88,9 +88,9 @@ def test_result_and_record():
         "user": {"name": "Bob", "roles": ["clerk"]},
         "roles": ["clerk"],
     }
-    with pytest.raises(TypeError, match="a list of non-empty strings"):
+    with pytest.raises(vuka.UserError, match="a list of non-empty strings"):
         _identity.result_of({"perms": "admin"})
-    with pytest.raises(TypeError, match="a dataclass or a dict"):
+    with pytest.raises(vuka.UserError, match="a dataclass or a dict"):
         _identity.result_of("ann")
     u = _identity.record_of(
         {"id": "7", "perms": ["a.*"], "roles": [], "record": {"id": "7", "name": "Ann", "perms": ["a.*"], "extra": 1}}

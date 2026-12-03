@@ -35,7 +35,7 @@ def test_visitor_rules():
         visitor_of({}, "event")["a"] = 1  # an engine predating the session cap
     with pytest.raises(TypeError):
         visitor_of({"visitor": {"id": "x", "values": {}}}, "event")[""] = 1
-    with pytest.raises(TypeError):
+    with pytest.raises(vuka.UserError):
         visitor_of({"visitor": {"id": "x", "values": {}}}, "event")["a"] = object()
     v = visitor_of({"visitor": {"id": "x", "values": {}}}, "request")
     v.cycle()
