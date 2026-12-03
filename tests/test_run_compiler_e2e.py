@@ -136,3 +136,75 @@ def test_template_variables_reach_the_compiler(app):
     )
     assert r.returncode == 1, r.stdout + r.stderr
     assert "E0379]: brand.nmae: the template variable brand has no field nmae" in r.stderr, r.stderr
+
+
+# -- the app `vuka new --lang python` generates -----------------------------
+
+STARTER_APP = """\
+import vuka
+
+if __name__ == "__main__":
+    vuka.run(name="My App")
+"""
+
+STARTER_INDEX = """\
+<script lang="python">
+import vuka
+
+
+@vuka.live(title="Home")
+class Home(vuka.Live):
+    count: int = 0
+
+    def reset(self):
+        self.count = 0
+        vuka.flash("Back to zero", level="success")
+</script>
+
+<p class="count">{count}</p>
+"""
+
+STARTER_LAYOUT = """\
+<div class="min-h-full">
+  <header><img src="/logo.svg" alt="" width="32" height="32" />My App</header>
+  <main>
+    if messages {
+      <ul>
+        for _, m := range messages {
+          <li class="flash" data-level={m.level}>{m.text}</li>
+        }
+      </ul>
+    }
+    {children}
+  </main>
+</div>
+"""
+
+STARTER_HEAD = '<link rel="icon" href="/logo.svg" type="image/svg+xml" />\n'
+
+
+@pytest.mark.parametrize("how", ["dev", "production", "build"])
+def test_starter_app_title_and_favicon(tmp_path, procs, how):  # noqa: F811
+    """The starter's shape: a titled page, a body-only layout and
+    layouts/head.vuka.html linking the favicon."""
+    root = tmp_path / "starter"
+    for d in ("pages", "layouts"):
+        (root / d).mkdir(parents=True)
+    (root / "app.py").write_text(STARTER_APP)
+    (root / "pages" / "index.vuka.html").write_text(STARTER_INDEX)
+    (root / "layouts" / "default.vuka.html").write_text(STARTER_LAYOUT)
+    (root / "layouts" / "head.vuka.html").write_text(STARTER_HEAD)
+    serving = r"vuka: serving My App on (http://\S+) \(1 page\)"
+    if how == "build":
+        _build(root)
+        p = _serve(root, procs, serving)
+    else:
+        p = Proc(root, _env(VUKA_BUILD="off"), *(["--dev"] if how == "dev" else []))
+        procs.append(p)
+        p.base = p.wait_for(serving).group(1)
+    status, _, page = fetch(p.base + "/")
+    assert status == 200, page
+    assert '<title>Home</title><link rel="icon" href="/logo.svg" type="image/svg+xml">' in page, page
+    assert '<p class="count">0</p>' in page, page
+    log("starter app,", how, "-> <title>Home</title> and the favicon link")
+    _stop(p)
