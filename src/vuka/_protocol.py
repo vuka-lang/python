@@ -162,6 +162,15 @@ class Connection:
         """Whether the caller is one of this connection's workers: running an engine request."""
         return self._pool.on_worker_thread()
 
+    def set_workers(self, n: int) -> None:
+        """Run the engine's calls on ``n`` threads from now on. Only before any
+        call arrived — from the callback of ``ready``'s reply, which runs on
+        the reader thread before it reads the engine's first call."""
+        if n == self._pool.size:
+            return
+        old, self._pool = self._pool, Pool(n).start()
+        old.close()
+
     # -- our requests -----------------------------------------------------
 
     def send_request(

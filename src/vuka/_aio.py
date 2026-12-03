@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import inspect
 import threading
 from collections.abc import Coroutine
@@ -97,8 +98,33 @@ async def _guarded(coro: Coroutine[Any, Any, T]) -> T:
 
 
 def submit(coro: Coroutine[Any, Any, T]) -> concurrent.futures.Future[T]:
-    """Schedule ``coro`` on the loop; its result arrives on the returned future."""
-    return asyncio.run_coroutine_threadsafe(_guarded(coro), _loop.get())
+    """Schedule ``coro`` on the loop; its result arrives on the returned future.
+
+    The coroutine runs in a copy of the caller's context, as a plain call
+    would: what the call being served set (``vuka.flash``'s messages) is
+    what it sees."""
+    loop = _loop.get()
+    ctx = contextvars.copy_context()
+    out: concurrent.futures.Future[T] = concurrent.futures.Future()
+
+    def start() -> None:
+        if not out.set_running_or_notify_cancel():
+            coro.close()
+            return
+        task = loop.create_task(_guarded(coro), context=ctx)
+
+        def done(t: asyncio.Task[T]) -> None:
+            if t.cancelled():
+                out.set_exception(concurrent.futures.CancelledError())
+            elif (e := t.exception()) is not None:
+                out.set_exception(e)
+            else:
+                out.set_result(t.result())
+
+        task.add_done_callback(done)
+
+    loop.call_soon_threadsafe(start)
+    return out
 
 
 def run(coro: Coroutine[Any, Any, T]) -> T:

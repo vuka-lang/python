@@ -1,5 +1,12 @@
 <div class="site">
   <header><h1>{title}</h1></header>
+  if messages {
+    <ul class="flash">
+      for _, m := range messages {
+        <li class={m.level}>{m.text}</li>
+      }
+    </ul>
+  }
   <main>{children}</main>
   if count {
     <footer>count {count}</footer>

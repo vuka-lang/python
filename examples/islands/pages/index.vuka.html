@@ -1,0 +1,25 @@
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Board(vuka.Live):
+    count: int = 1
+    picked: str = ""
+
+    def inc(self):
+        self.count += 1
+
+    def pick(self, choice: dict):
+        self.picked = f"picked {choice['day']} at {choice['count']}"
+</script>
+
+<main>
+  <h1>Islands</h1>
+  <ui.Island>
+    <ui.Template fallback><p class="fallback">Loading the counter…</p></ui.Template>
+    <Counter count={count} label="Clicks" onPick={pick} client:load />
+  </ui.Island>
+  <p class="picked">{picked}</p>
+  <button class="inc" onClick={inc}>+1 from the server</button>
+</main>
