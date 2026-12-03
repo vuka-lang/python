@@ -1,0 +1,5 @@
+date: 2026-12-03T15:05:50Z
+machine: Apple M1 Pro, 10 cores, Darwin 27.2.0
+python: Python 3.12.6
+vuka-engine: github.com/vuka-lang/web/v2 v2.26.1-0.20261203150414-d895b8d0d2aa github.com/vuka-lang/ui/v2 v2.26.1-0.20261203145515-f57d1611fac5 
+SERVER_PROCS=4 DRIVER_PROCS=4 RUNS=5

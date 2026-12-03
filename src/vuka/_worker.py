@@ -371,6 +371,8 @@ class Worker:
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
         out: dict[str, Any] = {"state": spec.dump(inst), **spec.extras(inst)}
+        if getattr(inst, "_vuka_reread", None):
+            out["reread"] = list(inst._vuka_reread)  # the engine runs these queries again (vuka._reads)
         self._pushes(spec, inst, out)
         if not self.resubscribe:
             return out

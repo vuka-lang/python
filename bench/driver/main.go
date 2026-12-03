@@ -45,6 +45,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "table":
 		err = cmdTable(os.Args[2:])
+	case "http":
+		err = cmdHTTP(os.Args[2:]) // http.go
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -62,6 +64,8 @@ type Row struct {
 	Order  int                `json:"order"`
 	M      map[string]float64 `json:"m"`
 }
+
+const defaultHTTPWarm, defaultHTTPFor = time.Second, 5 * time.Second
 
 type opts struct {
 	name, base, publish string
@@ -83,8 +87,8 @@ func cmdRun(args []string) error {
 	fs.IntVar(&o.run, "run", 1, "the run's number, recorded")
 	fs.IntVar(&o.maxConns, "max-conns", 100, "rows needing more live sockets than this are skipped (vuka-engine keeps web's 100-per-address cap)")
 	fs.IntVar(&o.httpC, "c", 32, "HTTP concurrency")
-	fs.DurationVar(&o.httpWarm, "http-warmup", time.Second, "HTTP warm-up")
-	fs.DurationVar(&o.httpDur, "http-for", 5*time.Second, "HTTP measured time")
+	fs.DurationVar(&o.httpWarm, "http-warmup", defaultHTTPWarm, "HTTP warm-up")
+	fs.DurationVar(&o.httpDur, "http-for", defaultHTTPFor, "HTTP measured time")
 	fs.DurationVar(&o.evWarm, "event-warmup", 2*time.Second, "event warm-up")
 	fs.DurationVar(&o.evDur, "event-for", 8*time.Second, "event measured time")
 	fs.IntVar(&o.fanK, "fanout-publishes", 30, "publishes per fan-out row, one at a time")

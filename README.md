@@ -100,7 +100,7 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 ## The surface
 
 ```python
-@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), cache=None)
+@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), cache=None, load=None)
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
@@ -115,6 +115,8 @@ class Page(vuka.Live):
     def info(self, topic, data): ...   # optional: a broadcast arrived
     def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
     def add(self, n: int): ...     # an event: a public method
+
+    orders: list[dict] = vuka.query("select … where status = :room")  # read by the engine (Engine-run reads)
 
     rows: vuka.Deferred[list] = []     # loaded after the page renders (Deferred loading)
     @vuka.loads("rows")                # the group's loader: never an event
@@ -1133,9 +1135,9 @@ absolute. MySQL URLs may carry `unix_socket`, `connect_timeout` and
 `ssl_ca`/`ssl_cert`/`ssl_key`; the charset is always `utf8mb4`.
 
 > `[db]` in `vuka.toml` needs a vuka-engine that lets a host app declare
-> the table; an engine that predates it refuses the table ("[db] is the Go
-> build's"). The environment layer (`DB_URL`, `DB_POOL_SIZE`, …) and
-> `vuka.db.use(url)` work with every engine.
+> the table (vuka-lang/web#207); an engine that predates it refuses the
+> table ("[db] is the Go build's"). The environment layer (`DB_URL`,
+> `DB_POOL_SIZE`, …) and `vuka.db.use(url)` work with every engine.
 
 The database is declared — its providers added and `[db]` declared to the
 engine — by a `[db]` table in the app's settings files, by
@@ -1310,6 +1312,57 @@ Run `alembic upgrade head` in the app's folder. Without the engine,
 project's `vuka.toml` (`url(project=…)` names another folder; env files
 aren't read). `url(asynchronous=True)` gives the async driver's URL for an
 async `env.py`.
+
+### Engine-run reads: pages the engine fills itself
+
+A list or a detail page whose state is a query's rows can leave the query
+to the engine: it runs it on its own pool against the same `[db]` (the
+URL resolved by the same layers, `vuka.db.use`'s included), before the
+page renders, and a page with queries and no `mount` costs the app **no
+call** to load, join or patch (vuka-lang/web#203):
+
+```python
+@vuka.live("/orders", subscribe="orders")
+class Orders(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query("select id, total from orders where status = :status order by id limit 50")
+
+    def ship(self, id: int, db: vuka.Db):
+        db.execute("update orders set status = 'shipped' where id = ?", (id,))
+        self.reread()                 # the engine runs the page's queries again before the reply
+
+
+@vuka.live("/orders/{id}", load=vuka.query("select id, total, status from orders where id = :id"))
+class Order(vuka.Live):               # the row's columns fill the fields; no row is a 404
+    id: vuka.Url[int] = 0
+    total: float = 0
+    status: str = ""
+```
+
+- A field's query fills it with rows (a list of dicts), or with
+  `one=True` the first row (a dict, or `None`); `load=` (a query or a
+  tuple of them) fills the fields its columns name from its one row.
+- `:name` binds the page's `vuka.Url` field of that name. Other sources:
+  `params={"me": vuka.From.visitor("user.id"), "n": vuka.From.config("shop.page_size")}`
+  (`vuka.From.visitor` takes `"id"`, `"user.id"` or `"values.<key>"`).
+  Parameters are always bound, never written into the SQL; a query is one
+  `SELECT` (or `WITH … SELECT`) and runs in a read-only transaction. Writes
+  stay the app's, through `vuka.Db`.
+- The engine prepares every query at startup: a wrong table or column
+  fails it with the database's message and the query's line.
+- With a `mount`, the queries run first and `mount` sees their rows; a
+  page with `mount` or `update`, or topics read from its fields, is
+  mounted by the app as before.
+- `self.reread()` (every query of the page, or `self.reread("orders")`)
+  from an event, `info`, `update` or `on_change` has the engine run them
+  over the state the handler left. A cached page (`cache=vuka.Cache(…)`)
+  keeps its rows with its mount; `vuka.publish` on its tag reads them
+  again.
+- The engine reads a database file or server: a `sqlite://:memory:`
+  database is the app's process's alone and fails startup.
+  `vuka.testing.db_rollback()` doesn't reach the engine's reads (they see
+  committed rows): seed with a committing connection, and empty the
+  tables with `db_truncate()`.
 
 ### Testing against the database
 
