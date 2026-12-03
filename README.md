@@ -1801,6 +1801,25 @@ or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
 
+### Static files: public/
+
+A `public/` folder beside `pages/` holds the app's static files — images,
+fonts, icons, a `robots.txt`, what the stylesheet's `url()`s name. Its
+files are served at the root, `public/logo.svg` at `/logo.svg`:
+
+```html
+<img src="/logo.svg" alt="Logo" />
+```
+
+The engine serves them as a Go app's static files are served: each with
+its content type and an ETag, revalidated on each use, or cached for good
+(`immutable`) when its name carries a content hash (`logo.3f9a1c2b.svg`);
+a folder is its `index.html`, never a listing; dotfiles (but
+`.well-known/`) and paths leading out of the folder are 404s. A page or an
+endpoint at the same path wins over a file. Each request reads the file
+as it is, so an edited or added file is served at once, in development or
+not: the dev loop watches nothing there and restarts nothing for it.
+
 ### Deploying: `python app.py build`
 
 `python app.py build` compiles the app ahead of time, so the server it
@@ -2347,6 +2366,13 @@ island's host element and its built chunk, a page event patching its
 props, its function prop calling the page, a `--dev` rebuild served by
 the running engine, a page checked against an edited island, and a
 broken island failing startup.
+
+`tests/test_public_e2e.py` serves a copy of the example with a `public/`
+folder, with and without `--dev`: `public/logo.svg` at `/logo.svg` with its
+type, ETag and caching, a hashed name immutable, 404s for a missing file, a
+dotfile and a path out of the folder, the page winning at `/`, and an
+edited file served at once.
+
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped

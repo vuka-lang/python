@@ -124,6 +124,8 @@ def load_app(
     manifest declares the config sections (``vuka.config``) and the file.
     ``islands`` (``_islands.Islands.manifest()``) is its ``islands``: the
     built islands folder the engine serves.
+    A ``public/`` folder beside ``pages_dir`` is the manifest's ``assets``
+    (see :func:`public_dir`).
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -242,6 +244,7 @@ def load_app(
             islands=islands,
             document=document,
             crons=crons,
+            assets=public_dir(pages_dir),
         ),
         layouts=layouts,
         guards=guards,
@@ -268,11 +271,12 @@ def manifest_of(
     islands: dict[str, str] | None = None,
     document: dict[str, Any] | None = None,
     crons: dict[str, _crons.CronSpec] | None = None,
+    assets: Path | str | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, the endpoints, the stylesheet, the error pages and the
-    islands, when there are any."""
+    layouts, the endpoints, the stylesheet, the static assets folder,
+    the error pages and the islands, when there are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -300,6 +304,8 @@ def manifest_of(
         m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
+    if assets is not None:
+        m["assets"] = str(assets)
     if processors:
         m["context"] = _context.manifest(processors)
     if config:
@@ -315,6 +321,21 @@ def manifest_of(
         m["crons"] = _crons.manifest(crons)
     m.update(_reads.manifest_part([p.spec for p in pages], None))  # "db", for the pages' queries
     return m
+
+
+def public_dir(pages_dir: Path) -> Path | None:
+    """The app's static files: ``public/`` beside ``pages_dir``, when it is
+    a folder, as an absolute path (the engine may run elsewhere).
+
+    The engine serves its files at the root as a Go app's static mount
+    serves its own — ``public/logo.svg`` at ``/logo.svg``, revalidated by its
+    ETag, or cached for good when its name carries a content hash; page
+    routes and endpoints win over a file at their path. It opens each file
+    as it is asked for, so the dev loop watches nothing there: a changed or
+    added file is served as it now is, with no rebuild.
+    """
+    d = Path(pages_dir).parent / "public"
+    return d.resolve() if d.is_dir() else None
 
 
 def _compile_texts(spec: ComponentSpec, compile_ir: Compiler, page: _pages.Page) -> None:
