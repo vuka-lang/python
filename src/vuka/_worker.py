@@ -53,6 +53,7 @@ from typing import Any
 from . import _aio, _context, _crons, _di, _endpoints, _flash
 from ._visitor import with_writes
 from . import _identity
+from . import _forms
 from ._errors import HandlerError, Invalid, UserError, did_you_mean, site
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
@@ -135,6 +136,8 @@ class Worker:
             return self.cron(params)
         if method == "load_user":
             return _identity.load_user(params, self.container)
+        if method == "choices":
+            return _forms.choices(self, params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -377,6 +380,8 @@ class Worker:
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
         out: dict[str, Any] = {"state": spec.dump(inst), **spec.extras(inst)}
+        if getattr(inst, "_vuka_reread", None):
+            out["reread"] = list(inst._vuka_reread)  # the engine runs these queries again (vuka._reads)
         self._pushes(spec, inst, out)
         if not self.resubscribe:
             return out
