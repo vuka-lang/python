@@ -198,6 +198,10 @@ def load_app(
     )
 
     _endpoints.check_routes(routes)
+    if project is not None:
+        from .db import auto as _db_auto
+
+        _db_auto(project)  # a [db] table in vuka.toml declares the database (vuka.db)
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()

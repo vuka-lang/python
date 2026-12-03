@@ -938,6 +938,268 @@ restarts the engine, which resolves the settings again; the services are
 built afresh from the new values. Settings that don't resolve print their
 error, and the running build keeps serving.
 
+## Databases
+
+`vuka.db` connects an app to SQLite, PostgreSQL or MySQL with Python's own
+drivers. The app names its database once and handlers take a connection
+that is already inside the call's transaction.
+
+```console
+$ pip install 'vuka[postgres]'      # psycopg 3 + psycopg_pool
+$ pip install 'vuka[mysql]'         # PyMySQL + aiomysql (utf8mb4, always)
+$ pip install 'vuka[sqlite]'        # aiosqlite, for AsyncDb (sync SQLite is the standard library's)
+$ pip install 'vuka[sqlalchemy]'    # SQLAlchemy 2 (with asyncio), on top of any of them
+```
+
+| extra | installs | gives |
+|---|---|---|
+| none | — | SQLite, `vuka.Db` |
+| `sqlite` | aiosqlite | SQLite, `vuka.AsyncDb` |
+| `postgres` | `psycopg[binary]` ≥ 3, `psycopg_pool` | PostgreSQL, `vuka.Db` and `vuka.AsyncDb` |
+| `mysql` | PyMySQL, aiomysql | MySQL / MariaDB, `vuka.Db` and `vuka.AsyncDb` |
+| `sqlalchemy` | `SQLAlchemy[asyncio]` ≥ 2 | `Session` / `AsyncSession` over any of the above |
+
+The core package stays dependency-free: a driver is imported when the
+database is first used, and a missing one fails at startup naming the
+extra to install (`vuka.db: postgres://app:***@db/shop needs the postgres
+driver, which isn't installed: pip install 'vuka[postgres]'`).
+
+**The URL.** `url` is a setting of the `[db]` table, so it resolves through
+the same layers as any other: `DB_URL` in the environment wins over the
+files. `vuka.db.use(url)` in code gives the default when no layer sets it:
+
+```python
+vuka.db.use("sqlite:///notes.db")   # development; DB_URL=postgres://… in production
+```
+
+```toml
+[db]
+url = "postgres://app:secret@localhost/shop"   # sqlite:///notes.db, sqlite://:memory:, mysql://app:pw@host/shop
+pool_size = 10           # connections a pool holds (PostgreSQL, MySQL, async SQLite)
+pool_timeout = "30s"     # how long a call waits for a free connection
+busy_timeout = "5s"      # SQLite: how long a write waits for another's lock
+```
+
+The scheme picks the backend: `sqlite://`, `postgres://` (or
+`postgresql://`), `mysql://` (or `mariadb://`); a `+driver` suffix is
+accepted and ignored. A relative SQLite path (`sqlite:///notes.db`)
+resolves against the app's folder; `sqlite:////var/lib/app.db` is
+absolute. MySQL URLs may carry `unix_socket`, `connect_timeout` and
+`ssl_ca`/`ssl_cert`/`ssl_key`; the charset is always `utf8mb4`.
+
+> `[db]` in `vuka.toml` needs a vuka-engine that lets a host app declare
+> the table; an engine that predates it refuses the table ("[db] is the Go
+> build's"). The environment layer (`DB_URL`, `DB_POOL_SIZE`, …) and
+> `vuka.db.use(url)` work with every engine.
+
+The database is declared — its providers added and `[db]` declared to the
+engine — by a `[db]` table in the app's settings files, by
+`vuka.db.use(url)`, or by naming one of its types (`vuka.Db`,
+`from vuka.db import Db`).
+
+### A worked example
+
+```python
+# store.py
+import vuka
+from vuka.db import Database
+
+
+class Schema: ...
+
+
+@vuka.provide(eager=True)          # at startup, once the settings are resolved
+def schema(database: Database) -> Schema:
+    with database.transaction() as db:
+        db.execute("create table if not exists notes (id integer primary key, text text not null)")
+    return Schema()
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+import store  # noqa: F401 — the schema
+
+
+@vuka.live("/")
+class Notes(vuka.Live):
+    notes: list = []
+
+    def mount(self, db: vuka.Db):
+        self.notes = db.fetchall("select id, text from notes order by id")
+
+    def add(self, text: str, db: vuka.Db):
+        db.execute("insert into notes (text) values (?)", (text,))
+        self.notes = db.fetchall("select id, text from notes order by id")
+</script>
+
+<main>
+  <ul>
+    for _, n := range notes {
+      <li key={n.id}>{n.text}</li>
+    }
+  </ul>
+</main>
+```
+
+```python
+# app.py
+import vuka
+import vuka.db
+
+vuka.db.use("sqlite:///notes.db")
+vuka.run()
+```
+
+`add` commits when it returns; if it raises, the insert is rolled back
+and the page gets the error. The async variant takes `vuka.AsyncDb`,
+every method awaited:
+
+```python
+@vuka.live("/async")
+class AsyncNotes(vuka.Live):
+    notes: list = []
+
+    async def mount(self, db: vuka.AsyncDb):
+        self.notes = await db.fetchall("select id, text from notes order by id")
+
+    async def add(self, text: str, db: vuka.AsyncDb):
+        await db.execute("insert into notes (text) values (?)", (text,))
+        self.notes = await db.fetchall("select id, text from notes order by id")
+```
+
+**`Db` and `AsyncDb`.** `execute(sql, params)` returns the driver's cursor
+(`rowcount`, `lastrowid`); `executemany(sql, rows)`; `fetchall` and
+`fetchone` return rows as dicts by column name; `scalar` the first column
+of the first row. The SQL is the driver's own, placeholders included:
+`?` on SQLite, `%s` on PostgreSQL and MySQL (`db.placeholder` says which).
+`db.raw` is the driver's connection for anything else — but never commit
+or roll back on it: the end of the call does.
+
+**The providers.**
+
+| type | scope | what it is |
+|---|---|---|
+| `vuka.db.Database` | singleton | the pool (psycopg_pool; a small pool of PyMySQL connections; SQLite: see below), closed at shutdown. `database.transaction()` is a transaction outside a call: startup code, a script |
+| `vuka.db.WorkerConnection` | `"worker"` | SQLite: the worker thread's own connection; empty for the pooled backends |
+| `vuka.Db` | `"call"` | a connection inside the call's transaction: committed when the handler returns, rolled back when it raises |
+| `vuka.db.AsyncDatabase` | singleton (async) | the async pool (psycopg's `AsyncConnectionPool`, aiomysql's pool, a pool of aiosqlite connections), on the SDK's event loop |
+| `vuka.AsyncDb` | `"call"` (async) | the same for `async def` handlers |
+| `vuka.db.DbConfig` | singleton | the resolved `[db]` table |
+
+A plain `def` handler can't take `AsyncDb` (it would block its worker on
+the event loop): that is a startup error. An `async def` handler should
+take `AsyncDb`, not `Db`.
+
+**SQLite.** Each worker thread keeps one connection (`scope="worker"`), so
+a call's queries never wait for a pool. The file is switched to WAL once at
+startup (readers don't block the writer), each connection sets
+`busy_timeout` (a write waits for another's lock instead of failing at
+once), `foreign_keys = ON` and `synchronous = NORMAL`. Transactions are
+`BEGIN` (deferred) … `COMMIT`. `sqlite://:memory:` is one database per
+process, so it is **one connection**: every call — and `AsyncDb`, run on a
+thread — takes its turn on it, one transaction at a time. Use it for
+tests and demos, not for an app serving several visitors.
+
+**SQLAlchemy.** `import vuka.db.sqlalchemy` (once, anywhere) adds
+SQLAlchemy's own types as providers over the same `[db]`:
+
+```python
+import vuka.db.sqlalchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+
+@vuka.live("/notes")
+class Notes(vuka.Live):
+    notes: list = []
+
+    def mount(self, session: Session):
+        self.notes = [n.text for n in session.scalars(select(Note).order_by(Note.id))]
+```
+
+`sqlalchemy.Engine` (singleton; `postgresql+psycopg`, `mysql+pymysql` with
+utf8mb4, `sqlite+pysqlite` in WAL) and `sqlalchemy.orm.Session` (`"call"`,
+inside `session.begin()`), and `AsyncEngine` / `AsyncSession` for `async
+def` handlers (psycopg async, aiomysql, aiosqlite).
+
+### Migrations: Alembic
+
+vuka doesn't vendor Alembic (`pip install alembic`). `vuka.db.alembic`
+hands Alembic's `env.py` the database the app resolves, so the URL lives
+in one place and `alembic.ini` names none. The files (what a `--db`
+scaffold writes, vuka#643):
+
+```ini
+# alembic.ini
+[alembic]
+script_location = %(here)s/migrations
+```
+
+```python
+# migrations/env.py
+from alembic import context
+from sqlalchemy import create_engine
+
+import vuka.db.alembic
+
+url = vuka.db.alembic.configure(context.config)   # sets sqlalchemy.url from [db]
+target_metadata = None                            # or your models' Base.metadata
+
+if context.is_offline_mode():
+    context.configure(url=url, target_metadata=target_metadata, literal_binds=True)
+    with context.begin_transaction():
+        context.run_migrations()
+else:
+    with create_engine(url).connect() as conn:
+        context.configure(connection=conn, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+```
+
+plus Alembic's own `migrations/script.py.mako` and `migrations/versions/`.
+Run `alembic upgrade head` in the app's folder. Without the engine,
+`vuka.db.alembic` reads the settings itself: `DB_URL` (and the other
+`DB_*` variables), the `--config` / `VUKA_CONFIG` file, then the
+project's `vuka.toml` (`url(project=…)` names another folder; env files
+aren't read). `url(asynchronous=True)` gives the async driver's URL for an
+async `env.py`.
+
+### Testing against the database
+
+`vuka.testing.db_rollback()` runs a test's calls inside one transaction
+that rolls back at its end: every `vuka.Db` (and SQLAlchemy `Session`)
+injected while it lasts shares one connection, each call in a savepoint —
+released when the call succeeds, rolled back to when it raises, as the
+call's own transaction would be. It is a `Db` itself, for seeding rows the
+calls see:
+
+```python
+@pytest.fixture
+def app():
+    with vuka.testing.start(APP) as app, vuka.testing.db_rollback() as db:
+        db.execute("insert into notes (text) values (?)", ("seeded",))
+        yield app
+```
+
+The limits: it covers the sync `Db` and SQLAlchemy's sync `Session` (all
+three backends support savepoints); an `AsyncDb` or `AsyncSession` call
+under it fails, since an async driver's connection can't join the
+transaction. Code that commits for itself (`db.raw.commit()`, its own
+`Database.transaction()`) bypasses it, and on MySQL a DDL statement
+commits implicitly. Calls take turns on the one connection. For those
+cases, `vuka.testing.db_truncate()` empties every table (but Alembic's
+`alembic_version`) between tests: `TRUNCATE … RESTART IDENTITY CASCADE` on
+PostgreSQL, `TRUNCATE` with the foreign-key checks off on MySQL, `DELETE`
+plus the `AUTOINCREMENT` counters on SQLite; `db_truncate("notes")` names
+the tables.
+
+The SDK's own database tests run SQLite everywhere; PostgreSQL runs
+against `VUKA_TEST_POSTGRES_URL` (default: the local server, in a scratch
+schema) and MySQL against `VUKA_TEST_MYSQL_URL` (a throwaway database),
+each skipped when no server answers.
+
 ## Template variables
 
 A context processor computes values every page, layout and component
