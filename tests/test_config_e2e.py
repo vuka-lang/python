@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -184,3 +185,51 @@ def test_dev_create(app):
     (app.root / "vuka.toml").write_text("[pay]\nretries = 8\n")
     a.wait_for(r"vuka: reloaded vuka\.toml")
     assert page(a.base)["retries"] == "8"
+
+
+def _open(req):
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers
+
+
+# The engine's production settings (vuka-lang/web#193), set by the
+# environment alone: the headers a response carries, HSTS on an HTTPS request
+# from a trusted proxy, and a 413 for a body over max_body.
+def test_server_settings(app):
+    a = app(
+        None,
+        env={
+            "VUKA_ADDR": "127.0.0.1:0",
+            "SERVER_TRUSTED_PROXIES": "127.0.0.1,::1",
+            "SERVER_MAX_BODY": "1000",
+            "SERVER_HEADERS_CSP": "default-src 'self'",
+            "SERVER_HEADERS_HSTS": "1h",
+        },
+    )
+    status, headers = _open(urllib.request.Request(a.base + "/", headers={"X-Forwarded-Proto": "https"}))
+    assert status == 200
+    assert headers["Content-Security-Policy"] == "default-src 'self'", dict(headers)
+    assert headers["Strict-Transport-Security"] == "max-age=3600", dict(headers)
+    assert headers["X-Frame-Options"] == "DENY", dict(headers)
+    push = urllib.request.Request(
+        a.base + "/",
+        data=b"a" * 2000,
+        method="POST",
+        headers={"Vk-Push": "x", "Sec-Fetch-Site": "same-origin", "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert _open(push)[0] == 413
+    log("server settings served:", a.base)
+
+
+# A setting the engine can't serve stops the app at startup, naming it and
+# where it was set.
+def test_server_settings_refused(app):
+    a = app(None, env={"VUKA_ADDR": "127.0.0.1:0", "SERVER_COMPRESSION": "12"}, wait=False)
+    assert a.proc.wait(timeout=60) == 1
+    err = "".join(a.err)
+    assert re.search(
+        r'server\.compression \(SERVER_COMPRESSION\): a level from 1 \(fastest\) to 11 \(smallest\), or "off"', err
+    ), err
