@@ -149,6 +149,9 @@ def sweep(sessions: Sessions): ...
 signup: vuka.Form[Signup]          # a form: a dataclass of vuka.field(...)s (see Forms)
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
+vuka.stream(rows(), content_type="text/csv")  # an endpoint's body as it is produced (see Streamed responses)
+@vuka.raw("/hooks/")               # every request under a prefix, answered whole (see raw prefixes)
+def hooks(req: vuka.RawRequest): ...
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
 vuka.cache.remember("fx", fetch, ttl="5m")  # a value every worker shares (see The shared cache)
 vuka.run()                         # serve the app
@@ -453,7 +456,7 @@ headers)`, else `None` (204), `bytes` (application/octet-stream), `str`
 
 Limits of this version: bodies are capped at 1 MiB each way (a larger
 request is a 413 before the function runs; a larger response is an
-error) and nothing streams; the request headers a function sees are
+error), unless the response is streamed (below); the request headers a function sees are
 Accept, Accept-Language, Content-Type, the If-* conditionals, Referer,
 User-Agent and X-Requested-With (no cookies or Authorization); a
 response may set Cache-Control, Content-Disposition, Content-Language,
@@ -463,6 +466,93 @@ scripts and servers pass. Functions may be `async def` (see Async
 handlers). A GET
 endpoint can't take a page's route. Services are injected into pages'
 handlers only, not into endpoint functions, in this version.
+
+## Streamed responses and raw prefixes
+
+A body of any size — a download, a CSV export, server-sent events — is
+returned as `vuka.stream(source, content_type=…, headers=…, status=200)`
+from an endpoint: `source` is an iterable or async iterable of `bytes`
+or `str` (UTF-8), a generator or an async generator. The engine writes
+the status and headers at once and each piece as it comes:
+
+```python
+@vuka.get("/exports/orders.csv")
+def export():
+    def rows():
+        yield "id,total\n"
+        for o in orders.all():
+            yield f"{o.id},{o.total}\n"
+
+    return vuka.stream(rows(), content_type="text/csv",
+                       headers={"Content-Disposition": "attachment; filename=orders.csv"})
+
+
+@vuka.get("/events")
+def events():
+    async def feed():
+        async for item in bus.subscribe("items"):
+            yield vuka.Event(item, event="item")   # or a str, or a JSON value
+
+    return vuka.sse(feed(), heartbeat=15)
+```
+
+The source runs outside the worker threads (a thread of its own, or a
+task on the event loop for an async iterable), so pages keep being
+served while a download is open. It is advanced only while the engine
+has room for more — 4 chunks of at most 1 MiB, a larger yield split — so
+a client reading slowly suspends it. When the client goes away the
+source is closed: a generator gets `GeneratorExit` at its `yield`, an
+async generator `CancelledError` at its `await` (a `try`/`finally` in it
+runs). A source raising after the headers went out cuts the response
+short (the client sees an incomplete body, never a clean end) and is
+logged. `vuka.sse` sends each item as one server-sent event
+(`text/event-stream`): a `str` is the event's data, a JSON value its
+data as JSON, `vuka.Event(data, event=, id=, retry=)` the whole event;
+`heartbeat` is the seconds of quiet after which the engine writes a
+comment line keeping proxies from closing the stream (`None`: none). An
+endpoint's streamed response may set the endpoint headers plus
+Content-Length; it is never cached.
+
+A **raw prefix** hands the app every request under a path that no page
+and no endpoint takes — any method, every header but the cookie and the
+connection's own, the body read as it arrives — for a webhook, a proxy,
+a file server or a protocol the engine doesn't model:
+
+```python
+@vuka.raw("/hooks/")
+def hooks(req: vuka.RawRequest):
+    if not valid(req.headers.get("x-signature"), req.body()):
+        return vuka.RawResponse(401, "bad signature")
+    queue.put(req.json())
+    return vuka.RawResponse(202, "queued", {"Content-Type": "text/plain"})
+
+
+@vuka.raw("/files/")
+def files(req: vuka.RawRequest):
+    if req.method == "PUT":
+        with open(store_path(req.path), "wb") as f:
+            for chunk in req.chunks():       # 1 MiB at a time, as it arrives
+                f.write(chunk)
+        return None                          # 204
+    return vuka.stream(read_file(req.path))
+```
+
+`vuka.RawRequest` has `method`, `url`, `path`, `query`, `headers` (every
+request header by lower-case name, Authorization included), `remote`
+(the client's address), `length` (the body's Content-Length; -1 when
+chunked, `None` without a body) and `visitor` (read-only); the body is
+read once: `chunks()` / `async for … in achunks()` hand it over as it
+arrives, `body()` / `await abody()`, `text()` and `json()` read it
+whole. A body past `server.max_body` raises `vuka.BodyError`
+(`too_large`; uncaught, the request is answered 413). The return value
+is the response: `vuka.RawResponse(status, body, headers)` — any header
+but the connection's own, a list for one sent several times
+(`Set-Cookie`) — a `vuka.Response`, `None` (204), `bytes`, `str`, a JSON
+value, or a stream. `/hooks/` covers `/hooks` and every path under it,
+`/` everything; the longest prefix takes a path. What the engine does
+before routing applies to raw requests too (CORS, a token-only API
+prefix, the cross-origin check). A raw handler writes no session and
+flashes nothing. Handlers may be `async def`.
 
 ## Uploads
 
