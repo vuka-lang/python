@@ -113,6 +113,15 @@ BUNDLED = Path(__file__).resolve().parent / "_bin"
 
 _EXE = ".exe" if os.name == "nt" else ""
 
+#: The platforms with a wheel on PyPI (scripts/build_wheels.py PLATFORMS).
+WHEEL_PLATFORMS = "macOS arm64 and x86_64, Linux x86_64 and arm64, Windows amd64"
+
+#: Each binary's Go package, for ``go install`` without a platform wheel.
+GO_PACKAGES = {
+    "vuka-engine": "github.com/vuka-lang/web/v2/cmd/vuka-engine",
+    "vuka": "github.com/vuka-lang/vuka/cmd/vuka/v2",
+}
+
 
 def _executable(p: Path) -> bool:
     return p.is_file() and os.access(p, os.X_OK)
@@ -138,8 +147,9 @@ def _binary(env: str, given: str | None, what: str) -> str:
             return str(p)
     raise VukaError(
         f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
-        f"install a platform wheel (pip install vuka), go install it (see the README), "
-        f"or point {env} at the binary"
+        f"this install bundles no binaries (a source build such as the sdist or pip install -e, or a "
+        f"platform without a wheel). Install a platform wheel ({WHEEL_PLATFORMS}: pip install vuka), "
+        f"or go install {GO_PACKAGES[what]}@main, or point {env} at the binary"
     )
 
 

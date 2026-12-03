@@ -71,19 +71,23 @@ vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
 the whole setup:
 
 ```console
-$ pip install vuka                              # once published to PyPI
-$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+$ pip install vuka
 ```
 
-There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
-and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
-installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
-SDK reaches the engine over a unix socket, which CPython doesn't offer on
-Windows.
+**Platform notes.**
 
-Without a platform wheel (a source checkout, `pip install -e .`, another
-platform), `go install` both binaries; the SDK finds them on `PATH`, else
-in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+- Wheels: macOS (arm64, x86_64; macOS 12 or newer), Linux (x86_64,
+  arm64; glibc and musl) and Windows (amd64). Python 3.11 or newer.
+- **Windows:** the wheel installs and compiles pages, but `vuka.run()`
+  doesn't serve there yet: the SDK reaches the engine over a unix socket,
+  which CPython doesn't offer on Windows.
+- **Anywhere else** pip installs the sdist, which carries no binaries:
+  `vuka.run()` then stops with a message naming the wheels and the
+  `go install` commands below.
+
+Without a platform wheel (the sdist, a source checkout, `pip install -e .`,
+another platform), `go install` both binaries; the SDK finds them on
+`PATH`, else in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
 
 ```console
 $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
@@ -2418,9 +2422,9 @@ bundled binaries, and the job fails if it is skipped. The macOS x86_64
 wheel is cross-compiled on the arm64 runner and tested with an x64 Python
 under Rosetta; the Windows wheel gets the smoke check
 (`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
-artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
-commented trusted-publishing job to enable once a PyPI trusted publisher
-is set up for it.
+artifacts. `.github/workflows/release.yml` calls it on a `v*` tag, builds
+and checks the sdist beside the wheels, and publishes them all to PyPI
+with Trusted Publishing; RELEASING.md is the maintainer's checklist.
 
 ## License
 
