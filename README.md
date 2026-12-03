@@ -107,7 +107,10 @@ class Page(vuka.Live):
     items: vuka.Stream[Item]       # rows the page keeps (see Streams)
     online: vuka.Presence("lobby") # a topic's members (see Presence)
 
+    q: vuka.Bind[str] = vuka.Bind(debounce=300)  # server state inputs write: bind:value={q}
+
     def mount(self): ...           # optional: after the fields are bound
+    def on_change(self, changed): ...  # optional: after a bound field's write
     def update(self): ...          # optional: the URL changed, the page kept
     def info(self, topic, data): ...   # optional: a broadcast arrived
     def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
@@ -192,9 +195,32 @@ step that needs a Go value is a compile error naming it (E0376).
 **Events** are the class's public methods — every method not starting
 with `_`, except the lifecycle names `mount`, `update`, `info`, `key`,
 `subscribe`, `unmount`, `track`, `untrack` and `presence_diff`. The markup binds them by name: `onClick={add(1)}`,
+
+**`vuka.Bind[T]`** is a field the page's inputs write: `<input
+bind:value={q}/>` (also a `<select>` or a `<textarea>`) shows its value
+and sets it to what is typed, after the field's debounce —
+`vuka.Bind(debounce=300)` as the default waits 300ms after the last
+keystroke and starts the field at its type's zero value
+(`vuka.Bind("all", debounce=300)` starts it at `"all"`); a plain default
+binds with no wait. The engine applies the write to the page's state and
+re-renders, **calling no Python**. A page that must react — filter a list
+as a search box changes — defines `on_change(self, changed)`, which runs
+once per write with the write applied, `changed` the names of the fields
+it changed; it may take services and `vuka.Context` as any handler does,
+and be an `async def`. A bound field may be URL state as well:
+`q: vuka.Bind[vuka.Url[str]] = ""`. In the markup the field is named
+bare (`bind:value={q}`), and `bind:value.debounce.500ms={q}` or
+`.throttle.1s` paces one input otherwise. See `examples/search`.
+
+**Events** are the class's public methods — every method not starting
+with `_`, except the lifecycle names `mount`, `update`, `info`,
+`on_change`, `key`, `subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
 `onClick={reset}`, `<form onSubmit={save}>`. Arguments are converted to
 the parameters' annotations (`int`, `float`, `str`, `bool`, `list[T]`,
-`dict[str, T]`, a dataclass); a form's submit arrives as one object of
+`dict[str, T]`, a dataclass). An argument may read the element the event
+is on, in the browser as the event fires: `onInput={search(this.value)}`,
+`onChange={ship(o.id, this.checked)}`, `onClick={pick(this.dataId)}` (an
+attribute, its dashed name in camelCase). A form's submit arrives as one object of
 its fields, so `def save(self, form: Post)` with `@dataclass class Post:
 text: str` works. An argument that doesn't convert is the event's error;
 the page keeps its state.

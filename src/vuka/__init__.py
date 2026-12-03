@@ -22,7 +22,7 @@ Services come from providers, injected by parameter annotation::
     class Invoices(vuka.Live):
         def pay(self, id: int, billing: Billing): ...  # id from the page, billing injected
 
-The surface: :func:`live`, :class:`Live`, :class:`Url`, :class:`State`, :func:`publish`,
+The surface: :func:`live`, :class:`Live`, :class:`Url`, :class:`State`, :class:`Bind`, :func:`publish`,
 :func:`run`, :func:`provide`, :class:`Context`, :class:`override`. Plain
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
@@ -49,7 +49,7 @@ from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
 from ._flash import flash
-from ._fields import Presence, State, Stream, Upload, Url
+from ._fields import Bind, Presence, State, Stream, Upload, Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
 from ._run import publish, run
@@ -57,6 +57,7 @@ from ._uploads import UploadedFile, UploadError
 from ._visitor import Visitor
 
 __all__ = [
+    "Bind",
     "Context",
     "Live",
     "Presence",

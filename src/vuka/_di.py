@@ -86,7 +86,7 @@ class Context:
     ``session`` is the page's live session id, ``url`` its URL and
     ``params`` its path parameters (as the engine sent them for this call;
     absent ones are ``None`` / empty). ``call`` is ``"mount"``, ``"event"``,
-    ``"info"``, ``"update"`` or, in a context processor, ``"context"`` (no
+    ``"info"``, ``"update"``, ``"change"`` (``on_change``) or, in a context processor, ``"context"`` (no
     ``session``: a processor runs for a render, not an instance); ``event`` the event's name on an event call,
     else ``None``. ``dev`` is whether the app runs in development.
 
@@ -413,7 +413,7 @@ class Graph:
         g = cls(registry.snapshot())
         specs = components.values() if isinstance(components, Mapping) else components
         for spec in specs:
-            for name in ("mount", "update", "info", "presence_diff"):
+            for name in ("mount", "update", "info", "presence_diff", "on_change"):
                 if getattr(spec, f"has_{name}"):
                     g.plan(spec, spec.method(name))
             for ev in spec.events.values():
@@ -530,9 +530,10 @@ class Graph:
             "update": "update(self)",
             "info": "info(self, topic, data)",
             "presence_diff": "presence_diff(self, topic, joins, leaves)",
+            "on_change": "on_change(self, changed)",
         }.get(name)
         if hook is not None:
-            n = {"info": 2, "presence_diff": 3}.get(name, 0)
+            n = {"info": 2, "presence_diff": 3, "on_change": 1}.get(name, 0)
             positional = [p for p in wire if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
             required = [p for p in positional if p.default is p.empty]
             variadic = any(p.kind == p.VAR_POSITIONAL for p in wire)

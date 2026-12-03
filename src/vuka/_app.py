@@ -43,8 +43,8 @@ class App:
     templates: _templates.Templates = field(default_factory=_templates.Templates)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams and
-        presence, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
+        presence and bind (an ``on_change`` hook), when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -61,6 +61,8 @@ class App:
             out.append("streams")
         if "presence" in kinds or any(p.spec.has_presence_diff for p in self.pages):
             out.append("presence")
+        if any(p.spec.has_on_change for p in self.pages):
+            out.append("bind")
         return out
 
 

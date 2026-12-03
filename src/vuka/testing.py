@@ -141,13 +141,17 @@ def event_message(
     event: str = "click",
     args: list[Any] | None = None,
     form: Mapping[str, Any] | None = None,
+    value: str | None = None,
 ) -> dict[str, Any]:
     """An event, as the runtime sends a click or a submit: ``target`` is ``"<instance>:<handler>"``.
 
     A form's fields are lists of strings, as a browser form's are; a
-    single value is wrapped.
+    single value is wrapped. ``value`` is the element's value, as the
+    runtime sends a bound field's write (``"<instance>:vkbind.<field>"``).
     """
     m: dict[str, Any] = {"type": "event", "ref": ref, "target": target, "event": event}
+    if value is not None:
+        m["value"] = value
     if args is not None:
         m["args"] = list(args)
     if form is not None:
@@ -345,6 +349,18 @@ class LivePage(_Document):
     def click(self, handler: str, *args: Any, timeout: float = TIMEOUT) -> dict[str, Any]:
         """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``."""
         return self.event(handler, *args, event="click", timeout=timeout)
+
+    def type(self, field: str, value: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """Type ``value`` into the input bound to ``field`` (``bind:value={q}``), as the
+        browser sends it once the field's debounce is up: the engine applies the
+        write, and calls ``on_change`` when the page has one."""
+        target = f"{self.instance}:vkbind.{field}"
+        ref = self._next_ref()
+        self._send(event_message(ref, target, "input", value=value))
+        reply = self._wait_reply(ref, f"type into {field}", timeout)
+        if reply.get("type") == "error" or reply.get("error"):
+            raise EventError(target, str(reply.get("error", "")), reply)
+        return reply
 
     def submit(
         self, fields: Mapping[str, Any], handler: str | None = None, *, timeout: float = TIMEOUT

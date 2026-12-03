@@ -23,10 +23,22 @@ from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import PresenceBinding, SignalBinding, SignalField, StreamBinding, StreamOps, Upload, UrlBinding
+from ._fields import (
+    Bind,
+    BindBinding,
+    PresenceBinding,
+    SignalBinding,
+    SignalField,
+    StreamBinding,
+    StreamOps,
+    Upload,
+    UrlBinding,
+)
 
 #: Method names with a lifecycle meaning: never events.
-LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount", "track", "untrack", "presence_diff"})
+LIFECYCLE = frozenset(
+    {"mount", "update", "key", "subscribe", "info", "unmount", "track", "untrack", "presence_diff", "on_change"}
+)
 
 #: Python types with a manifest kind of their own; anything else is "any".
 KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
@@ -113,6 +125,8 @@ class FieldSpec:
     url: str | None
     default: Any
     optional: bool
+    #: a bound field's debounce in milliseconds (vuka.Bind); None: not bound
+    bind: int | None = None
     #: an upload field's configuration (kind "upload"); None for state
     upload: Upload | None = None
     #: a stream's key, limit and trim; a presence list's topic
@@ -125,6 +139,8 @@ class FieldSpec:
         out: dict[str, Any] = {"kind": self.kind}
         if self.url is not None:
             out["url"] = self.url
+        if self.bind is not None:
+            out["bind"] = {"debounce": self.bind}
         if self.stream is not None:
             out["key"] = list(self.stream.key)
             if self.stream.limit:
@@ -178,6 +194,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: an on_change(self, changed) hook: the engine calls it after a bound field's write
+    has_on_change: bool = False
     #: the page's title (title=): its document's, and the template variable page.title
     title: str | None = None
     #: the vuka.State signals, by name: their initial values (JSON)
@@ -275,6 +293,8 @@ class ComponentSpec:
         }
         if self.key is not None:
             out["key"] = {"const": self.key}
+        if self.has_on_change:
+            out["on_change"] = True
         return out
 
     def where(self) -> str:
@@ -390,6 +410,15 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     has_info = info is not _MISSING and callable(info)
     if has_info:
         _check_arity(name, "info", info, 2, "info(self, topic, data)")
+    on_change = _find_attr(cls, "on_change")
+    has_on_change = on_change is not _MISSING
+    if has_on_change:
+        _check_arity(name, "on_change", on_change, 1, "on_change(self, changed)")
+        if not any(f.bind is not None for f in fields.values()):
+            raise VukaError(
+                f"{name}.on_change runs after a write of a bound field, and {name} binds none: "
+                'mark the fields the page\'s inputs write vuka.Bind[T] (q: vuka.Bind[str] = "")'
+            )
     diff = _find_attr(cls, "presence_diff")
     has_presence_diff = diff is not _MISSING and callable(diff)
     if has_presence_diff:
@@ -408,6 +437,7 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_mount=has_mount,
         has_info=has_info,
         has_update=has_update,
+        has_on_change=has_on_change,
         signals=signals,
         has_presence_diff=has_presence_diff,
     )
@@ -513,13 +543,22 @@ def _signals_of(cls: type) -> dict[str, Any]:
 
 def _unwrap(tp: Any) -> tuple[Any, Any, bool]:
     """(base type, binding — a URL's, a stream's or a presence list's — optional) of a field annotation."""
-    url = None
+    tp, binding, _, optional = _unwrap_all(tp)
+    return tp, binding, optional
+
+
+def _unwrap_all(tp: Any) -> tuple[Any, Any, BindBinding | None, bool]:
+    """(base type, binding — a URL's, a stream's or a presence list's —, bind binding, optional) of a field
+    annotation."""
+    url = bind = None
     if typing.get_origin(tp) is Annotated:
         args = typing.get_args(tp)
         tp = args[0]
         for meta in args[1:]:
             if isinstance(meta, (UrlBinding, StreamBinding, PresenceBinding)):
                 url = meta
+            elif isinstance(meta, BindBinding):
+                bind = meta
     optional = False
     origin = typing.get_origin(tp)
     if origin is Union or origin is types.UnionType:
@@ -528,7 +567,7 @@ def _unwrap(tp: Any) -> tuple[Any, Any, bool]:
             optional = True
         if len(args) == 1:
             tp = args[0]
-    return tp, url, optional
+    return tp, url, bind, optional
 
 
 def kind_of(tp: Any) -> str:
@@ -541,7 +580,7 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
     for fname, tp in _hints(cls).items():
         if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
             continue
-        base, binding, optional = _unwrap(tp)
+        base, binding, bind, optional = _unwrap_all(tp)
         if isinstance(binding, (StreamBinding, PresenceBinding)):
             stream = binding if isinstance(binding, StreamBinding) else None
             presence = binding if isinstance(binding, PresenceBinding) else None
@@ -565,12 +604,14 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
                 f"str, int, float or bool, not {getattr(base, '__name__', base)!r}"
             )
         default = getattr(cls, fname, None)
+        default, debounce = _bind_default(cls.__name__, fname, kind, base, bind, default)
         out[fname] = FieldSpec(
             name=fname,
             kind=kind,
             url=(url.name or fname) if url is not None else None,
             default=default,
             optional=optional,
+            bind=debounce,
         )
     for f in out.values():
         if f.presence is not None and f.presence.field is not None:
@@ -848,3 +889,34 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
                 raise HandlerError("bad_args", f"{where}: the field {f.name!r} is missing")
         return tp(**kwargs)
     return value
+
+
+#: a bound field's default when vuka.Bind(...) gives none: its type's zero value
+_ZERO: dict[str, Any] = {"string": "", "int": 0, "float": 0.0, "bool": False}
+
+
+def _bind_default(
+    cls: str, fname: str, kind: str, base: Any, bind: BindBinding | None, default: Any
+) -> tuple[Any, int | None]:
+    """A field's default and, for a bound field, its debounce: a ``vuka.Bind(...)``
+    default gives both, the default its first argument or the type's zero."""
+    if not isinstance(default, Bind):
+        return default, (bind.debounce or 0) if bind is not None else None
+    if bind is None:
+        tn = getattr(base, "__name__", str(base))
+        raise VukaError(
+            f"{cls}.{fname} = {default!r}: vuka.Bind(...) is a bound field's default, so annotate it vuka.Bind[{tn}]"
+        )
+    if bind.debounce is not None and default.debounce is not None and bind.debounce != default.debounce:
+        raise VukaError(
+            f"{cls}.{fname}: two debounces, {bind.debounce}ms in the annotation and {default.debounce}ms in the default; give one"
+        )
+    debounce = default.debounce if default.debounce is not None else (bind.debounce or 0)
+    value = _ZERO.get(kind) if default.default is _bind_missing() else default.default
+    return value, debounce
+
+
+def _bind_missing() -> Any:
+    from ._fields import _NO_DEFAULT
+
+    return _NO_DEFAULT

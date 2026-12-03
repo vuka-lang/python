@@ -140,6 +140,13 @@ def events(tree: Any) -> Iterator[str]:
             yield value
 
 
+def binds(tree: Any) -> Iterator[str]:
+    """Every field a tree's bind:value bindings name."""
+    for kind, value in _walk(tree, ()):
+        if kind == "bind":
+            yield value
+
+
 def paths(tree: Any) -> Iterator[list[str]]:
     """Every state path a tree reads (loop variables' paths excluded)."""
     for kind, value in _walk(tree, ()):
@@ -223,6 +230,8 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
             yield ("event", ev)
         yield from _walk(d.get("fallback"), scope)
         yield from _walk(d.get("children"), scope)
+    elif t == "bindvalue":
+        yield ("bind", d.get("field"))
     elif t in ("bind", "battr"):
         yield from _expr(d.get("x"), scope)
     elif t == "js":
@@ -311,6 +320,17 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
         raise VukaError(
             f"{display}: the markup binds the signal {root}, but {root} isn't a vuka.State field of {spec.name}"
         )
+    for b in binds(tree):
+        f = spec.fields.get(b)
+        if f is not None and f.bind is not None:
+            continue
+        line = _line_of(markup, rf"bind:value[.\w]*\s*=\s*\{{\s*{re.escape(b)}\b")
+        where = f"{display}:{line}" if line else display
+        if f is None:
+            why = f"{b} isn't a field of {spec.name}{did_you_mean(b, spec.fields)}"
+        else:
+            why = f"{spec.name}.{b} isn't bound: mark it {b}: vuka.Bind[{_type_name(f.kind)}]"
+        raise VukaError(f"{where}: the markup binds {b} (bind:value={{{b}}}), but {why}")
     for p in paths(tree):
         root = p[0]
         if root in spec.fields and spec.fields[root].kind == "stream":
@@ -359,6 +379,10 @@ def check_vars(tree: Any, variables: Any, display: str, markup: str, *, shadow: 
             f"{where}: the markup reads {'.'.join(map(str, p))}, but the template variable {root} has no field "
             f"{member} (its fields: {', '.join(fields)}){did_you_mean(member, fields)}"
         )
+
+
+def _type_name(kind: str) -> str:
+    return {"string": "str", "int": "int", "float": "float", "bool": "bool"}.get(kind, "Any")
 
 
 def _line_of(markup: str, pattern: str) -> int | None:

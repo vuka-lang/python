@@ -91,6 +91,8 @@ class Worker:
             return _flash.run(lambda: self.info(params))
         if method == "update":
             return _flash.run(lambda: self.update(params))
+        if method == "change":
+            return _flash.run(lambda: self.change(params))
         if method == "unmount":
             return {}
         if method == "request":
@@ -185,6 +187,27 @@ class Worker:
                 spec, inst, spec.method("update"), "update", params, lambda: self._result(spec, inst, None)
             )
         return self._result(spec, inst, None)
+
+    def change(self, params: dict[str, Any]) -> Reply:
+        """A write of bound fields the engine applied: ``on_change(self, changed)``
+        runs on the state with the write in, ``changed`` the fields' names."""
+        spec = self._spec(params)
+        state = self._state(params)
+        changed = params.get("changed") or []
+        if not isinstance(changed, list) or not all(isinstance(c, str) for c in changed):
+            raise HandlerError("bad_params", "changed must be a list of field names")
+        if not spec.has_on_change:
+            return {"state": state}
+        inst = self._new(spec, state, "change")
+        return self._call(
+            spec,
+            inst,
+            spec.method("on_change"),
+            "change",
+            params,
+            lambda: self._result(spec, inst, state),
+            [list(changed)],
+        )
 
     def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""
