@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import json
 import re
@@ -483,7 +484,5 @@ class _Pump:
             if not closed and ait is not None:
                 aclose = getattr(ait, "aclose", None)
                 if aclose is not None:
-                    try:
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
                         await aclose()
-                    except (Exception, asyncio.CancelledError):  # noqa: BLE001
-                        pass
