@@ -26,6 +26,9 @@ The first release on PyPI.
 - Uploads: `vuka.Upload` fields and `ctx.uploads()`.
 - Deferred loading: `vuka.Deferred` fields and `@vuka.loads`.
 - Field errors from a form's submit handler with `vuka.Invalid`.
+- Forms: a `vuka.Form[T]` field holding a dataclass of `vuka.field(...)`s —
+  the engine keeps the form, renders its fields with the ui kit and
+  validates them; choices given by the app's functions.
 - `vuka.Html` fields for trusted markup.
 - Page titles, crumbs and the document head; `navigate`, `patch` and
   `push_event` from handlers.
@@ -43,6 +46,8 @@ The first release on PyPI.
 - Crons: `@vuka.cron`.
 - `async def` handlers, endpoints, guards and providers.
 - A worker pool with per-session ordering.
+- Several worker processes: `vuka.run(processes=N)` (default 1), scheduled
+  by the engine with each session's calls kept in order.
 
 ### Data, sessions and users
 
@@ -54,6 +59,8 @@ The first release on PyPI.
 - `vuka.Cache` and `vuka.cache.purge`: the engine's page cache.
 - `vuka.cache`: the engine's shared cache — `get` / `set` / `delete`,
   `remember` and `@vuka.cache.memo`.
+- Engine-run reads: `vuka.query(...)` fields and `load=vuka.query(...)`
+  pages the engine fills from the database itself, with no Python call.
 - `vuka.toml` settings: `vuka.config`, `[server]`, `--config` and
   `--config-dump`.
 
@@ -63,6 +70,7 @@ The first release on PyPI.
   Tailwind included when `tailwindcss` is on `PATH`.
 - Islands: browser components from `islands/` placed in pages.
 - The ui kit on Python pages.
+- Static files: a `public/` folder beside `pages/`, served by the engine.
 
 ### Tooling
 
@@ -71,6 +79,11 @@ The first release on PyPI.
 - `python app.py build`: an artifact `vuka.run()` serves without the compiler.
 - `vuka.testing`: a page test harness on the real engine.
 - A console banner with timed startup stages.
+- Mistakes in the app's code caught while serving (`vuka.UserError`) are
+  reported as one located line, without the SDK's traceback; repeats
+  collapse.
+- The host conformance suite (`tests/test_conformance.py`, with
+  `VUKA_CONFORMANCE_BIN`) checks the SDK against the engine's corpus.
 - Ships `py.typed`.
 
 ### Packaging
