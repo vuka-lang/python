@@ -40,9 +40,11 @@ signed-in user), :data:`require_user` / :func:`requires` / :func:`requires_any` 
 :class:`Invalid` for a form's field errors.
 :class:`Deferred` fields (and :func:`defer`) load after the page renders,
 filled by the method marked :func:`loads`.
+:func:`cron` runs a module function on a schedule, in the engine's scheduler.
+``Db`` and ``AsyncDb`` (:mod:`vuka.db`) for the app's database.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
-providers — may be an ``async def``; it runs on the SDK's event loop.
+providers, crons — may be an ``async def``; it runs on the SDK's event loop.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._context import context_processor, refresh
+from ._crons import cron
 from . import config
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
@@ -100,6 +103,7 @@ __all__ = [
     "VukaError",
     "context_processor",
     "config",
+    "cron",
     "defer",
     "delete",
     "flash",
@@ -137,6 +141,12 @@ def __getattr__(name: str) -> Any:
         from ._fields import Prop
 
         Prop.__class_getitem__(None)
+    if name in ("db", "Db", "AsyncDb"):
+        # the database (vuka.db): naming its types declares it, and loads nothing otherwise
+        import importlib
+
+        db = importlib.import_module(".db", __name__)
+        return db if name == "db" else getattr(db, name)
     if name == "spawn":
         # reserved: a coroutine run on the event loop beyond the call that started it
         raise VukaError("vuka.spawn is reserved: background coroutines aren't in this version")
