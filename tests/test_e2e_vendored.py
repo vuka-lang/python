@@ -31,9 +31,7 @@ def vendor(app, *names):
     """``vuka ui init`` and ``vuka ui add`` in the app's folder, from the registry built into vuka."""
     vuka_bin = _binary(VUKA_ENV, None, "vuka")
     for args in (["init"], ["add", *names]):
-        r = subprocess.run(
-            [vuka_bin, "ui", *args, "--offline"], cwd=app, capture_output=True, text=True, check=False
-        )
+        r = subprocess.run([vuka_bin, "ui", *args, "--offline"], cwd=app, capture_output=True, text=True, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
 
 
