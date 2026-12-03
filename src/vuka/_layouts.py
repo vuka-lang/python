@@ -25,6 +25,7 @@ from typing import Any
 
 from . import _ir
 from ._errors import VukaError, did_you_mean
+from ._context import BUILTINS
 from ._pages import SUFFIX, discover, display_path
 
 #: A page without layout= renders in this layout, when the app has it.
@@ -40,10 +41,14 @@ class Layout:
     display: str
     source: str
     ir: Any = None
+    #: the template variables it was compiled with (vuka ir -context), as JSON
+    context: str | None = None
 
-    def reads(self) -> list[str]:
-        """The state fields the layout reads, sorted."""
-        return sorted({p[0] for p in _ir.paths(self.ir)})
+    def reads(self, variables: Any = ()) -> list[str]:
+        """The state fields the layout reads, sorted: a root naming a
+        template variable reads the variable (a layout has no state of its
+        own to shadow it)."""
+        return sorted({p[0] for p in _ir.paths(self.ir) if p[0] not in variables})
 
     def manifest(self) -> dict[str, Any]:
         return {"name": self.name, "ir": self.ir}
@@ -54,8 +59,12 @@ def layouts_dir(pages_dir: Path) -> Path:
     return Path(pages_dir).parent / "layouts"
 
 
-def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | None = None) -> dict[str, Layout]:
-    """Every layout under ``dir``, compiled (a layout whose source is unchanged since ``previous`` is kept)."""
+def load_layouts(
+    dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | None = None, context: str | None = None
+) -> dict[str, Layout]:
+    """Every layout under ``dir``, compiled (a layout whose source and
+    ``context`` — the template variables, as ``vuka ir -context`` takes
+    them — are unchanged since ``previous`` is kept)."""
     out: dict[str, Layout] = {}
     if not dir.is_dir():
         return out
@@ -65,7 +74,7 @@ def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | No
         display = display_path(path)
         source = path.read_text(encoding="utf-8")
         old = (previous or {}).get(name)
-        if old is not None and old.source == source and old.path == path.resolve():
+        if old is not None and old.source == source and old.path == path.resolve() and old.context == context:
             out[name] = old
             continue
         if _SCRIPT.match(source):
@@ -73,8 +82,11 @@ def load_layouts(dir: Path, compile_ir: Any, *, previous: dict[str, Layout] | No
                 f"{display}:1: a layout is markup alone: layouts are stateless, reading the state of "
                 'the page they wrap (no <script lang="python">)'
             )
-        layout = Layout(name=name, path=path.resolve(), display=display, source=source)
-        layout.ir = compile_ir(source, path.name, display, layout=True)
+        layout = Layout(name=name, path=path.resolve(), display=display, source=source, context=context)
+        if context is not None and getattr(compile_ir, "takes_context", False):
+            layout.ir = compile_ir(source, path.name, display, layout=True, context=context)
+        else:
+            layout.ir = compile_ir(source, path.name, display, layout=True)
         _check_slot(layout)
         out[name] = layout
     return out
@@ -106,10 +118,16 @@ def chain_of(spec: Any, layouts: dict[str, Layout], where: str) -> tuple[str, ..
     return tuple(names)
 
 
-def check_reads(spec: Any, chain: tuple[str, ...], layouts: dict[str, Layout], where: str) -> None:
-    """Every field a page's layouts read is one of the page's."""
+def check_reads(
+    spec: Any, chain: tuple[str, ...], layouts: dict[str, Layout], where: str, variables: Any = None
+) -> None:
+    """Every field a page's layouts read is one of the page's; their reads
+    of ``variables`` (_context.variables) name what the variables give."""
     for n in chain:
-        for f in layouts[n].reads():
+        if variables is None:
+            variables = BUILTINS
+        _ir.check_vars(layouts[n].ir, variables, layouts[n].display, layouts[n].source, shadow=())
+        for f in layouts[n].reads(variables):
             if f not in spec.fields:
                 raise VukaError(
                     f"{layouts[n].display}: the layout reads {f}, but {f} isn't a field of {spec.name} "

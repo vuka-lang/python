@@ -17,22 +17,65 @@ from pathlib import Path
 from typing import Any
 
 from ._errors import VukaError, did_you_mean
+from ._context import BUILTINS
 from ._live import LIFECYCLE, ComponentSpec
+from ._pages import display_path
 
 
 class CliCompiler:
-    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``)."""
+    """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``,
+    a page's signals with ``-signals a,b``, a build's islands with ``-islands dir``).
 
-    def __init__(self, vuka_bin: str):
+    With ``context`` — the app's template variables, the manifest's
+    ``context`` as JSON — the compiler checks the markup's reads of them
+    and of the built-ins (``-context``); with ``state`` too, a page's
+    fields (``-state``), which win a read named like a variable.
+    ``islands``, the app's islands folder, is what its tags place (``-islands``).
+    """
+
+    #: load_app passes context= and state=
+    takes_context = True
+
+    def __init__(self, vuka_bin: str, islands: Path | None = None):
         self.vuka_bin = vuka_bin
+        self.islands = islands
 
-    def __call__(self, markup: str, filename: str, display: str, *, layout: bool = False) -> Any:
+    def __call__(
+        self,
+        markup: str,
+        filename: str,
+        display: str,
+        *,
+        layout: bool = False,
+        components: Path | None = None,
+        templates: Path | None = None,
+        signals: list[str] | None = None,
+        context: str | None = None,
+        state: list[str] | None = None,
+    ) -> Any:
+        if templates is not None:
+            return self._templates(Path(templates), display)
+        flags = ["-layout"] if layout else []
+        flags += ["-components", str(components)] if components is not None else []
+        if signals:
+            flags += ["-signals", ",".join(signals)]
+        if context is not None:
+            flags += ["-context", context]
+            if state is not None and not layout:
+                flags.append("-state=" + ",".join(state))
         with tempfile.TemporaryDirectory(prefix="vkir") as d:
             tmp = Path(d) / filename
             tmp.write_text(markup, encoding="utf-8")
             try:
                 r = subprocess.run(
-                    [self.vuka_bin, "ir", "-compact", *(["-layout"] if layout else []), str(tmp)],
+                    [
+                        self.vuka_bin,
+                        "ir",
+                        "-compact",
+                        *flags,
+                        *(["-islands", str(self.islands)] if self.islands is not None and not layout else []),
+                        str(tmp),
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -41,15 +84,50 @@ class CliCompiler:
                 raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
             if r.returncode != 0:
                 out = (r.stderr or r.stdout).replace(str(tmp), display).rstrip()
+                if components is not None:
+                    out = _relative(out, Path(components))
                 if "unknown command" in out.lower():
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
+                elif components is not None and "not defined: -components" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
                 elif layout and "-layout" in out:
                     out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -layout?)"
+                elif context is not None and "-context" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -context?)"
+                elif signals and "-signals" in out:
+                    out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -signals, for vuka.State?)"
                 raise VukaError(out)
             try:
                 return json.loads(r.stdout)
             except json.JSONDecodeError as e:
                 raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
+
+    def _templates(self, dir: Path, display: str) -> Any:
+        """Every template component under ``dir``: ``vuka ir -compact -components <dir>``."""
+        try:
+            r = subprocess.run(
+                [self.vuka_bin, "ir", "-compact", "-components", str(dir)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except OSError as e:
+            raise VukaError(f"running {self.vuka_bin} (VUKA_BIN): {e}") from e
+        if r.returncode != 0:
+            out = _relative((r.stderr or r.stdout).rstrip(), dir)
+            if "not defined: -components" in out:
+                out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
+            raise VukaError(out)
+        try:
+            return json.loads(r.stdout)
+        except json.JSONDecodeError as e:
+            raise VukaError(f"{display}: vuka ir printed something that isn't component JSON: {e}") from e
+
+
+def _relative(out: str, dir: Path) -> str:
+    """The compiler's output with the components folder's absolute path shown as messages show paths."""
+    return out.replace(str(dir), display_path(dir))
 
 
 # -- reading the IR -------------------------------------------------------
@@ -62,10 +140,24 @@ def events(tree: Any) -> Iterator[str]:
             yield value
 
 
+def binds(tree: Any) -> Iterator[str]:
+    """Every field a tree's bind:value bindings name."""
+    for kind, value in _walk(tree, ()):
+        if kind == "bind":
+            yield value
+
+
 def paths(tree: Any) -> Iterator[list[str]]:
     """Every state path a tree reads (loop variables' paths excluded)."""
     for kind, value in _walk(tree, ()):
         if kind == "path":
+            yield value
+
+
+def signal_paths(tree: Any) -> Iterator[list[str]]:
+    """Every signal a tree's bindings read and its chains write."""
+    for kind, value in _walk(tree, ()):
+        if kind == "signal":
             yield value
 
 
@@ -109,13 +201,76 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     elif t == "for":
         yield from _path(d.get("over"), scope)
         yield from _walk(d.get("tree"), scope + (d.get("as"),))
+    elif t == "upload":
+        yield ("upload", d.get("field"))
+    elif t == "stream":
+        p = d.get("p")
+        if isinstance(p, list) and p:
+            yield ("stream", p[0])
+    elif t == "rows":
+        over = d.get("over")
+        if isinstance(over, list) and over:
+            yield ("stream", over[0])
+        yield from _walk(d.get("tree"), scope + (d.get("as"),))
     elif t in ("send", "submit"):
         yield ("event", d.get("event"))
         for a in d.get("args") or []:
             yield from _operand(a, scope)
+    elif t == "call":
+        # a template component: its args and its children read the caller's scope
+        yield ("call", d.get("component"))
+        args = d.get("args")
+        for a in args.values() if isinstance(args, dict) else ():
+            yield from _operand(a, scope)
+        yield from _walk(d.get("children"), scope)
+    elif t == "island":
+        for op in (d.get("props") or {}).values():
+            yield from _operand(op, scope)
+        for ev in (d.get("events") or {}).values():
+            yield ("event", ev)
+        yield from _walk(d.get("fallback"), scope)
+        yield from _walk(d.get("children"), scope)
+    elif t == "bindvalue":
+        yield ("bind", d.get("field"))
+    elif t in ("bind", "battr"):
+        yield from _expr(d.get("x"), scope)
+    elif t == "js":
+        yield from _ops(d.get("ops"), scope)
     else:
         yield from _node(d, scope)
 
+
+def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    if not isinstance(x, dict):
+        return
+    if "op" in x:
+        for a in x.get("args") or []:
+            yield from _expr(a, scope)
+    elif "sig" in x:
+        yield ("signal", x["sig"])
+    else:
+        yield from _operand(x, scope)
+
+
+def _ops(ops: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    for op in ops or []:
+        if not (isinstance(op, list) and len(op) == 2 and isinstance(op[1], dict)):
+            continue
+        name, args = op
+        if name == "push":
+            yield ("event", args.get("event"))
+            for a in args.get("args") or []:
+                yield from _operand(a, scope)
+            for hook in ("before", "on_ok", "on_error", "after"):
+                yield from _ops(args.get(hook), scope)
+        elif name in ("state_set", "state_toggle", "state_inc"):
+            yield ("signal", args.get("sig"))
+            yield from _operand(args.get("v"), scope)
+        elif name in ("set_value", "set_text"):
+            yield from _operand(args.get("value", args.get("text")), scope)
+        elif name == "call":
+            for a in args.get("args") or []:
+                yield from _operand(a, scope)
 
 #: members of a node that hold neither paths, events nor trees
 _PLAIN = frozenset(("t", "component", "esc", "lit", "let", "name", "on"))
@@ -159,8 +314,10 @@ def uses_kit(tree: Any) -> bool:
 # -- checking the IR against the class ------------------------------------
 
 
-def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
-    """Every event the markup binds is a method, every path a field."""
+def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: Any = None) -> None:
+    """Every event the markup binds is a method, every path a field or a
+    template variable (``variables``: _context.variables) — a field named
+    like a variable wins the read — reading what the variable gives."""
     for ev in events(tree):
         if ev in spec.events:
             continue
@@ -173,18 +330,99 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str) -> None:
         else:
             why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
+    if variables is None:
+        variables = BUILTINS
+    check_vars(tree, variables, display, markup, shadow=spec.fields)
+    for kind, name in _walk(tree, ()):
+        if kind == "upload" and not (name in spec.fields and spec.fields[name].upload is not None):
+            line = _line_of(markup, rf"\bupload\s*=\s*\{{\s*{re.escape(str(name))}\b")
+            where = f"{display}:{line}" if line else display
+            if name in spec.fields:
+                why = f"{name} is a {spec.fields[name].kind} field: declare it {name}: vuka.Upload"
+            else:
+                why = f"{name} isn't a field of {spec.name}{did_you_mean(str(name), spec.fields)}"
+            raise VukaError(f"{where}: the markup renders an upload control for {name}, but {why}")
+        if kind != "stream":
+            continue
+        f = spec.fields.get(name)
+        if f is None or f.kind != "stream":
+            line = _line_of(markup, rf"\b{re.escape(name)}\.Rows\(\)")
+            where = f"{display}:{line}" if line else display
+            what = "isn't a field" if f is None else f"is a {f.kind} field"
+            raise VukaError(
+                f"{where}: the markup ranges over {name}.Rows(), but {name} {what} of {spec.name}: "
+                f"declare it a stream, {name}: vuka.Stream[Row]"
+            )
+    for p in signal_paths(tree):
+        root = p[0] if isinstance(p, list) and p else p
+        if root in spec.signals:
+            continue
+        raise VukaError(
+            f"{display}: the markup binds the signal {root}, but {root} isn't a vuka.State field of {spec.name}"
+        )
+    for b in binds(tree):
+        f = spec.fields.get(b)
+        if f is not None and f.bind is not None:
+            continue
+        line = _line_of(markup, rf"bind:value[.\w]*\s*=\s*\{{\s*{re.escape(b)}\b")
+        where = f"{display}:{line}" if line else display
+        if f is None:
+            why = f"{b} isn't a field of {spec.name}{did_you_mean(b, spec.fields)}"
+        else:
+            why = f"{spec.name}.{b} isn't bound: mark it {b}: vuka.Bind[{_type_name(f.kind)}]"
+        raise VukaError(f"{where}: the markup binds {b} (bind:value={{{b}}}), but {why}")
     for p in paths(tree):
         root = p[0]
-        if root in spec.fields:
+        if root in spec.fields and spec.fields[root].kind == "stream":
+            line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
+            where = f"{display}:{line}" if line else display
+            raise VukaError(
+                f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} is a stream, whose rows the page "
+                f"keeps: range over {root}.Rows() as its element's only content"
+            )
+        if root in spec.fields or root in variables:
             continue
+        if root in spec.signals:
+            raise VukaError(
+                f"{display}: the markup reads {'.'.join(map(str, p))} where the server renders, "
+                f"but {root} is a vuka.State signal, which only the browser keeps"
+            )
         line = _line_of(markup, rf"\{{[^}}]*\b{re.escape(root)}\b")
         where = f"{display}:{line}" if line else display
-        hint = did_you_mean(root, spec.fields)
+        hint = did_you_mean(root, spec.fields) or did_you_mean(root, variables or ())
         if root in spec.events:
             hint = f" ({root} is a method: a template reads state, so keep the value in a field)"
         raise VukaError(
             f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} isn't a field of {spec.name}{hint}"
         )
+
+
+def check_vars(tree: Any, variables: Any, display: str, markup: str, *, shadow: Any = ()) -> None:
+    """Every read of a template variable in ``tree`` names what it gives: a
+    field of its type (fields known), and nothing after a value with no
+    members. A root in ``shadow`` (the page's fields) isn't a variable."""
+    for p in paths(tree):
+        root = p[0]
+        if root in shadow or root not in variables or len(p) < 2:
+            continue
+        fields = variables[root]
+        member = str(p[1])
+        if fields is None or member in fields:
+            continue
+        line = _line_of(markup, rf"\b{re.escape(root)}\s*\.\s*{re.escape(member)}\b")
+        where = f"{display}:{line}" if line else display
+        if not fields:
+            raise VukaError(
+                f"{where}: the markup reads {'.'.join(map(str, p))}, but the template variable {root} has no fields"
+            )
+        raise VukaError(
+            f"{where}: the markup reads {'.'.join(map(str, p))}, but the template variable {root} has no field "
+            f"{member} (its fields: {', '.join(fields)}){did_you_mean(member, fields)}"
+        )
+
+
+def _type_name(kind: str) -> str:
+    return {"string": "str", "int": "int", "float": "float", "bool": "bool"}.get(kind, "Any")
 
 
 def _line_of(markup: str, pattern: str) -> int | None:
