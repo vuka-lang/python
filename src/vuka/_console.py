@@ -304,7 +304,7 @@ class Console:
         (``verb`` "loading" for pages taken from the build artifact)."""
         total = _count_pages(pages_dir)
         with self.stage(verb, plural(total, "page"), total=total) as st:
-            yield _Counted(compile_ir, st, self.tick)
+            yield _Counted(self, st, compile_ir)
 
     # -- the engine -----------------------------------------------------
 
@@ -379,6 +379,30 @@ class Console:
         return line
 
 
+class _Counted:
+    """A compiler counting the pages it compiles into a stage; the rest of the
+    compiler's surface (``texts``, ``head``, ``takes_context``) is the compiler's."""
+
+    def __init__(self, console: Console, stage: Stage, compile_ir: Callable[..., Any]):
+        self._console = console
+        self._stage = stage
+        self._compile_ir = compile_ir
+
+    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
+        self._stage.current = display
+        try:
+            return self._compile_ir(markup, filename, display, **kw)
+        finally:
+            if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
+                self._stage.count += 1
+            self._console.tick()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._compile_ir, name)
+
+
 def _count_pages(pages_dir: Path) -> int:
     from ._pages import discover
 
@@ -386,26 +410,3 @@ def _count_pages(pages_dir: Path) -> int:
         return len(discover(Path(pages_dir)))
     except OSError:
         return 0
-
-
-class _Counted:
-    """A compiler counting the pages it compiles into a stage: its other
-    calls and attributes (``texts``, ``head``, ``takes_context``) are the
-    wrapped compiler's."""
-
-    def __init__(self, compile_ir: Callable[..., Any], st: Any, tick: Callable[[], None]):
-        self._compile_ir = compile_ir
-        self._st = st
-        self._tick = tick
-
-    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
-        self._st.current = display
-        try:
-            return self._compile_ir(markup, filename, display, **kw)
-        finally:
-            if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
-                self._st.count += 1
-            self._tick()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._compile_ir, name)

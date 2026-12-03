@@ -1,0 +1,25 @@
+<script lang="python">
+import os
+
+import vuka
+
+#: the mount's Python work, in loop steps (BENCH_WORK; ~2ms at the default)
+STEPS = int(os.environ.get("BENCH_WORK", "40000"))
+
+
+# a page whose mount computes: host-bound work, not cached, for the
+# processes row (`driver run -http-path /work`, BENCH.md)
+@vuka.live("/work")
+class Work(vuka.Live):
+    total: int = 0
+
+    def mount(self):
+        n = 0
+        for i in range(STEPS):
+            n += i * i % 7
+        self.total = n
+</script>
+
+<main class="work">
+  <p class="total">{total}</p>
+</main>

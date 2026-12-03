@@ -1,0 +1,21 @@
+<script lang="python">
+import vuka
+
+
+# after: the engine reads the rows itself (no call to the app)
+@vuka.live("/orders-read")
+class OrdersRead(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query(
+        "select id, customer, total from orders where status = :status order by id limit 50"
+    )
+</script>
+
+<main>
+  <h1>Orders</h1>
+  <table>
+    for _, o := range orders {
+      <tr key={o.id}><td>{o.id}</td><td>{o.customer}</td><td>{o.total}</td></tr>
+    }
+  </table>
+</main>
