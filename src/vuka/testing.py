@@ -27,6 +27,10 @@ The page's Python runs in the test's own process, on the worker thread
 ``vuka.run()`` uses, so a test can reach into it: module globals, mocks
 and anything else patched in the test are what the handlers see. The
 engine is a child process, stopped when the app closes.
+
+A test against the app's database wraps its calls in one transaction,
+rolled back at its end, with :func:`db_rollback` (:func:`db_truncate`
+empties the tables where that can't work): see :mod:`vuka.db`.
 """
 
 from __future__ import annotations
@@ -59,14 +63,18 @@ from ._live import to_json
 from ._markup import Element
 from ._protocol import Connection
 from ._worker import CAPS, Worker
+from .db._testing import Rollback, db_rollback, db_truncate
 
 __all__ = [
     "Element",
     "EventError",
     "LivePage",
     "Page",
+    "Rollback",
     "TestApp",
     "available",
+    "db_rollback",
+    "db_truncate",
     "start",
 ]
 

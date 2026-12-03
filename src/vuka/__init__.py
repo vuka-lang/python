@@ -37,6 +37,7 @@ for a message the next page shows once (read as ``messages``);
 :class:`Invalid` for a form's field errors.
 :class:`Deferred` fields (and :func:`defer`) load after the page renders,
 filled by the method marked :func:`loads`.
+``Db`` and ``AsyncDb`` (:mod:`vuka.db`) for the app's database.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -110,6 +111,12 @@ def __getattr__(name: str) -> Any:
         from ._fields import Prop
 
         Prop.__class_getitem__(None)
+    if name in ("db", "Db", "AsyncDb"):
+        # the database (vuka.db): naming its types declares it, and loads nothing otherwise
+        import importlib
+
+        db = importlib.import_module(".db", __name__)
+        return db if name == "db" else getattr(db, name)
     if name == "spawn":
         # reserved: a coroutine run on the event loop beyond the call that started it
         raise VukaError("vuka.spawn is reserved: background coroutines aren't in this version")
