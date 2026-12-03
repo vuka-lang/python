@@ -17,7 +17,7 @@ from vuka import _identity
 
 pytestmark = vuka.testing.requires_engine
 
-ACCOUNTS = '''
+ACCOUNTS = """
 from dataclasses import dataclass, field
 
 import vuka
@@ -38,7 +38,7 @@ LOADS = []
 def load(id: str) -> User | None:
     LOADS.append(id)
     return USERS.get(id)
-'''
+"""
 
 LAYOUT = """<div>
   <header>
@@ -123,4 +123,3 @@ def test_ctx_in_markup(app):
 
     app.sign_out()
     assert app.get("/").find("a.signin") is not None
-
