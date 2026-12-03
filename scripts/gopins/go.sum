@@ -56,6 +56,8 @@ github.com/vuka-lang/web/v2 v2.26.1-0.20261203163241-86ea92278526 h1:14crNiTrqv/
 github.com/vuka-lang/web/v2 v2.26.1-0.20261203163241-86ea92278526/go.mod h1:xzJKcymVwFCd8KOxouejjs2RK+MrWFi3gV5NqAZTH9M=
 github.com/vuka-lang/web/v2 v2.26.1-0.20261203170037-686925ef23dc h1:yVO5wQuu5AIpHgwlO4jqbHemcJXVpwxpJ8av0TkCx1Y=
 github.com/vuka-lang/web/v2 v2.26.1-0.20261203170037-686925ef23dc/go.mod h1:lg6P4KfODadMJaYcpXBN2uiCHvXdRn4M7uU+a01b56I=
+github.com/vuka-lang/web/v2 v2.26.1-0.20261203170940-679a854886df h1:LqpLWgruBhPCMagD2TXmMXYd8KlB26NIMaMLUZksTrw=
+github.com/vuka-lang/web/v2 v2.26.1-0.20261203170940-679a854886df/go.mod h1:boVAL7Ep5H2WE0kPJMjkcIfVvCytCfyEMqlwgFnGzQY=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=

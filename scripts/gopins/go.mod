@@ -28,7 +28,7 @@ require (
 	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203165446-9d4c36b9059f // indirect
 	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203165054-fd8f31d6fa82 // indirect
 	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203165054-fd8f31d6fa82 // indirect
-	github.com/vuka-lang/web/v2 v2.26.1-0.20261203170037-686925ef23dc // indirect
+	github.com/vuka-lang/web/v2 v2.26.1-0.20261203170940-679a854886df // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
