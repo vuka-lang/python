@@ -399,7 +399,7 @@ class Graph:
         g = cls(registry.snapshot())
         specs = components.values() if isinstance(components, Mapping) else components
         for spec in specs:
-            for name in ("mount", "update", "info"):
+            for name in ("mount", "update", "info", "presence_diff"):
                 if getattr(spec, f"has_{name}"):
                     g.plan(spec, spec.method(name))
             for ev in spec.events.values():
@@ -511,9 +511,14 @@ class Graph:
             wire.append(prm)
         if not _aio.is_async(func):
             self._check_sync_handler(where, owner, slots)
-        hook = {"mount": "mount(self)", "update": "update(self)", "info": "info(self, topic, data)"}.get(name)
+        hook = {
+            "mount": "mount(self)",
+            "update": "update(self)",
+            "info": "info(self, topic, data)",
+            "presence_diff": "presence_diff(self, topic, joins, leaves)",
+        }.get(name)
         if hook is not None:
-            n = 2 if name == "info" else 0
+            n = {"info": 2, "presence_diff": 3}.get(name, 0)
             positional = [p for p in wire if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
             required = [p for p in positional if p.default is p.empty]
             variadic = any(p.kind == p.VAR_POSITIONAL for p in wire)

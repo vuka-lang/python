@@ -40,7 +40,7 @@ from typing import Any
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import VukaError
-from ._fields import Upload, Url
+from ._fields import Presence, Stream, Upload, Url
 from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
 from ._run import publish, run
@@ -49,10 +49,12 @@ from ._uploads import UploadedFile, UploadError
 __all__ = [
     "Context",
     "Live",
+    "Presence",
     "Redirect",
     "Refuse",
     "Request",
     "Response",
+    "Stream",
     "Upload",
     "UploadError",
     "UploadedFile",

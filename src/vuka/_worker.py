@@ -114,7 +114,7 @@ class Worker:
         inst = spec.new(self._state(params), "mount")
 
         def reply() -> dict[str, Any]:
-            return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
+            return {"state": spec.dump(inst), "subscribe": spec.topics(inst), **spec.extras(inst)}
 
         if spec.has_mount:
             return self._call(spec, inst, spec.method("mount"), "mount", params, reply)
@@ -136,6 +136,23 @@ class Worker:
     def info(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         state = self._state(params)
+        diff = params.get("presence")
+        if diff is not None:
+            # a presence diff on a topic the page subscribes to
+            if not spec.has_presence_diff:
+                return {"state": state}
+            if not isinstance(diff, dict):
+                raise HandlerError("bad_params", "presence must be an object")
+            inst = self._new(spec, state, "info")
+            return self._call(
+                spec,
+                inst,
+                spec.method("presence_diff"),
+                "info",
+                params,
+                lambda: self._result(spec, inst, state),
+                [params.get("topic"), diff.get("joins") or {}, diff.get("leaves") or {}],
+            )
         if not spec.has_info:
             return {"state": state}
         inst = self._new(spec, state, "info")
@@ -204,7 +221,7 @@ class Worker:
         """A call's reply: the new state, and the topics when they changed
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
-        out: dict[str, Any] = {"state": spec.dump(inst)}
+        out: dict[str, Any] = {"state": spec.dump(inst), **spec.extras(inst)}
         if not self.resubscribe:
             return out
         changed = bool(inst._vuka_topics)
