@@ -25,10 +25,10 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/vuka-lang/orm/v2 v2.25.1-0.20261130180115-3966935a52b8 // indirect
-	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203195305-b1f5d435257b // indirect
-	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203200009-3228125307ac // indirect
-	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203200009-3228125307ac // indirect
-	github.com/vuka-lang/web/v2 v2.26.1-0.20261203200839-816c14362369 // indirect
+	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203201923-8df51985371f // indirect
+	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203201909-44d0dc45d4b5 // indirect
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203201909-44d0dc45d4b5 // indirect
+	github.com/vuka-lang/web/v2 v2.26.1-0.20261203203904-2c21154cc9c3 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
