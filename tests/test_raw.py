@@ -312,3 +312,90 @@ def test_raw_without_the_stream_cap():
         assert got["err"]["code"] == "internal" and "stream cap" in got["err"]["message"]
     finally:
         h.close()
+
+
+def test_conformance_generator_writes_streams_and_raw(tmp_path, monkeypatch, host):
+    """tests/conformance/generate.py's raw[], stream, echo, {"method"} and {"header"}, run over the socketpair."""
+    import importlib
+    import sys
+    from pathlib import Path
+
+    from vuka import _endpoints
+
+    sys.path.insert(0, str(Path(__file__).parent / "conformance"))
+    try:
+        from generate import generate
+    finally:
+        sys.path.pop(0)
+    app = {
+        "name": "streams",
+        "pages": [],
+        "endpoints": [
+            {
+                "method": "GET",
+                "path": "/api/export",
+                "do": [
+                    {
+                        "stream": {
+                            "type": {"lit": "text/csv"},
+                            "headers": {"Content-Disposition": {"lit": "attachment"}},
+                            "chunks": [{"lit": "a,b\n"}, {"concat": [{"query": "n"}, {"lit": ",2\n"}]}],
+                        }
+                    }
+                ],
+            },
+            {
+                "method": "GET",
+                "path": "/api/events",
+                "do": [{"stream": {"type": {"lit": "x"}, "sse": True, "chunks": [{"lit": "one"}, {"lit": "two"}]}}],
+            },
+        ],
+        "raw": [
+            {
+                "prefix": "/hooks/",
+                "do": [
+                    {
+                        "if": {"eq": [{"method": True}, {"lit": "GET"}]},
+                        "then": [
+                            {
+                                "respond": {
+                                    "status": 201,
+                                    "text": {"concat": [{"method": True}, {"lit": " "}, {"header": "X-Name"}]},
+                                    "headers": {"X-Seen": {"header": "x-missing"}},
+                                }
+                            }
+                        ],
+                    },
+                    {"echo": {"status": 200, "headers": {"X-Method": {"method": True}}}},
+                ],
+            }
+        ],
+    }
+    out = generate(app, tmp_path / "app").parent
+    monkeypatch.syspath_prepend(str(out))
+    saved = dict(_endpoints._registry)
+    try:
+        importlib.import_module("conf_app")
+        rid, _ = host.request("GET", "/api/export", "/api/export?n=7", query={"n": ["7"]})
+        reply, chunks = host.drain(rid)
+        assert reply["r"]["headers"] == {"Content-Type": "text/csv", "Content-Disposition": "attachment"}
+        assert data_of(chunks) == b"a,b\n7,2\n"
+        rid, _ = host.request("GET", "/api/events")
+        reply, chunks = host.drain(rid)
+        assert reply["r"]["headers"] == {"Content-Type": "text/event-stream"}
+        assert data_of(chunks) == b"data: one\n\ndata: two\n\n"
+        rid, _ = host.raw("GET", "/hooks/x", "/hooks/", headers={"x-name": "ann"})
+        assert host.recv()["r"] == {
+            "status": 201,
+            "headers": {"X-Seen": ""},
+            "body": {"kind": "text", "data": "GET ann"},
+        }
+        rid, _ = host.raw("POST", "/hooks/x", "/hooks/", body=b"ping" * 1000)
+        reply, chunks = host.drain(rid)
+        assert reply["r"]["headers"] == {"Content-Type": "application/octet-stream", "X-Method": "POST"}
+        assert data_of(chunks) == b"ping" * 1000
+    finally:
+        for m in ("conf_app", "conf_rt"):
+            sys.modules.pop(m, None)
+        _endpoints._registry.clear()
+        _endpoints._registry.update(saved)
