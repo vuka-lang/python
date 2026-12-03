@@ -1,10 +1,24 @@
 # vuka for Python
 
-Live vuka pages from Python. A page is one `.vuka.html` file: a Python
-class holding the page's state and event handlers, then the markup. You
-run `python app.py`; the vuka engine renders, diffs, keeps the live
-sockets and fans out broadcasts, and calls your Python only for `mount`,
-events and broadcast messages.
+Live pages from Python, served by a Go engine. A page is one
+`.vuka.html` file: a Python class holding the page's state and event
+handlers, then the markup. You run `python app.py` and the engine — a
+compiled binary the wheel ships, no Go toolchain needed — owns
+everything that has to be fast, while your Python runs only your
+handlers.
+
+**The engine is the point.** It is the HTTP server and the socket
+server; it renders pages, diffs them and patches the browser; it holds
+every session's state, fans out broadcasts, enforces guards and runs
+validation; it serves cached pages, static responses, signal updates
+and JS chains without calling Python at all. What reaches your process
+is the part only your app can answer: `mount`, an event, a broadcast
+message. The split shows up directly in the numbers
+([bench/BENCH.md](bench/BENCH.md)): a cached page serves **45,815
+requests/s — 86% of the same page written in Go** — because a cached
+GET never leaves the engine, and your state is safe in the engine's
+memory whatever happens to the Python process. Plain Python, engine
+speed.
 
 ```html
 <!-- pages/index.vuka.html -->
