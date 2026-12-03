@@ -356,3 +356,23 @@ def test_messages_is_a_built_in():
         @vuka.context_processor
         def messages() -> dict:
             return {}
+
+
+def test_ctx_is_reserved():
+    """ctx, the signed-in visitor, is a built-in: no processor, and no page
+    field, takes its name (E0394)."""
+    from vuka import _ir
+
+    assert _context.BUILTINS["ctx"] == ("user",)
+    with pytest.raises(VukaError, match=r"ctx is the engine's template built-in.*\(E0394\)"):
+
+        @vuka.context_processor
+        def ctx() -> dict:
+            return {}
+
+    class Spec:
+        name = "Orders"
+        fields = {"ctx": object()}
+
+    with pytest.raises(VukaError, match=r"Orders declares a field ctx.*\(E0394\).*ctx\.user"):
+        _ir.check(Spec(), {"s": [""], "d": []}, "orders.vuka.html", "")

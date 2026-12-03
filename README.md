@@ -1024,6 +1024,28 @@ def orders(): ...
   `Retry-After` by the engine; `vuka.login_wait` asks first and returns a
   `vuka.Throttled(retry_after, message)` or `None`.
 
+Markup reads the signed-in visitor with no code of the app's: `ctx` is a
+built-in of every page, layout and component, filled by the engine from
+the user it already holds (no call to the app):
+
+```html
+if ctx.user {
+  <a href="/account">{ctx.user.name}</a>
+  if ctx.can("orders.read") {
+    <a href="/orders">Orders</a>
+  }
+} else {
+  <a href="/login">Sign in</a>
+}
+```
+
+`ctx.user` is the loader's record (its fields as the dataclass or dict
+has them), `None` for an anonymous visitor; `ctx.can("perm")` matches the
+user's perms as the gates do (`orders.*`, `*`). A page reading `ctx` is
+the visitor's own: it shares no broadcast render, and a cached page
+(`vuka.Cache`) is kept per visitor. `ctx` is reserved: a field or a
+processor named `ctx` is a startup error (E0394).
+
 `vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
 (the loader loads it), `app.sign_out()` signs it out.
 
@@ -1440,9 +1462,10 @@ personal, which keeps the pages reading it from sharing broadcast renders;
 `@vuka.context_processor(personal=True)` says so outright.
 
 The engine gives built-ins with no processor: `request` (`path`, `query` —
-each parameter's first value — and `params`), `csrfToken`, and `page`
+each parameter's first value — and `params`), `csrfToken`, `page`
 (`title` — `@vuka.live(title="…")`, else the app's name — `component` and
-`route`). A processor can't take one of their names. An app with
+`route`) and `ctx`, the signed-in visitor (see Users and sign-in). A
+processor can't take one of their names. An app with
 processors declares the `context` cap in `ready`.
 
 ## The ui kit
