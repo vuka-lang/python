@@ -3,10 +3,11 @@ name: wheels
 # Platform wheels bundling vuka-engine and vuka (scripts/build_wheels.py).
 # Each leg builds one target's binaries and wheel, installs the wheel in a
 # fresh venv and tests it on the runner's own platform, then uploads it.
+# release.yml calls this workflow to build a release's wheels and publishes
+# them; this one never publishes.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+  workflow_call:
   pull_request:
     paths:
       - hatch_build.py
@@ -79,21 +80,3 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # Publishing to PyPI is a maintainer step, not wired yet. With a trusted
-  # publisher configured on PyPI for this repository and workflow (and a
-  # "pypi" environment here), this job publishes the wheels of a v* tag:
-  #
-  # publish:
-  #   needs: wheel
-  #   if: startsWith(github.ref, 'refs/tags/v')
-  #   runs-on: ubuntu-latest
-  #   environment: pypi
-  #   permissions:
-  #     id-token: write
-  #   steps:
-  #     - uses: actions/download-artifact@v4
-  #       with:
-  #         pattern: wheel-*
-  #         path: dist
-  #         merge-multiple: true
-  #     - uses: pypa/gh-action-pypi-publish@release/v1
