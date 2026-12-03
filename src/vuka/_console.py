@@ -304,17 +304,7 @@ class Console:
         (``verb`` "loading" for pages taken from the build artifact)."""
         total = _count_pages(pages_dir)
         with self.stage(verb, plural(total, "page"), total=total) as st:
-
-            def counted(markup: str, filename: str, display: str, **kw: Any) -> Any:
-                st.current = display
-                try:
-                    return compile_ir(markup, filename, display, **kw)
-                finally:
-                    if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
-                        st.count += 1
-                    self.tick()
-
-            yield counted
+            yield _Counted(self, st, compile_ir)
 
     # -- the engine -----------------------------------------------------
 
@@ -387,6 +377,30 @@ class Console:
         if self.dev:
             return _LEAD_STAMP.sub(r"\1", line, count=1)
         return line
+
+
+class _Counted:
+    """A compiler counting the pages it compiles into a stage; the rest of the
+    compiler's surface (``texts``, ``head``, ``takes_context``) is the compiler's."""
+
+    def __init__(self, console: Console, stage: Stage, compile_ir: Callable[..., Any]):
+        self._console = console
+        self._stage = stage
+        self._compile_ir = compile_ir
+
+    def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
+        self._stage.current = display
+        try:
+            return self._compile_ir(markup, filename, display, **kw)
+        finally:
+            if not (kw.get("layout") or kw.get("templates")):  # layouts and components: uncounted
+                self._stage.count += 1
+            self._console.tick()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._compile_ir, name)
 
 
 def _count_pages(pages_dir: Path) -> int:
