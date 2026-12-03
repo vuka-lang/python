@@ -1940,6 +1940,37 @@ ENV VUKA_BUILD=required
 CMD ["python", "app.py"]
 ```
 
+### Several replicas
+
+Several copies of the app — each `python app.py` with its engine — can
+serve one hostname behind a load balancer. They share what the engine
+shares between replicas through a Redis every copy names, in `[server]`
+or the environment:
+
+```toml
+[server]
+relay    = "redis://cache.internal:6379/0"   # SERVER_RELAY; rediss:// over TLS
+live_key = "…at least 32 bytes, the same on every replica…"  # SERVER_LIVE_KEY
+replicas = 3                                 # SERVER_REPLICAS
+```
+
+- `vuka.publish` from any replica reaches the subscribed pages of all of
+  them, and drops every replica's cached pages tagged with the topic.
+- `vuka.cache.purge(...)` reaches every replica; each keeps its own
+  cached pages.
+- Presence lists show the members of every replica.
+- A cron's tick runs on one replica.
+- A page one replica rendered can reconnect to another (`live_key`).
+
+Each replica keeps its own live pages, visitors' sessions and sign-ins,
+uploads, and workers: the load balancer keeps a page's socket on the
+replica that accepted it, and should send a visitor to one replica
+(cookie or address affinity), or a sign-in made on one isn't known on
+another. `replicas` above 1 without a `relay`, or a `relay` without a
+`live_key`, stops the app at startup with the engine's message. Setting
+only the environment variables is enough: the app reads `[server]` when
+any of them is set.
+
 ### Islands: browser components
 
 An island is a browser component placed in a page: the engine renders
