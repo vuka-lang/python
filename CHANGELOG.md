@@ -52,6 +52,8 @@ The first release on PyPI.
 - Users and sign-in: `@vuka.users`, `vuka.sign_in` / `vuka.sign_out`,
   `ctx.user`, gates and a login throttle.
 - `vuka.Cache` and `vuka.cache.purge`: the engine's page cache.
+- `vuka.cache`: the engine's shared cache — `get` / `set` / `delete`,
+  `remember` and `@vuka.cache.memo`.
 - `vuka.toml` settings: `vuka.config`, `[server]`, `--config` and
   `--config-dump`.
 

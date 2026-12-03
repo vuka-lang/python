@@ -14,7 +14,7 @@ validation; it serves cached pages, static responses, signal updates
 and JS chains without calling Python at all. What reaches your process
 is the part only your app can answer: `mount`, an event, a broadcast
 message. The split shows up directly in the numbers
-([bench/BENCH.md](bench/BENCH.md)): a cached page serves **45,815
+([bench/BENCH.md](https://github.com/vuka-lang/python/blob/main/bench/BENCH.md)): a cached page serves **45,815
 requests/s — 86% of the same page written in Go** — because a cached
 GET never leaves the engine, and your state is safe in the engine's
 memory whatever happens to the Python process. Plain Python, engine
