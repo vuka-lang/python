@@ -37,9 +37,10 @@ for a message the next page shows once (read as ``messages``);
 :class:`Invalid` for a form's field errors.
 :class:`Deferred` fields (and :func:`defer`) load after the page renders,
 filled by the method marked :func:`loads`.
+:func:`cron` runs a module function on a schedule, in the engine's scheduler.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
-providers — may be an ``async def``; it runs on the SDK's event loop.
+providers, crons — may be an ``async def``; it runs on the SDK's event loop.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._context import context_processor, refresh
+from ._crons import cron
 from . import config
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
@@ -82,6 +84,7 @@ __all__ = [
     "VukaError",
     "context_processor",
     "config",
+    "cron",
     "defer",
     "delete",
     "flash",

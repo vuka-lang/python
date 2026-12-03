@@ -123,6 +123,9 @@ class Page(vuka.Live):
 @vuka.guard                        # a check before a page mounts
 def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(code, msg)
 
+@vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
+def sweep(sessions: Sessions): ...
+
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.run()                         # serve the app
@@ -647,6 +650,61 @@ nearest name. The manifest carries the compiled components in
 `templates`; there is nothing to import or register in Python. In
 `--dev`, saving a component recompiles it and the pages calling it, as
 saving a page does.
+
+## Crons
+
+A function to run on a schedule — expired sessions swept every ten
+minutes, a report at seven on weekday mornings — is a module function
+marked `@vuka.cron(spec)`. The engine schedules it on Go's cron scheduler,
+the one a Go app's `app.Cron` uses, and calls your process at each tick
+(vuka-lang/web#187):
+
+```python
+import datetime
+
+import vuka
+
+
+@vuka.cron("*/10 * * * *")
+def sweep(sessions: Sessions):
+    sessions.forget_expired()
+
+
+@vuka.cron("CRON_TZ=Africa/Dar_es_Salaam 0 7 * * 1-5", name="morning")
+async def report(mailer: Mailer, tick: datetime.datetime):
+    await mailer.send_report(day=tick.date())
+```
+
+- **The spec** is what Go's crons take: five fields (minute, hour, day of
+  the month, month, day of the week), a descriptor (`@hourly`, `@daily`,
+  `@every 30s`…) and a `CRON_TZ=` prefix naming the zone the fields are
+  read in. The engine parses it with Go's parser at startup: a spec it
+  doesn't take fails startup with the parser's message.
+- **The name** is the function's, else `name=`. It names the cron in the
+  engine's logs, the development toolbar's Crons panel (whose *Run now*
+  runs it at once) and `TestApp.run_cron`. Two crons can't share a name (a
+  startup error naming both); crons are their own namespace, so a cron may
+  share its name with a guard, a page or an event.
+- **Parameters** are injected by annotation, as a handler's: provided
+  services, `vuka.Context` (`ctx.call == "cron"`; no page, no visitor),
+  and, annotated `datetime.datetime`, the tick — the schedule's, in the
+  spec's zone, or the time a run by hand started. An unannotated or
+  unprovided parameter is a startup error. A cron may be an `async def`.
+- **Runs** behave as a Go cron's: never overlapping (a tick finding the
+  previous run still going is skipped and logged), a missed tick not run
+  late, and a run that raises logged by the engine as a failed run (the
+  toolbar shows it) while the schedule goes on.
+- **Workers.** Each run is one `cron` call, served by the worker pool like
+  any call, and ordered behind no page's session: a slow cron holds one
+  worker thread (an `async def` one, none), never a page.
+- **Replicas.** Each engine schedules its app's crons by itself, as each
+  process of a Go app does without a shared `CronLock`: run several
+  replicas and every one runs every tick, until the engine's replica
+  backend claims ticks across them (vuka-lang/web#186).
+
+In `--dev`, a module or page edit registers its crons again: renamed,
+rescheduled or removed, the engine restarts with the new schedule, and a
+cron's new body runs at its next tick when only the body changed.
 
 ## Flash messages and error pages
 
@@ -1807,6 +1865,7 @@ gets the protocol's `stop`.
 | `get(path, *, headers=None)` | the HTTP render: a `Page` with `status`, `headers`, `html`; any status returns |
 | `join(path)` | a `LivePage`: the page rendered, its live socket joined |
 | `publish(topic, data)` | a broadcast, as `vuka.publish`; returns once the engine took it |
+| `run_cron(name)` | the cron run now by the engine, as its scheduler runs it at a tick; returns once the run is done, raises `vuka.testing.CronError` when it raised |
 | `url(path)`, `base` | the app's address |
 
 | `LivePage` | |

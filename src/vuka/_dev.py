@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _css, _di, _islands
+from . import _crons, _css, _di, _islands
 from . import config as _config
 from ._app import App, Compiler, load_app
 from ._console import Console
@@ -220,6 +220,7 @@ class DevLoop:
         if p.islands and not self.build_islands() and p.kind == "islands":
             return r  # the last good islands stay, and the pages checked against them
         providers = _di.registry.snapshot()
+        crons = _crons.registry.snapshot()
         try:
             if p.kind in ("pages", "islands") and app is not None:
                 # an islands build: every page compiles again against them
@@ -241,6 +242,7 @@ class DevLoop:
                 check_main(self.main_file)
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good build serving
             _di.registry.restore(providers)
+            _crons.registry.restore(crons)
             self.console.error(describe(e))
             return r
         r.app = new
@@ -270,6 +272,7 @@ class DevLoop:
                     pass
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
+        _crons.registry.forget(saved)  # and their crons
         try:
             return load_app(
                 self.pages_dir,

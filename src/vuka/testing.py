@@ -18,6 +18,8 @@ length of a test::
 
             app.publish("feed", {"id": 1, "text": "hi"})
 
+            app.run_cron("sweep")  # an @vuka.cron, run now by the engine
+
 ``app.get`` renders a page over HTTP; ``app.join`` opens the page's live
 socket, as the browser's runtime does, and keeps the page's HTML current
 as patches arrive. Joining needs the ``websockets`` package
@@ -61,6 +63,7 @@ from ._protocol import Connection
 from ._worker import CAPS, Worker
 
 __all__ = [
+    "CronError",
     "Element",
     "EventError",
     "LivePage",
@@ -90,6 +93,20 @@ class EventError(AssertionError):
         self.target = target
         self.message = message
         self.reply = reply
+
+
+class CronError(AssertionError):
+    """A cron run by :meth:`TestApp.run_cron` failed: it raised, or its previous run is still going.
+
+    ``code`` is the engine's (``cron_failed``, ``cron_running``,
+    ``unknown_cron``), ``message`` what the cron raised as the engine logs it.
+    """
+
+    def __init__(self, name: str, code: str, message: str):
+        super().__init__(f"cron {name}: {message}")
+        self.name = name
+        self.code = code
+        self.message = message
 
 
 # --- binaries -------------------------------------------------------------------
@@ -645,6 +662,7 @@ class TestApp:
                 dev=self.dev,
                 guards=app.guards,
                 processors=app.processors,
+                crons=app.crons,
             )
             self._container = worker.container
             self._conn = Connection(
@@ -763,6 +781,25 @@ class TestApp:
         if self._conn is None:
             raise VukaError("vuka.testing: the app isn't started")
         self._conn.call("publish", {"topic": topic, "data": to_json(data, "publish data")}, timeout=timeout)
+
+    def run_cron(self, name: str, *, timeout: float = TIMEOUT) -> None:
+        """Run the cron ``name`` now and wait for it, as the engine's scheduler runs it at a tick.
+
+        The engine runs it through Go's ``RunCron`` — the ``cron`` call to
+        this process, its toolbar record — and answers once the run is done,
+        so what the cron did is there when this returns: no waiting for a
+        tick. The run's tick is the time it started. A cron that raises
+        raises :class:`CronError` here (its ``message`` the exception's
+        type and text); so does a name the app has no cron for.
+        """
+        if not isinstance(name, str) or not name:
+            raise TypeError(f"run_cron: a cron's name is a non-empty string, not {name!r}")
+        if self._conn is None:
+            raise VukaError("vuka.testing: the app isn't started")
+        try:
+            self._conn.call("run_cron", {"name": name}, timeout=timeout)
+        except RemoteError as e:
+            raise CronError(name, e.code, e.message) from None
 
 
 def _locate(path: Path) -> tuple[Path, Path]:
