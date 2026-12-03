@@ -6,7 +6,7 @@ import pytest
 from conftest import stub_compiler
 
 import vuka
-from vuka import VukaError, _endpoints, _run
+from vuka import VukaError, _endpoints, _identity, _run
 from vuka._app import load_app
 
 IR = {"s": ["<p>", "</p>"], "d": [{"t": "v", "p": ["count"], "esc": "text"}]}
@@ -139,6 +139,30 @@ def test_route_caches_in_the_manifest(write_page, tmp_path):
     assert eps["/api/whoami"]["cache"] == {"ttl": 1, "personal": True}
     assert "cache" not in eps["/api/plain"]
     assert "cache" in app.caps()
+
+
+@pytest.fixture
+def no_loader():
+    _identity.reset()
+    yield
+    _identity.reset()
+
+
+def test_a_gated_endpoint_keeps_its_cache(write_page, tmp_path, no_loader):
+    write_page("plain", PAGES["plain"])
+
+    @vuka.users
+    def load(id: str) -> dict | None:
+        return {"name": "Ann"}
+
+    @vuka.get("/api/account", auth=vuka.require_user, cache=vuka.Cache(ttl=1))
+    def account(ctx: vuka.Context):
+        return {"name": ctx.user["name"]}
+
+    app = load_app(tmp_path / "pages", stub_compiler(IR))
+    ep = {e["path"]: e for e in app.manifest["endpoints"]}["/api/account"]
+    assert ep["auth"] == {"require": "user"}
+    assert ep["cache"] == {"ttl": 1, "personal": True}  # it reads ctx.user
 
 
 def test_no_cache_no_cap(write_page, tmp_path):
