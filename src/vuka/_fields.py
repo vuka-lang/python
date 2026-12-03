@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any
 
-from ._errors import VukaError
+from ._errors import UserError, VukaError
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,7 @@ class StreamOps:
         for i, r in enumerate(rows):
             j = to_json(r, f"{self._name}.{op}(row {i})")
             if self._key(j) is None:
-                raise ValueError(f"{self._name}.{op}: row {i} has no key at {'.'.join(self._binding.key)}: {j!r}")
+                raise UserError(f"{self._name}.{op}: row {i} has no key at {'.'.join(self._binding.key)}: {j!r}")
             out.append(j)
         return out
 
@@ -166,7 +166,7 @@ class StreamOps:
     def insert_at(self, at: int, *rows: Any) -> None:
         """Queue rows before the page's row ``at`` (from 0), in the order given."""
         if not isinstance(at, int) or isinstance(at, bool):
-            raise TypeError(f"{self._name}.insert_at: a position is an int, not {at!r}")
+            raise UserError(f"{self._name}.insert_at: a position is an int, not {at!r}")
         self._ops.append({"op": "insert_at", "at": at, "rows": self._rows(rows, "insert_at")})
 
     def delete(self, *keys: Any) -> None:
@@ -180,7 +180,7 @@ class StreamOps:
                 continue
             key = self._key(to_json(k, f"{self._name}.delete"))
             if key is None:
-                raise ValueError(f"{self._name}.delete: {k!r} is no key and no row with one")
+                raise UserError(f"{self._name}.delete: {k!r} is no key and no row with one")
             out.append(key)
         self._ops.append({"op": "delete", "keys": out})
 
@@ -197,7 +197,7 @@ class StreamOps:
         self._ops.append(op)
 
     def __iter__(self):
-        raise TypeError(
+        raise UserError(
             f"{self._name} is a stream: its rows are the page's, not the server's, so a handler can't read them "
             "(keep a count in a field beside it)"
         )

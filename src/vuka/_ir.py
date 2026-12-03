@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ._errors import VukaError, did_you_mean
-from ._context import BUILTINS
+from ._context import BUILTINS, CTX
 from ._live import LIFECYCLE, ComponentSpec
 from ._pages import display_path
 
@@ -371,6 +371,12 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
     like a variable wins the read — reading what the variable gives,
     markup written as is (innerHTML) a vuka.Html field's, and every await
     names the class's deferred groups and fields."""
+    if CTX in spec.fields:
+        raise VukaError(
+            f"{display}: {spec.name} declares a field ctx, but ctx is the engine's template built-in, the signed-in "
+            'visitor (ctx.user, ctx.can("perm")), so no field takes its name (E0394); name the field otherwise '
+            "(did you mean to read the signed-in user, ctx.user?)"
+        )
     _check_awaits(spec, tree, display, markup)
     for ev in events(tree):
         if ev in spec.events:

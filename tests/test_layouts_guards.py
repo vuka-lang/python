@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from vuka import Redirect, Refuse, VukaError, guard
+from vuka import Redirect, Refuse, UserError, VukaError, guard
 from vuka import _guard
 from vuka._app import load_app
 from vuka._errors import HandlerError
@@ -186,7 +186,7 @@ def test_guard_answers():
     assert spec.call({**req, "state": {"id": 4}}) == {"error": {"code": "forbidden", "message": ""}}
     assert spec.call({**req, "state": {"id": 5}}) == {"redirect": "/elsewhere"}
     assert spec.call({**req, "state": {"id": 6}}) == {"ok": True}
-    with pytest.raises(TypeError, match="returned 'nope'"):
+    with pytest.raises(UserError, match="returned str 'nope'"):
         spec.call({**req, "state": {"id": 7}})
     with pytest.raises(HandlerError, match="'id' is neither a URL-bound field of C nor a path parameter"):
         spec.call({**req, "state": {}})

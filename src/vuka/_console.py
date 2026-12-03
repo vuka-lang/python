@@ -42,6 +42,8 @@ QUIET = 0.3
 SLOW = 1.0
 #: How often an in-place line is redrawn.
 TICK = 0.1
+#: How long a user error repeating back to back stays one line before its count is said.
+REPEAT_FLUSH = 2.0
 
 RESET = "\x1b[0m"
 DIM = "\x1b[2m"
@@ -197,6 +199,10 @@ class Console:
         self._lock = threading.RLock()
         self._stage: Stage | None = None
         self._drawn = ""  # the in-place line on screen, "" when none
+        self._last_user_error = ""  # the user error said last, while its repeats are counted
+        self._repeats = 0  # how often it came again since it was said
+        self._repeat_timer: threading.Timer | None = None
+        self._user_error_said = ""  # the last user error's message, which the engine's answer line repeats
 
     @property
     def out(self) -> TextIO:
@@ -235,6 +241,37 @@ class Console:
                 text = f"{RED}{text}{RESET}"
             print(text, file=self.err, flush=True)
             self._draw()
+
+    def user_error(self, line: str) -> None:
+        """A mistake in the app's code, as one line (``_errors.UserError``).
+
+        Every render of a page can hit the same one, so in development a
+        line repeating back to back is said once; its repeats are counted and said as
+        ``(the last error repeated N×)`` when another one comes or
+        ``REPEAT_FLUSH`` seconds after the first repeat.
+        """
+        with self._lock:
+            self._user_error_said = line.removeprefix("vuka: ")
+            if self.dev and line == self._last_user_error:
+                self._repeats += 1
+                if self._repeat_timer is None:
+                    self._repeat_timer = threading.Timer(REPEAT_FLUSH, self.flush_repeats)
+                    self._repeat_timer.daemon = True
+                    self._repeat_timer.start()
+                return
+            self.flush_repeats()
+            self._last_user_error = line
+            self.error(line)
+
+    def flush_repeats(self) -> None:
+        """Say how often the last user error repeated, if it did; the next one is said again."""
+        with self._lock:
+            if self._repeat_timer is not None:
+                self._repeat_timer.cancel()
+                self._repeat_timer = None
+            n, self._repeats, self._last_user_error = self._repeats, 0, ""
+            if n:
+                self.error(f"vuka: (the last error repeated {n}×)")
 
     def _erase(self) -> None:
         if self._drawn:
@@ -374,6 +411,9 @@ class Console:
         """An engine line as the terminal shows it; None when the console says it its own way."""
         if LISTEN.match(line) or STOPPED.match(line):
             return None
+        said = self._user_error_said
+        if said and line.endswith(f": {said}"):
+            return None  # the engine's answer to a user error the console said already
         if self.dev:
             return _LEAD_STAMP.sub(r"\1", line, count=1)
         return line
