@@ -169,6 +169,7 @@ def test_manifest_part(tmp_path, monkeypatch):
                 "relay": "string",
                 "live_key": "string",
                 "replicas": "int",
+                "store": "string",
                 "trusted_proxies": "[]string",
                 "compression": "any",
                 "max_body": "int",
@@ -203,6 +204,22 @@ def test_manifest_part_replicas(tmp_path, monkeypatch):
     fields = part["config"][0]["fields"]
     assert part["config"][0]["section"] == "server"
     assert (fields["relay"], fields["live_key"], fields["replicas"]) == ("string", "string", "int")
+
+
+def test_manifest_part_store(tmp_path, monkeypatch):
+    # the engine's store (vuka-lang/web#226): declared beside the replicas'
+    # settings, and set by the environment alone it makes the engine resolve
+    # [server] — the SDK's whole part of it, the engine reading the value
+    monkeypatch.delenv(cfg.EXPLICIT_ENV, raising=False)
+    monkeypatch.setattr(cfg, "_explicit", None)
+    for v in cfg._REPLICA_ENV:
+        monkeypatch.delenv(v, raising=False)
+    assert cfg.manifest_part(tmp_path) == {}
+    monkeypatch.setenv("SERVER_STORE", "redis")
+    part = cfg.manifest_part(tmp_path)
+    assert part["config"][0]["section"] == "server"
+    assert part["config"][0]["fields"]["store"] == "string"
+    assert "defaults" not in part["config"][0]  # unset, the engine's default: memory
 
 
 def test_manifest_part_settings(tmp_path, monkeypatch):
