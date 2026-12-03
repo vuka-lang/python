@@ -55,11 +55,15 @@ def flash(text: str, level: str = "info") -> None:
 def collecting() -> Iterator[list[dict[str, str]]]:
     """Collect what ``vuka.flash`` adds while the block runs (and in the
     coroutines it hands the event loop, which copy the context)."""
+    from ._visitor import _current
+
     sink: list[dict[str, str]] = []
     token = _sink.set(sink)
+    visitor = _current.set(None)  # the call's own, set when its params are read (vuka.sign_in)
     try:
         yield sink
     finally:
+        _current.reset(visitor)
         _sink.reset(token)
 
 

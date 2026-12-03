@@ -157,12 +157,15 @@ class EndpointSpec:
     args: list[_Arg]
     params: dict[str, str] = field(default_factory=dict)  # path parameter -> kind
     where: str = ""
+    auth: Any = None  # a gate (vuka._identity): the engine checks it
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {"method": self.method, "path": self.path}
         typed = {k: v for k, v in self.params.items() if v != "string"}
         if typed:
             out["params"] = typed
+        if self.auth is not None:
+            out["auth"] = self.auth.manifest()
         return out
 
 
@@ -171,8 +174,11 @@ class EndpointSpec:
 _registry: dict[tuple[str, str], EndpointSpec] = {}
 
 
-def route(method: str, path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """``@vuka.route("GET", "/api/x")``: the function answers ``method path``."""
+def route(method: str, path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.route("GET", "/api/x")``: the function answers ``method path``.
+
+    ``auth`` is a gate — ``vuka.require_user``, ``vuka.requires(…)``,
+    ``vuka.requires_any(…)`` — which the engine checks before calling it."""
     if method not in METHODS:
         raise VukaError(f"vuka.route: method {method!r}, not one of {', '.join(METHODS)}")
     frame = sys._getframe(1)
@@ -180,9 +186,13 @@ def route(method: str, path: str) -> Callable[[Callable[..., Any]], Callable[...
         frame = frame.f_back
     where = f"{frame.f_code.co_filename}:{frame.f_lineno}" if frame is not None else ""
     names = _path_params(path, where, method)
+    from ._identity import check_gate
+
+    gate = check_gate(auth, where)
 
     def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
         spec = _spec(method, path, names, fn, where)
+        spec.auth = gate
         key = (method, _shape(path))
         old = _registry.get(key)
         if old is not None and not _same_function(old.fn, fn):
@@ -193,29 +203,29 @@ def route(method: str, path: str) -> Callable[[Callable[..., Any]], Callable[...
     return decorate
 
 
-def get(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def get(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.get("/api/x")``: the function answers GET (and HEAD) on ``path``."""
-    return route("GET", path)
+    return route("GET", path, auth=auth)
 
 
-def post(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def post(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.post("/api/x")``: the function answers POST on ``path``."""
-    return route("POST", path)
+    return route("POST", path, auth=auth)
 
 
-def put(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def put(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.put("/api/x")``: the function answers PUT on ``path``."""
-    return route("PUT", path)
+    return route("PUT", path, auth=auth)
 
 
-def patch(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def patch(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.patch("/api/x")``: the function answers PATCH on ``path``."""
-    return route("PATCH", path)
+    return route("PATCH", path, auth=auth)
 
 
-def delete(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def delete(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.delete("/api/x")``: the function answers DELETE on ``path``."""
-    return route("DELETE", path)
+    return route("DELETE", path, auth=auth)
 
 
 def _same_function(a: Callable[..., Any], b: Callable[..., Any]) -> bool:

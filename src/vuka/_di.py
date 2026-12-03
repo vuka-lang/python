@@ -94,8 +94,8 @@ class Context:
     ``visitor`` is the browser the call is for (:class:`vuka.Visitor`):
     its session's id and values, which ``mount``, events and ``update``
     write by changing it (``ctx.visitor["cart"] = 3``). ``user`` is the
-    signed-in identity, ``ctx.visitor.user``: ``None`` until the engine
-    signs users in for host apps.
+    signed-in user, ``ctx.visitor.user``, as the app's ``@vuka.users``
+    loader returned it; ``None`` for an anonymous visitor.
 
     A handler and a ``scope="call"`` provider may take it; a singleton or
     worker provider taking it (directly, or through a call-scoped
@@ -124,7 +124,7 @@ class Context:
 
     @property
     def user(self) -> Any:
-        """The signed-in identity: None until the engine signs users in for host apps."""
+        """The signed-in user, as the ``@vuka.users`` loader returned it; None for anonymous."""
         return self.visitor.user
 
 

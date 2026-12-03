@@ -52,6 +52,7 @@ from typing import Any
 
 from . import _aio, _context, _di, _endpoints, _flash
 from ._visitor import with_writes
+from . import _identity
 from ._errors import HandlerError, Invalid, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
@@ -127,6 +128,8 @@ class Worker:
             return _flash.run(lambda: self.guard(params))
         if method == "context":
             return self.context(params)
+        if method == "load_user":
+            return _identity.load_user(params, self.container)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
