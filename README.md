@@ -1029,6 +1029,92 @@ def orders(): ...
 `vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
 (the loader loads it), `app.sign_out()` signs it out.
 
+## APIs: tokens and CORS
+
+Clients that aren't the app's pages — a mobile app, a CLI, a partner's
+server, a script on another origin — call endpoints under a prefix the
+app declares an API, and sign in with a bearer token rather than the
+visitor's cookie:
+
+```python
+import vuka
+
+vuka.api("/api/", cors=vuka.CORS(origins=["https://shop.example"]))
+
+
+@vuka.post("/api/token")
+def token(body: dict, users: Users):
+    email = body["email"]
+    u = users.by_email(email)
+    if (wait := vuka.login_wait(email, u and u.id)) is not None:
+        return vuka.Response(429, {"error": wait.message}, {"Retry-After": str(wait.retry_after)})
+    if u is None or not check_password(body["password"], u.hash):
+        vuka.login_failed(email, u and u.id)
+        return vuka.Response(401, {"error": "invalid login or password"})
+    t = vuka.tokens.issue(u.id, name="mobile")
+    return {"access_token": t.token, "token_type": "Bearer", "expires_in": t.expires_in}
+
+
+@vuka.get("/api/orders", auth=vuka.requires("orders.read"))
+def orders(req: vuka.Request, store: Store):
+    return store.orders_of(req.visitor.user_id)
+
+
+@vuka.post("/api/logout")
+def logout(req: vuka.Request):
+    vuka.tokens.revoke(req.headers["authorization"])
+```
+
+- `vuka.api(prefix, cors=None, token_only=True)` — Go's `web.TokenOnly`
+  and `web.CORS`. Under a token-only prefix the engine takes the
+  request's cookies off and drops its answer's `Set-Cookie`: a browser's
+  session never signs it in, so a cross-site script can't ride it, and
+  the cross-origin check is lifted there. Its endpoints see the
+  `Authorization` header in `req.headers`; `req.visitor` has no session
+  (`id` is `""`, and writing the session raises), but `login_failed` and
+  `login_wait` count in the throttle as anywhere. No page may live under a
+  token-only prefix: pages need the cookie.
+- `vuka.CORS(origins, methods=…, headers=…, expose_headers=…,
+  credentials=False, max_age=…)` — Go's `web.CORSConfig` and its
+  defaults: the engine answers preflights (204) before any route or gate,
+  allows GET, HEAD and POST and the `Content-Type` header (and
+  `Authorization` under a token-only prefix), and says which origin may
+  read each answer; `["*"]` allows any origin; an origin not listed gets
+  answers without the CORS headers, which its browser keeps from the
+  page. CORS is not access control: gate the endpoints.
+- `vuka.tokens.issue(user_id, name="", ttl=None)` returns a
+  `vuka.tokens.Token` (`token`, `expires`, `expires_in`) — the token is
+  `vka_` and 32 random bytes, shown once: the engine keeps only its
+  SHA-256. It lasts `ttl` (seconds, a timedelta or `"720h"`), else
+  `@vuka.users(token_ttl=…)`, 30 days by default. `vuka.tokens.revoke(token)`
+  ends one (its live pages close); `vuka.tokens.revoke_user(id)` ends
+  every token and session of a user and the JWTs issued for it before now.
+- A request with `Authorization: Bearer <token>` — on any route, as in a
+  Go app — is signed in as the token's user (the `@vuka.users` loader
+  loads it) for the gates, `req.visitor.user` and `ctx.user`. A token
+  that doesn't verify (unknown, expired, revoked) is answered 401 by the
+  engine before the app hears of it, never served as anonymous. A gate
+  refusing an anonymous API client answers 401 JSON with
+  `WWW-Authenticate: Bearer` (a browser's page visit, `Accept:
+  text/html`, goes to the login page instead), a missing perm 403.
+- **Tokens live in the engine's memory**, as the Go auth module's default
+  store: an engine restart ends them all (clients sign in again), and two
+  engines don't share them. Use JWTs when that matters.
+- **JWTs** another service signs (an identity provider, a gateway):
+  `@vuka.users(jwt=True)` declares the `[jwt]` table, Go's `auth.JWT`
+  fields — `key` (HS256's secret, at least 32 bytes) or `public_key`
+  (RS256's, a PEM block or a file's path), one of them, which also pins
+  the algorithm; `issuer` and `audience` a token must carry when set;
+  `leeway` (a minute). Set it in `vuka.toml` or the environment
+  (`JWT_KEY`); without a key JWTs are refused. A token's `sub` is the user
+  id, its `exp` required.
+
+```toml
+[jwt]
+audience = "shop"
+# key comes from the environment: JWT_KEY
+```
+
 ## Settings: vuka.toml
 
 An app's settings live in `vuka.toml` beside the script, and in

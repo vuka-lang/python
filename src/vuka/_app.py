@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    _api,
     _context,
     _crons,
     _di,
@@ -214,6 +215,7 @@ def load_app(
     )
 
     _endpoints.check_routes(routes)
+    _api.check_routes(routes)  # no page under a token-only prefix
     if project is not None:
         from .db import auto as _db_auto
 
@@ -310,6 +312,8 @@ def manifest_of(
         m["islands"] = dict(islands)
     if _identity.loader is not None:
         m["identity"] = _identity.loader.manifest()
+    if apis := _api.manifest():
+        m["api"] = apis
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
