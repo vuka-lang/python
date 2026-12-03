@@ -185,8 +185,8 @@ compiler, built against one set of dependencies. To move the pins:
 
 ```console
 $ cd scripts/gopins
-$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@main   # or @vX.Y.Z
-$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@main
+$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0   # or @main
+$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
 $ go mod tidy
 ```
 
