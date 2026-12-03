@@ -26,8 +26,8 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/vuka-lang/orm/v2 v2.25.1-0.20261130180115-3966935a52b8 // indirect
 	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203153110-0bb3f849d232 // indirect
-	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203155040-5c2398644301 // indirect
-	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203155040-5c2398644301 // indirect
+	github.com/vuka-lang/vuka/cmd/vuka/v2 v2.26.1-0.20261203161414-16a695c2e805 // indirect
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203161414-16a695c2e805 // indirect
 	github.com/vuka-lang/web/v2 v2.26.1-0.20261203160621-1fa693f1512f // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
