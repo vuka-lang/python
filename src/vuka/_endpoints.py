@@ -46,7 +46,7 @@ from typing import Annotated, Any
 
 from . import _aio
 from . import cache as _cache
-from ._errors import HandlerError, VukaError
+from ._errors import HandlerError, UserError, VukaError, site
 from ._live import KINDS, coerce, to_json
 from ._visitor import Visitor, visitor_of, with_writes
 
@@ -382,10 +382,10 @@ def handle(params: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future
         fn = spec.fn
 
         async def run() -> dict[str, Any]:
-            return with_writes(_response(await fn(**kwargs)), req.visitor)
+            return with_writes(_response(await fn(**kwargs), spec), req.visitor)
 
         return _aio.submit(run())
-    return with_writes(_response(spec.fn(**kwargs)), req.visitor)
+    return with_writes(_response(spec.fn(**kwargs), spec), req.visitor)
 
 
 _OMIT = object()
@@ -482,7 +482,11 @@ def _coerce(value: Any, a: _Arg, where: str) -> Any:
         raise _invalid(a.name, e.message.split(": ", 1)[-1]) from None
 
 
-def _response(v: Any) -> dict[str, Any]:
+def _response(v: Any, spec: EndpointSpec | None = None) -> dict[str, Any]:
+    """An endpoint's return value as the request call's result; one it can't
+    be is the endpoint's mistake, located at its definition."""
+    where = site(spec.fn) if spec is not None else None
+    what = f"the endpoint {spec.method} {spec.path} ({where})" if spec is not None else "the endpoint"
     status, headers, body = 200, {}, v
     if isinstance(v, Response):
         status, headers, body = v.status, v.headers, v.body
@@ -501,9 +505,12 @@ def _response(v: Any) -> dict[str, Any]:
         size = len(body.encode())
         out["body"] = {"kind": "text", "data": body}
     else:
-        value = to_json(body, "the endpoint's response")
+        try:
+            value = to_json(body, f"the response of {what}")
+        except UserError as e:
+            raise UserError(e.message, where=where) from None
         size = len(json.dumps(value, separators=(",", ":")).encode())
         out["body"] = {"kind": "json", "data": value}
     if size > MAX_BODY:
-        raise ValueError(f"the endpoint's response body is {size} bytes, over the {MAX_BODY}-byte cap")
+        raise UserError(f"{what} returned a body of {size} bytes, over the {MAX_BODY}-byte cap", where=where)
     return out

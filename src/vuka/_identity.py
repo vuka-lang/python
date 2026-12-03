@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _aio
-from ._errors import HandlerError, VukaError
+from ._errors import HandlerError, UserError, VukaError
 
 # -- gates -------------------------------------------------------------------
 
@@ -336,7 +336,7 @@ def load_user(params: Mapping[str, Any], container: Any) -> dict[str, Any] | con
                 await scope.aclose(e)
                 raise
             await scope.aclose(None)
-            return result_of(out)
+            return result_of(out, spec.where)
 
         return _aio.submit(run())
     scope = CallScope(ctx)
@@ -347,25 +347,32 @@ def load_user(params: Mapping[str, Any], container: Any) -> dict[str, Any] | con
         scope.close(e)
         raise
     scope.close(None)
-    return result_of(out)
+    return result_of(out, spec.where)
 
 
-def result_of(user: Any) -> dict[str, Any]:
+def result_of(user: Any, where: str | None = None) -> dict[str, Any]:
     """What the loader returned as load_user's result."""
     from ._live import to_json
 
     if user is None:
         return {"user": None}
-    rec = to_json(user, "the user the loader returned")
+    what = f"the user loader ({where})" if where else "the user loader"
+    try:
+        rec = to_json(user, f"the user returned by {what}")
+    except UserError as e:
+        raise UserError(e.message, where=where) from None
     if not isinstance(rec, dict):
-        raise TypeError(f"the user loader returned {type(user).__name__} {user!r}: a user is a dataclass or a dict")
+        raise UserError(
+            f"{what} returned {type(user).__name__} {user!r}: return a dataclass or a dict (or None: no such user)",
+            where=where,
+        )
     out: dict[str, Any] = {"user": rec}
     for k in ("perms", "roles"):
         v = rec.get(k)
         if v is None:
             continue
         if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
-            raise TypeError(f"the user loader's user has {k} {v!r}: a list of non-empty strings")
+            raise UserError(f"{what} returned a user whose {k} is {v!r}: a list of non-empty strings", where=where)
         out[k] = v
     return out
 
