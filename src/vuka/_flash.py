@@ -34,9 +34,6 @@ from typing import Any
 
 from ._errors import VukaError
 
-#: The template variables the engine gives every page and layout beyond its fields.
-ENGINE_VARS = ("messages",)
-
 _sink: ContextVar[list[dict[str, str]] | None] = ContextVar("vuka_flash", default=None)
 
 

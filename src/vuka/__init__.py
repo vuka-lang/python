@@ -32,6 +32,8 @@ for a message the next page shows once (read as ``messages``);
 ``errors/404.vuka.html`` (``errors/default.vuka.html``) for error pages.
 :class:`Visitor` (``ctx.visitor``) for the visitor's session, which the engine keeps.
 :mod:`vuka.config` for the app's ``vuka.toml`` settings.
+:func:`context_processor` for template variables every template reads, and
+:func:`refresh` to recompute them after an event.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -41,6 +43,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._context import context_processor, refresh
 from . import config
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
@@ -69,6 +72,7 @@ __all__ = [
     "Url",
     "Visitor",
     "VukaError",
+    "context_processor",
     "config",
     "delete",
     "flash",
@@ -81,6 +85,7 @@ __all__ = [
     "provide",
     "publish",
     "put",
+    "refresh",
     "route",
     "run",
 ]

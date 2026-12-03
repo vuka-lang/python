@@ -394,7 +394,13 @@ class Supervisor:
         self.dev = dev
         self.loop = loop
         self.workers = workers
-        self.worker = Worker(app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None))
+        self.worker = Worker(
+            app.components,
+            container=_container(app),
+            dev=dev,
+            guards=getattr(app, "guards", None),
+            processors=getattr(app, "processors", None),
+        )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
@@ -655,6 +661,7 @@ class Supervisor:
             container = _container(r.app, previous=self.worker.container)
             self.worker.components, self.worker.container = r.app.components, container
             self.worker.guards = getattr(r.app, "guards", {})
+            self.worker.processors = getattr(r.app, "processors", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -699,6 +706,7 @@ class Supervisor:
                 container=_container(r.app, previous=None if configured else old),
                 dev=self.dev,
                 guards=getattr(r.app, "guards", None),
+                processors=getattr(r.app, "processors", None),
             )
             self._ready(sock)
             self.worker.container.start()

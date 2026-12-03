@@ -86,7 +86,8 @@ class Context:
     ``session`` is the page's live session id, ``url`` its URL and
     ``params`` its path parameters (as the engine sent them for this call;
     absent ones are ``None`` / empty). ``call`` is ``"mount"``, ``"event"``,
-    ``"info"`` or ``"update"``; ``event`` the event's name on an event call,
+    ``"info"``, ``"update"`` or, in a context processor, ``"context"`` (no
+    ``session``: a processor runs for a render, not an instance); ``event`` the event's name on an event call,
     else ``None``. ``dev`` is whether the app runs in development.
 
     ``visitor`` is the browser the call is for (:class:`vuka.Visitor`):

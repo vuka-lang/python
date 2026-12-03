@@ -548,7 +548,13 @@ class TestApp:
             self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
             sock = self._accept()
             # the app's services, as vuka.run builds them: eager singletons now, torn down at close
-            worker = Worker(app.components, container=_run._container(app), dev=self.dev, guards=app.guards)
+            worker = Worker(
+                app.components,
+                container=_run._container(app),
+                dev=self.dev,
+                guards=app.guards,
+                processors=app.processors,
+            )
             self._container = worker.container
             self._conn = Connection(
                 sock,

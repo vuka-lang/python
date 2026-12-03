@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
+from . import _context, _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -34,18 +35,23 @@ class App:
     guards: dict[str, _guard.GuardSpec] = field(default_factory=dict)
     #: each page's layout chain, by route
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: the context processors, by the variable each gives
+    processors: dict[str, _context.ProcessorSpec] = field(default_factory=dict)
     #: the error pages under errors/, by name ("404", "default")
     errors: dict[str, _errorpages.ErrorPage] = field(default_factory=dict)
     #: the template components under components/
     templates: _templates.Templates = field(default_factory=_templates.Templates)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards, layouts, error pages, uploads, streams and presence, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams and
+        presence, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
         if self.layouts:
             out.append("layouts")
+        if self.processors:
+            out.append("context")
         if self.errors:
             out.append("errors")
         if any(f.upload is not None for c in self.components.values() for f in c.fields.values()):
@@ -111,6 +117,12 @@ def load_app(
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
+    processors = dict(_context.registry)
+    variables = _context.variables(processors)
+    context = json.dumps(_context.manifest(processors), separators=(",", ":"))
+    # the compiler checks the reads of the variables when the app has
+    # processors (a vuka taking -context); the SDK checks them either way
+    by_context = bool(processors) and getattr(compile_ir, "takes_context", False)
     for f in files:
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
         reused = page is not None and not (stale & set(_templates.calls(page.spec.ir)))
@@ -129,19 +141,28 @@ def load_app(
             raise VukaError(
                 f"{page.display}:{spec.source_line}: the route {spec.route} is also {routes[spec.route].display}'s"
             )
+        if reused and by_context and getattr(spec, "_vuka_context", None) != context:
+            reused = False  # compiled with other template variables
         if not reused:
             kw = dict(comp_kw)
             if spec.signals:
                 kw["signals"] = sorted(spec.signals)
+            if by_context:
+                kw.update(context=context, state=list(spec.fields))
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)
-            _ir.check(spec, spec.ir, page.display, page.header.markup)
+            if by_context:
+                spec._vuka_context = context  # type: ignore[attr-defined]
+        _ir.check(spec, spec.ir, page.display, page.header.markup, variables)
         _templates.check(spec, spec.ir, templates, page.display, page.header.markup)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
 
     layouts = _layouts.load_layouts(
-        _layouts.layouts_dir(pages_dir), compile_ir, previous=previous.layouts if previous is not None else None
+        _layouts.layouts_dir(pages_dir),
+        compile_ir,
+        previous=previous.layouts if previous is not None else None,
+        context=context if by_context else None,
     )
     chains: dict[str, tuple[str, ...]] = {}
     guards: dict[str, _guard.GuardSpec] = {}
@@ -149,7 +170,7 @@ def load_app(
         spec = page.spec
         where = f"{page.display}:{spec.source_line}" if spec.source_line else page.display
         chain = _layouts.chain_of(spec, layouts, where)
-        _layouts.check_reads(spec, chain, layouts, where)
+        _layouts.check_reads(spec, chain, layouts, where, variables)
         _guard.check_names(spec.guards, where)
         chains[spec.route] = chain
         for g in spec.guards:
@@ -161,6 +182,7 @@ def load_app(
 
     _endpoints.check_routes(routes)
     graph = _di.Graph.build(components)
+    _context.plan(graph, processors)
     return App(
         name=name,
         pages=pages,
@@ -171,6 +193,7 @@ def load_app(
             layouts,
             chains,
             css=css,
+            processors=processors,
             errors=errors,
             templates=templates.manifest(),
             config=_config.manifest_part(project),
@@ -179,6 +202,7 @@ def load_app(
         guards=guards,
         chains=chains,
         graph=graph,
+        processors=processors,
         errors=errors,
         templates=templates,
     )
@@ -191,6 +215,7 @@ def manifest_of(
     chains: dict[str, tuple[str, ...]] | None = None,
     *,
     css: Path | str | None = None,
+    processors: dict[str, _context.ProcessorSpec] | None = None,
     config: dict[str, Any] | None = None,
     errors: dict[str, _errorpages.ErrorPage] | None = None,
     templates: list[dict[str, Any]] | None = None,
@@ -207,6 +232,8 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
+        if p.spec.title:
+            r["title"] = p.spec.title
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -222,6 +249,8 @@ def manifest_of(
         m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
+    if processors:
+        m["context"] = _context.manifest(processors)
     if config:
         m.update(config)  # "config" and "config_file" (vuka.config)
     if errors:

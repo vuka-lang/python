@@ -31,7 +31,7 @@ import concurrent.futures
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _di, _endpoints, _flash
+from . import _aio, _context, _di, _endpoints, _flash
 from ._visitor import with_writes
 from ._errors import HandlerError, did_you_mean
 from ._guard import GuardSpec
@@ -56,6 +56,7 @@ class Worker:
         container: _di.Container | None = None,
         dev: bool = False,
         guards: dict[str, GuardSpec] | None = None,
+        processors: dict[str, _context.ProcessorSpec] | None = None,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
@@ -66,6 +67,8 @@ class Worker:
         self.dev = dev
         #: the guards the guard call runs, by name
         self.guards = guards or {}
+        #: the context processors the context call runs, by variable
+        self.processors = processors or {}
         #: the engine's connection, which an event's uploaded files are read over
         self.conn: Any = None
 
@@ -94,6 +97,8 @@ class Worker:
             return _flash.run(lambda: _endpoints.handle(params))
         if method == "guard":
             return _flash.run(lambda: self.guard(params))
+        if method == "context":
+            return self.context(params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -191,6 +196,16 @@ class Worker:
             raise HandlerError("bad_params", "guard: state and params must be objects")
         return g.call(params)
 
+    def context(self, params: dict[str, Any]) -> Reply:
+        """A template variable's values: ``{"values": {…}}`` (_context.call)."""
+        name = params.get("name")
+        p = self.processors.get(name) if isinstance(name, str) else None
+        if p is None:
+            raise _context.unknown(name, self.processors)
+        if not isinstance(params.get("params") or {}, dict):
+            raise HandlerError("bad_params", "context: params must be an object")
+        return _context.call(p, self.container, _di.context_of("context", params, dev=self.dev))
+
     def _call(
         self,
         spec: ComponentSpec,
@@ -207,13 +222,28 @@ class Worker:
         handler, on the event loop for an ``async def`` one (a future)."""
         ctx = _di.context_of(call, params, event, dev=self.dev, read=self.read_upload)
         container = self.container
+
+        def refreshed(out: dict[str, Any], names: list[str]) -> dict[str, Any]:
+            # mount's result has no refresh: its render reads every variable afresh
+            if names and call != "mount":
+                out["refresh"] = names
+            return out
+
         if not _aio.is_async(func):
-            container.call(spec, inst, func, ctx, args)
-            return with_writes(reply(), ctx.visitor)
+            token = _context.begin()
+            try:
+                container.call(spec, inst, func, ctx, args)
+            finally:
+                names = _context.end(token)
+            return with_writes(refreshed(reply(), names), ctx.visitor)
 
         async def run() -> dict[str, Any]:
-            await container.acall(spec, inst, func, ctx, args)
-            return with_writes(reply(), ctx.visitor)
+            token = _context.begin()
+            try:
+                await container.acall(spec, inst, func, ctx, args)
+            finally:
+                names = _context.end(token)
+            return with_writes(refreshed(reply(), names), ctx.visitor)
 
         return _aio.submit(run())
 
