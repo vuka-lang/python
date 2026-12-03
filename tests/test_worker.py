@@ -184,4 +184,16 @@ def test_an_engine_without_resubscribe_gets_no_topics(capsys):
 def test_ready_declares_the_caps():
     from vuka._worker import CAPS
 
-    assert CAPS == ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors", "cache")
+    assert CAPS == (
+        "update",
+        "resubscribe",
+        "endpoints",
+        "flash",
+        "session",
+        "config",
+        "push",
+        "form_errors",
+        "cache",
+        "stream",
+        "raw",
+    )

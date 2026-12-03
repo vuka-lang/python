@@ -19,6 +19,12 @@ With an engine taking pushes (``push`` in ready's caps), a reply to
 (``self.push_event``) — and an event's reply its handler's return value as
 ``result``, which a push's Success reads.
 
+With an engine taking streamed bodies (``stream``), an endpoint's or a
+raw handler's ``vuka.stream`` begins its stream in the call's result,
+and the body follows as ``body_chunk`` requests from a producer outside
+the worker pool (``vuka._stream``); ``request_raw`` answers the raw
+prefixes (``vuka._raw``).
+
 With an engine taking field errors (``form_errors``), an event handler
 raising or returning :class:`vuka.Invalid` answers ``{"state", "errors"}``:
 the state the engine sent — whatever the handler changed is dropped — and
@@ -50,7 +56,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _context, _crons, _di, _endpoints, _flash, _routes
+from . import _aio, _context, _crons, _di, _endpoints, _flash, _raw, _routes, _stream
 from ._visitor import with_writes
 from . import _identity
 from . import _forms
@@ -65,7 +71,19 @@ Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 READ_TIMEOUT = 60.0
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors", "cache")
+CAPS = (
+    "update",
+    "resubscribe",
+    "endpoints",
+    "flash",
+    "session",
+    "config",
+    "push",
+    "form_errors",
+    "cache",
+    "stream",
+    "raw",
+)
 
 
 class Worker:
@@ -100,6 +118,21 @@ class Worker:
         self.conn: Any = None
         #: the crons the cron call runs, by name
         self.crons = crons or {}
+        #: whether a result may begin a streamed body: the engine listed the cap
+        self.stream = True
+
+    def immediate(self) -> dict[str, Callable[[Any], Any]]:
+        """The calls the connection answers on its reader thread, off the
+        worker pool: ``unmount`` (fire and forget) and ``stream_cancel``
+        (a stream's source stopped at once, whatever the workers are doing)."""
+        return {"unmount": lambda _p: {}, "stream_cancel": lambda p: _stream.cancel(self.conn, p)}
+
+    def _starter(self, params: dict[str, Any]) -> _endpoints.Starter | None:
+        """What begins a streamed response for this call; None when the engine takes none."""
+        if not self.stream or not isinstance(params.get("req"), str):
+            return None
+        conn, req = self.conn, params["req"]
+        return lambda body, head: _stream.begin(conn, req, body, head)
 
     def read_upload(self, params: dict[str, Any]) -> Any:
         """The engine's read_upload: a chunk of an event's uploaded file."""
@@ -135,7 +168,10 @@ class Worker:
         if method == "unmount":
             return {}
         if method == "request":
-            return _flash.run(lambda: _endpoints.handle(params))
+            return _flash.run(lambda: _endpoints.handle(params, self._starter(params)))
+        if method == "request_raw":
+            # a raw request writes no session and flashes nothing
+            return _raw.handle(params, self.conn, self._starter(params))
         if method == "guard":
             return _flash.run(lambda: self.guard(params))
         if method == "context":

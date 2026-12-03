@@ -22,12 +22,13 @@ request's body, and any other parameter a query parameter (a
 ``list[...]`` annotation takes every value). A value that doesn't convert
 answers 422. The return value is the response: a :class:`Response`, else
 ``None`` (204), ``bytes`` (application/octet-stream), ``str``
-(text/plain) or any JSON value (application/json). An endpoint may be an
-``async def``: it runs on the event loop (``vuka._aio``).
+(text/plain) or any JSON value (application/json), or :func:`vuka.stream`
+(:func:`vuka.sse`) for a body sent as it is produced (``vuka._stream``).
+An endpoint may be an ``async def``: it runs on the event loop (``vuka._aio``).
 
-Bodies are capped at :data:`MAX_BODY` bytes each way (1 MiB); endpoints
-don't stream. Headers are an allowlisted subset both ways
-(:data:`RESPONSE_HEADERS` for a response).
+Bodies are capped at :data:`MAX_BODY` bytes each way (1 MiB), but for a
+streamed response's. Headers are an allowlisted subset both ways
+(:data:`RESPONSE_HEADERS` for a response; a stream may add Content-Length).
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio, _routes
+from . import _aio, _routes, _stream
 from . import cache as _cache
 from ._errors import HandlerError, UserError, VukaError, site
 from ._live import KINDS, coerce, to_json
@@ -117,8 +118,10 @@ class Response:
     """An endpoint's response, for control of its status and headers.
 
     ``body`` is as a returned value: ``None`` (no body), ``bytes``,
-    ``str`` or a JSON value. ``headers`` may name only
-    :data:`RESPONSE_HEADERS`; Content-Type defaults by the body.
+    ``str``, a JSON value or a :func:`vuka.stream` (whose status and
+    headers this one's override). ``headers`` may name only
+    :data:`RESPONSE_HEADERS`; Content-Type defaults by the body. A raw
+    handler, answering with any header, returns :class:`vuka.RawResponse`.
     """
 
     def __init__(self, status: int = 200, body: Any = None, headers: dict[str, str] | None = None):
@@ -381,9 +384,12 @@ def check_routes(routes: dict[str, Any]) -> None:
 # -- the request call -----------------------------------------------------
 
 
-def handle(params: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
+def handle(
+    params: dict[str, Any], start: Starter | None = None
+) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
     """The engine's ``request`` call: run the endpoint, answer its response
-    (an ``async def`` endpoint's on the event loop: a future of it)."""
+    (an ``async def`` endpoint's on the event loop: a future of it).
+    ``start`` begins a streamed response; None when the engine takes none."""
     method, path = params.get("method"), params.get("endpoint")
     if not isinstance(method, str) or not isinstance(path, str):
         raise HandlerError("bad_params", "request: method and endpoint must be strings")
@@ -400,10 +406,10 @@ def handle(params: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future
         fn = spec.fn
 
         async def run() -> dict[str, Any]:
-            return with_writes(_response(await fn(**kwargs), spec), req.visitor)
+            return with_writes(_response(await fn(**kwargs), spec, start), req.visitor)
 
         return _aio.submit(run())
-    return with_writes(_response(spec.fn(**kwargs), spec), req.visitor)
+    return with_writes(_response(spec.fn(**kwargs), spec, start), req.visitor)
 
 
 _OMIT = object()
@@ -500,7 +506,11 @@ def _coerce(value: Any, a: _Arg, where: str) -> Any:
         raise _invalid(a.name, e.message.split(": ", 1)[-1]) from None
 
 
-def _response(v: Any, spec: EndpointSpec | None = None) -> dict[str, Any]:
+#: start(body, head) -> the call's result beginning the stream (vuka._stream.begin)
+Starter = Callable[[Any, dict[str, Any]], dict[str, Any]]
+
+
+def _response(v: Any, spec: EndpointSpec | None = None, start: Starter | None = None) -> dict[str, Any]:
     """An endpoint's return value as the request call's result; one it can't
     be is the endpoint's mistake, located at its definition."""
     where = site(spec.fn) if spec is not None else None
@@ -510,25 +520,57 @@ def _response(v: Any, spec: EndpointSpec | None = None) -> dict[str, Any]:
         status, headers, body = v.status, v.headers, v.body
     elif v is None:
         return {"status": 204}
+    if isinstance(body, _stream.StreamedResponse):
+        status = body.status if status == 200 else status
+        merged = _stream.merge_headers(body.headers, headers)
+        for name, value in merged.items():
+            if name.lower() not in RESPONSE_HEADERS and name.lower() != "content-length":
+                raise UserError(
+                    f"{what} streams with the header {name!r}, which an endpoint can't set "
+                    f"({', '.join(sorted(RESPONSE_HEADERS | {'content-length'}))})",
+                    where=where,
+                )
+            if not isinstance(value, str):
+                raise UserError(
+                    f"{what} streams with the header {name}: {value!r}; an endpoint's is a string", where=where
+                )
+        if status in (204, 304):
+            raise UserError(f"{what} streamed a body with status {status}, which has none", where=where)
+        if start is None:
+            raise UserError(
+                f"{what} returned vuka.stream(…), which the engine can't take: it didn't list the stream cap "
+                "(an engine predating streamed responses)",
+                where=where,
+            )
+        return start(body, {"status": status, "headers": merged})
     out: dict[str, Any] = {"status": status}
     if headers:
         out["headers"] = dict(headers)
-    if body is None:
-        return out
+    if body is not None:
+        out["body"] = body_of(body, what, where)
+    return out
+
+
+def body_of(body: Any, what: str, where: str | None) -> dict[str, Any]:
+    """A response's body as the protocol carries it, ``{"kind", "data"}``:
+    ``bytes`` base64, ``str`` text, anything else JSON — at most :data:`MAX_BODY` bytes."""
     if isinstance(body, (bytes, bytearray, memoryview)):
         data = bytes(body)
         size = len(data)
-        out["body"] = {"kind": "base64", "data": base64.b64encode(data).decode("ascii")}
+        out = {"kind": "base64", "data": base64.b64encode(data).decode("ascii")}
     elif isinstance(body, str):
         size = len(body.encode())
-        out["body"] = {"kind": "text", "data": body}
+        out = {"kind": "text", "data": body}
     else:
         try:
             value = to_json(body, f"the response of {what}")
         except UserError as e:
             raise UserError(e.message, where=where) from None
         size = len(json.dumps(value, separators=(",", ":")).encode())
-        out["body"] = {"kind": "json", "data": value}
+        out = {"kind": "json", "data": value}
     if size > MAX_BODY:
-        raise UserError(f"{what} returned a body of {size} bytes, over the {MAX_BODY}-byte cap", where=where)
+        raise UserError(
+            f"{what} returned a body of {size} bytes, over the {MAX_BODY}-byte cap; vuka.stream(…) sends any size",
+            where=where,
+        )
     return out

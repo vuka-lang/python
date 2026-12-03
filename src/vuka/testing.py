@@ -691,7 +691,7 @@ class TestApp:
             self._conn = Connection(
                 sock,
                 _with_test_sign_in(worker.handle),
-                immediate={"unmount": lambda _p: {}},
+                immediate=worker.immediate(),
                 # a test wants to read what a handler raised: the page gets its text, as in development
                 error_message=lambda e: f"{type(e).__name__}: {e}",
             ).start()
@@ -707,6 +707,7 @@ class TestApp:
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
             worker.form_errors = isinstance(caps, list) and "form_errors" in caps
             worker.push = isinstance(caps, list) and "push" in caps
+            worker.stream = isinstance(caps, list) and "stream" in caps
             _config.apply(res.get("config") if isinstance(res, dict) else None)
             # eager singletons, once the app's settings are resolved (vuka.config)
             self._container.start()

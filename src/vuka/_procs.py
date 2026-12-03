@@ -454,7 +454,7 @@ def worker_serve(
                 crons=getattr(app, "crons", None),
             )
         conn = Connection(
-            sock, worker.handle, immediate={"unmount": lambda _p: {}}, error_message=error_message, workers=threads
+            sock, worker.handle, immediate=worker.immediate(), error_message=error_message, workers=threads
         ).start()
         worker.conn = conn
 
@@ -479,6 +479,7 @@ def worker_serve(
             worker.resubscribe = "resubscribe" in conn.engine_caps
             worker.form_errors = "form_errors" in conn.engine_caps
             worker.push = "push" in conn.engine_caps
+            worker.stream = "stream" in conn.engine_caps
             if not state["started"]:
                 state["started"] = True
                 worker.container.start()
