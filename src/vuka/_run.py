@@ -418,6 +418,7 @@ class Supervisor:
             dev=dev,
             guards=getattr(app, "guards", None),
             processors=getattr(app, "processors", None),
+            crons=getattr(app, "crons", None),
         )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
@@ -601,6 +602,7 @@ class Supervisor:
             raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
         # an engine predating caps lists none: replies then carry no topics
         caps = res.get("caps")
+        self.conn.engine_caps = list(caps) if isinstance(caps, list) else []  # vuka.cache.purge reads them
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
         self.worker.form_errors = isinstance(caps, list) and "form_errors" in caps
         self.worker.push = isinstance(caps, list) and "push" in caps
@@ -682,6 +684,7 @@ class Supervisor:
             self.worker.components, self.worker.container = r.app.components, container
             self.worker.guards = getattr(r.app, "guards", {})
             self.worker.processors = getattr(r.app, "processors", {})
+            self.worker.crons = getattr(r.app, "crons", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -727,6 +730,7 @@ class Supervisor:
                 dev=self.dev,
                 guards=getattr(r.app, "guards", None),
                 processors=getattr(r.app, "processors", None),
+                crons=getattr(r.app, "crons", None),
             )
             self._ready(sock)
             self.worker.container.start()

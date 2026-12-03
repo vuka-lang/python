@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _context, _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
+from . import _context, _crons, _di, _endpoints, _errorpages, _guard, _identity, _ir, _layouts, _pages, _templates
 from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
@@ -41,10 +41,12 @@ class App:
     errors: dict[str, _errorpages.ErrorPage] = field(default_factory=dict)
     #: the template components under components/
     templates: _templates.Templates = field(default_factory=_templates.Templates)
+    #: the crons (``@vuka.cron``), by name
+    crons: dict[str, _crons.CronSpec] = field(default_factory=dict)
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
-        presence, bind (an ``on_change`` hook), the kit and deferred groups, when it uses them."""
+        presence, bind (an ``on_change`` hook), the kit, deferred groups and caches, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -67,6 +69,14 @@ class App:
             out.append("kit")
         if any(p.spec.loaders for p in self.pages):
             out.append("deferred")
+        if self.crons:
+            out.append("crons")
+        if _identity.loader is not None:
+            out.append("identity")  # with the SDK's "session"
+        if any(p.spec.cache is not None for p in self.pages) or any(
+            e.cache is not None for e in _endpoints.endpoints()
+        ):
+            out.append("cache")
         return out
 
 
@@ -117,6 +127,7 @@ def load_app(
     for path, gone in kept.items():
         if path not in {f.resolve() for f in files}:
             _endpoints.forget(gone.module.__name__)
+            _crons.registry.forget([gone.module.__name__])
     templates = _templates.load_templates(
         _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
     )
@@ -138,6 +149,7 @@ def load_app(
         if page is None:
             if f.resolve() in kept:
                 _endpoints.forget(kept[f.resolve()].module.__name__)
+                _crons.registry.forget([kept[f.resolve()].module.__name__])
             page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
@@ -192,8 +204,16 @@ def load_app(
     )
 
     _endpoints.check_routes(routes)
+    if project is not None:
+        from .db import auto as _db_auto
+
+        _db_auto(project)  # a [db] table in vuka.toml declares the database (vuka.db)
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
+    crons = _crons.registry.snapshot()
+    _crons.plan(graph, crons)
+    _identity.plan(graph)
+    _identity.check_app(pages)
     return App(
         name=name,
         pages=pages,
@@ -210,6 +230,7 @@ def load_app(
             config=_config.manifest_part(project),
             islands=islands,
             document=document,
+            crons=crons,
         ),
         layouts=layouts,
         guards=guards,
@@ -218,6 +239,7 @@ def load_app(
         processors=processors,
         errors=errors,
         templates=templates,
+        crons=crons,
     )
 
 
@@ -234,6 +256,7 @@ def manifest_of(
     templates: list[dict[str, Any]] | None = None,
     islands: dict[str, str] | None = None,
     document: dict[str, Any] | None = None,
+    crons: dict[str, _crons.CronSpec] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -247,6 +270,10 @@ def manifest_of(
             r["layouts"] = list(chain)
         if p.spec.guards:
             r["guards"] = list(p.spec.guards)
+        if p.spec.auth is not None:
+            r["auth"] = p.spec.auth.manifest()
+        if (c := p.spec.cache_manifest()) is not None:
+            r["cache"] = c
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -270,7 +297,11 @@ def manifest_of(
         m["errors"] = _errorpages.manifest(errors)
     if islands is not None:
         m["islands"] = dict(islands)
+    if _identity.loader is not None:
+        m["identity"] = _identity.loader.manifest()
     m.update(document or {})
+    if crons:
+        m["crons"] = _crons.manifest(crons)
     return m
 
 

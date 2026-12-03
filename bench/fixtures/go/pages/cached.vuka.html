@@ -1,0 +1,38 @@
+<script lang="go">
+package pages
+
+import (
+	"context"
+
+	"github.com/vuka-lang/ui/v2"
+)
+
+// CachedCounter is the Python fixture's CachedCounter: the counter, which
+// a Go page renders as it renders /.
+type CachedCounter struct {
+	ui.Live
+	Step  int
+	count int
+}
+
+@ui.Mount
+func (p *CachedCounter) mount(ctx context.Context) error {
+	if p.Step == 0 {
+		p.Step = 5
+	}
+	return nil
+}
+
+func (p *CachedCounter) Add(n int) { p.count += n }
+
+func (p *CachedCounter) Reset() { p.count = 0 }
+</script>
+
+<main class="counter">
+  <h1>Counter</h1>
+  <p class="count">{count}</p>
+  <button class="one" onClick={Add(1)}>+1</button>
+  <button class="step" onClick={Add(Step)}>+{Step}</button>
+  <button class="reset" onClick={Reset}>reset</button>
+  <p><a href="/feed">the feed</a> · <a href="/?step=10">step 10</a></p>
+</main>

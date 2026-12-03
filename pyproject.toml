@@ -23,8 +23,13 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "websockets>=13"]
+test = ["pytest>=8", "websockets>=13", "aiosqlite>=0.20"]
 testing = ["websockets>=13"]
+# database drivers (vuka.db); the core stays dependency-free, SQLite's sync side is the stdlib's
+postgres = ["psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
+mysql = ["PyMySQL>=1.1", "aiomysql>=0.2"]
+sqlite = ["aiosqlite>=0.20"]
+sqlalchemy = ["SQLAlchemy[asyncio]>=2"]
 
 [project.urls]
 Source = "https://github.com/vuka-lang/python"

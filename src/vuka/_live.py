@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
+from . import cache as _cache
 from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import (
     GROUP_NAME,
@@ -328,6 +329,8 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
+    #: the gate among guards= (vuka.require_user, vuka.requires(…)): the engine checks it
+    auth: Any = None
     #: the deferred groups, in the order of their first field
     loaders: dict[str, LoaderSpec] = dataclasses.field(default_factory=dict)
     #: an on_change(self, changed) hook: the engine calls it after a bound field's write
@@ -342,6 +345,8 @@ class ComponentSpec:
     crumbs_ir: Any = None
     #: the vuka.State signals, by name: their initial values (JSON)
     signals: dict[str, Any] = field(default_factory=dict)
+    #: cache=: how long the engine keeps the page's mount (vuka.cache); None: never
+    cache: Any = None
 
     # -- instances ----------------------------------------------------
 
@@ -479,6 +484,12 @@ class ComponentSpec:
             crumbs.append(c)
         self.crumbs_ir = crumbs
 
+    def cache_manifest(self) -> dict[str, Any] | None:
+        """The route's ``cache``: personal when not given and ``mount`` reads the visitor."""
+        if self.cache is None:
+            return None
+        return self.cache.manifest(personal=_cache.reads_visitor(self.method("mount")))
+
     def where(self) -> str:
         if self.page is None:
             return self.name
@@ -502,8 +513,9 @@ def live(
     guards: Any = (),
     title: str | None = None,
     crumbs: Any = (),
+    cache: Any = None,
 ):
-    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None)``.
+    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None)``.
 
     ``path`` is the page's route; without it the route is the page file's
     folder route (``pages/rooms/view.vuka.html`` → ``/rooms/view``).
@@ -517,7 +529,9 @@ def live(
     first: a name or a tuple of names; without it the page renders in
     ``layouts/default.vuka.html`` when there is one, ``None`` in none.
     ``guards`` are functions decorated with ``@vuka.guard`` (or their
-    names), asked in order before the page mounts.
+    names), asked in order before the page mounts, and at most one gate —
+    ``vuka.require_user``, ``vuka.requires(…)``, ``vuka.requires_any(…)`` —
+    which the engine checks before them, asking the app nothing.
     ``title`` titles the document, a template over the page's ``Url``
     fields (``"Room {room}"``) — read from the URL before the page mounts,
     as a Go page's ``Title()`` is, and again on each navigation; a
@@ -528,14 +542,20 @@ def live(
     its breadcrumbs, each ``(label, href)`` (or a label alone: the page
     itself), templates as ``title``'s; a layout reads both as
     ``ui.PageTitle(ctx)`` and ``ui.PageCrumbs(ctx)``.
+    ``cache`` (a :class:`vuka.Cache`) lets the engine keep the page's mount
+    and serve its loads without calling the app (:mod:`vuka.cache`).
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
 
     def decorate(cls: type) -> type:
         spec = build_spec(cls, path, key, subscribe)
-        spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards)
+        from ._identity import split_gates
+
+        spec.auth, guards_ = split_gates(guards, f"@vuka.live on {spec.name}")
+        spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards_)
         spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
+        spec.cache = _cache.check(cache, f"@vuka.live on {spec.name}")
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line

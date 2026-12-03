@@ -24,6 +24,7 @@ is what `vuka.run()` sends), only the process answering the calls differs.
 |---|---|---|
 | `/` Counter | `count`, `step` bound from `?step=` (default 5) | `add(n)`, `reset` |
 | `/feed` Feed | `items`: the last 20 posts, newest first | subscribed to `feed`; one broadcast key for every feed page (`key=""` in Python, `BroadcastKey() "feed"` in Go), so a broadcast renders once per page state on all three targets |
+| `/cached` CachedCounter | the counter, `cache=vuka.Cache(ttl="60s")` in Python (the engine keeps its mount, vuka-lang/web#202); a plain Go page in Go | as `/` |
 
 The rendered markup is the same apart from the document head (the Go app
 links its stylesheet and titles the page; 852 bytes against 802). The Go
@@ -48,6 +49,7 @@ in a fixed order.
 | `event n=N @R/s` | N counter pages, each clicking +1 R times a second (open loop: a click goes at its time whether or not the last was answered, so falling behind shows as latency). Click → the reply with its ref, which carries the patch. 2s warm-up, 8s measured |
 | `fanout m=M` | M feed pages; 30 publishes one at a time, each waited for on every page, 50ms apart. Publish request → the first page and the last page showing it; p50 and max over the 30 |
 | `pubrate m=M` | the same pages; 500 publishes back to back (each request waits for the publish call). `pubs_s` is 500 over the time from the first request to the last page showing the last post; `accepted_s` how fast the publish calls returned; `frames_per_sub` the frames each page received (below 500: the engine merged broadcasts) |
+| `http cached c=32` | as `http c=32`, GETting `/cached?step=5`; run just before it |
 | `http c=32` | 32 connections GETting `/?step=5` for 5s after 1s of warm-up: requests a second, latency p50/p99. Last in each run: every GET parks a session until its join times out |
 
 `m=1000` runs on `go` only: `vuka-engine` keeps web's default cap of 100 live
@@ -121,6 +123,35 @@ Every click was answered on every target (0 errors, 0 lost).
 | p50 / p99 | 0.43 / 3.45 | 0.73 / 3.52 | 1.47 / 4.61 |
 | spread | 13% | 13% | 6% |
 
+### HTTP render of a cached page, c=32 (vuka-lang/web#202)
+
+`/cached` is the counter again, declared
+`@vuka.live(cache=vuka.Cache(ttl="60s"))`: the engine keeps its mount and
+serves every later GET of `/cached?step=5` with no host call (the Go
+fixture's `/cached` is a plain Go page, rendered as `/` is). The row runs
+just before the uncached one, which keeps its place last in each run.
+Median of 5 runs (`results/2026-12-03-m1pro-cache.jsonl`), engine at web
+`feat/page-cache-202` (5e3ad0c), ui `v2.26.1-0.20261203115319-d7cd543de5d4`;
+load average 13–20 throughout.
+
+| | go | engine-stub | python |
+|---|---:|---:|---:|
+| uncached `/`: requests/s | 54,852 | 31,111 | 19,866 |
+| uncached `/`: p50 / p99 | 0.42 / 3.12 | 0.82 / 5.03 | 1.31 / 6.89 |
+| cached `/cached`: requests/s | 53,342 | 51,827 | 45,815 |
+| cached `/cached`: p50 / p99 | 0.43 / 2.89 | 0.43 / 2.89 | 0.48 / 3.45 |
+| spread (cached) | 38% | 32% | 13% |
+
+Cached, the Python target serves 86% of the Go page's requests (2.3× its
+uncached rate) and the stub 97%: what is left is the engine's own render
+of the page per request, which a cached load still does (its live token,
+CSRF token and flash messages are per request). The host calls confirm
+it: a Python run's ~100,000–145,000 mounts
+(`results/2026-12-03-m1pro-cache.hostcalls.txt`) are the uncached row's
+GETs; the cached row's ~250,000 GETs add one mount, and their parked
+sessions expire with no unmount sent. The Go column's spread is the
+shared machine's (load 13–20), not the cache.
+
 ### Where the Python host's time goes
 
 The Python fixture times its worker's calls (`app.py` wraps
@@ -187,10 +218,9 @@ of the Python host's cost; the single-threaded protocol loop is most of it.
   engine's shared render.
 - The engine caps live sockets at 100 per client address, so the host
   targets stop at m=100 and n=100.
-- The `http` row measures a page whose first render mounts. A page whose GET
-  needed no host call would show the engine's render alone; the fixture has
-  none (every live page mounts), so `engine-stub` is the closest measure of
-  the engine's own render: 70% of the Go app's.
+- The `http` row measures a page whose first render mounts. The `http
+  cached` row is a page whose GET needs no host call (the engine's page
+  cache): the engine's render alone.
 - Shared machine, loopback, driver on the same cores: absolute numbers are
   this machine's on this day; compare columns within a row.
 
