@@ -166,14 +166,14 @@ def test_startup_error_raised_in_header_has_file_line(write_page, tmp_path):
 
         @vuka.live()
         class Index(vuka.Live):
-            room: vuka.State[str] = ""
+            room: vuka.Prop[str] = ""
     """,
     )
     with pytest.raises(VukaError) as e:
         load_app(tmp_path / "pages", stub_compiler({"s": [""], "d": []}))
     msg = str(e.value)
     assert "index.vuka.html:6:" in msg
-    assert "milestone 2 engine support" in msg and "pending" in msg
+    assert "embedded live components" in msg
 
 
 def test_page_without_a_component(write_page, tmp_path):

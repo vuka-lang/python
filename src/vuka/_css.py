@@ -85,7 +85,7 @@ class Stylesheet:
         """The ``vuka css`` command line, run in the app's folder."""
         layouts = self.pages_dir.parent / "layouts"
         args = [self.vuka_bin, "css", "-o", str(self.output)]
-        for d in (self.pages_dir, layouts):
+        for d in (self.pages_dir, layouts, self.pages_dir.parent / "components"):
             if d.is_dir():
                 args += ["-source", f"{d.as_posix()}/**/*{SUFFIX}"]
         args += ["-source", "**/*.py"]

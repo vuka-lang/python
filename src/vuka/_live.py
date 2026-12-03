@@ -17,22 +17,47 @@ import string
 import sys
 import types
 import typing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
 from ._errors import HandlerError, VukaError, did_you_mean
-from ._fields import UrlBinding
+from ._fields import (
+    Bind,
+    BindBinding,
+    PresenceBinding,
+    SignalBinding,
+    SignalField,
+    StreamBinding,
+    StreamOps,
+    Upload,
+    UrlBinding,
+)
+from ._html import Html
 
 #: Method names with a lifecycle meaning: never events.
-LIFECYCLE = frozenset({"mount", "update", "key", "subscribe", "info", "unmount", "title"})
+LIFECYCLE = frozenset(
+    {
+        "mount",
+        "update",
+        "key",
+        "subscribe",
+        "info",
+        "unmount",
+        "track",
+        "untrack",
+        "presence_diff",
+        "on_change",
+        "title",
+    }
+)
 
 #: The methods ``vuka.Live`` gives a page: never events.
 PUSHES = frozenset({"navigate", "patch", "push_event"})
 
 #: Python types with a manifest kind of their own; anything else is "any".
-KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool"}
+KINDS: dict[Any, str] = {str: "string", int: "int", float: "float", bool: "bool", Html: "html"}
 
 _MISSING = object()
 
@@ -56,6 +81,34 @@ class Live:
     _vuka_phase: str
     _vuka_resubscribe: bool
     _vuka_pushes: dict[str, Any]
+    _vuka_track: list[dict[str, Any]]
+    _vuka_untrack: list[str]
+
+    def track(self, topic: str, key: str, **meta: Any) -> None:
+        """Make this page a member of ``topic`` under ``key``, with ``meta``.
+
+        One membership per page and topic: tracking again replaces it. It
+        ends when the page closes (or with :meth:`untrack`). A
+        ``vuka.Presence`` field lists a topic's members, and a page
+        subscribed to the topic gets each change as ``presence_diff(self,
+        topic, joins, leaves)``.
+        """
+        if not isinstance(topic, str) or not topic or not isinstance(key, str) or not key:
+            raise TypeError(f"track: a topic and a key are non-empty strings, not {topic!r}, {key!r}")
+        self._vuka_track = [t for t in self._vuka_track if t["topic"] != topic]
+        self._vuka_untrack = [t for t in self._vuka_untrack if t != topic]
+        entry: dict[str, Any] = {"topic": topic, "key": key}
+        if meta:
+            entry["meta"] = to_json(meta, f"track({topic!r}) meta")
+        self._vuka_track.append(entry)
+
+    def untrack(self, topic: str) -> None:
+        """End this page's membership of ``topic``."""
+        if not isinstance(topic, str) or not topic:
+            raise TypeError(f"untrack: a topic is a non-empty string, not {topic!r}")
+        self._vuka_track = [t for t in self._vuka_track if t["topic"] != topic]
+        if topic not in self._vuka_untrack:
+            self._vuka_untrack.append(topic)
 
     def subscribe(self, *topics: str) -> None:
         """Subscribe this page to ``topics``, computed ones beside ``subscribe=``.
@@ -142,12 +195,37 @@ class FieldSpec:
     url: str | None
     default: Any
     optional: bool
+    #: a bound field's debounce in milliseconds (vuka.Bind); None: not bound
+    bind: int | None = None
+    #: an upload field's configuration (kind "upload"); None for state
+    upload: Upload | None = None
+    #: a stream's key, limit and trim; a presence list's topic
+    stream: StreamBinding | None = None
+    presence: PresenceBinding | None = None
 
     def manifest(self) -> dict[str, Any]:
+        if self.upload is not None:
+            return self.upload.manifest()
         out: dict[str, Any] = {"kind": self.kind}
         if self.url is not None:
             out["url"] = self.url
+        if self.bind is not None:
+            out["bind"] = {"debounce": self.bind}
+        if self.stream is not None:
+            out["key"] = list(self.stream.key)
+            if self.stream.limit:
+                out["limit"] = self.stream.limit
+            if self.stream.trim:
+                out["trim"] = self.stream.trim
+        if self.presence is not None:
+            p = self.presence
+            out["topic"] = {"const": p.topic} if p.topic is not None else {"path": [p.field]}
         return out
+
+    @property
+    def engines(self) -> bool:
+        """Whether the engine holds the field (a stream, a presence list), never the state."""
+        return self.kind in ("stream", "presence")
 
 
 @dataclass
@@ -177,6 +255,7 @@ class ComponentSpec:
     has_mount: bool
     has_info: bool
     has_update: bool = False
+    has_presence_diff: bool = False
     page: Path | None = None
     route: str | None = None
     ir: Any = None
@@ -185,13 +264,18 @@ class ComponentSpec:
     layouts: tuple[str, ...] | None = None
     #: the guards guards= names, in order
     guards: tuple[str, ...] = ()
-    #: the page's title, a template over its Url fields ("Room {room}"); None: the app's name
+    #: an on_change(self, changed) hook: the engine calls it after a bound field's write
+    has_on_change: bool = False
+    #: the page's title, a template over its Url fields ("Room {room}"): its
+    #: document's and the template variable page.title; None: the app's name
     title: str | None = None
     #: the page's breadcrumbs, (label, href or None) templates
     crumbs: tuple[tuple[str, str | None], ...] = ()
     #: title and crumbs compiled (vuka ir -text), for the manifest
     title_ir: Any = None
     crumbs_ir: Any = None
+    #: the vuka.State signals, by name: their initial values (JSON)
+    signals: dict[str, Any] = field(default_factory=dict)
 
     # -- instances ----------------------------------------------------
 
@@ -202,8 +286,18 @@ class ComponentSpec:
         inst._vuka_pushes = {}
         inst._vuka_phase = phase
         inst._vuka_resubscribe = resubscribe
+        inst._vuka_track = []
+        inst._vuka_untrack = []
         state = state or {}
         for f in self.fields.values():
+            if f.upload is not None:
+                continue  # the engine's: read in an event with ctx.uploads(name)
+            if f.stream is not None:
+                object.__setattr__(inst, f.name, StreamOps(f.name, f.stream))
+                continue
+            if f.presence is not None:
+                object.__setattr__(inst, f.name, [])
+                continue
             if f.name in state:
                 value = load_value(f.kind, state[f.name])
             else:
@@ -213,7 +307,27 @@ class ComponentSpec:
 
     def dump(self, inst: Live) -> dict[str, Any]:
         """The instance's fields as the state object, checked against kinds."""
-        return {f.name: dump_value(self.name, f, getattr(inst, f.name, None)) for f in self.fields.values()}
+        return {
+            f.name: dump_value(self.name, f, getattr(inst, f.name, None))
+            for f in self.fields.values()
+            if not f.engines and f.upload is None
+        }
+
+    def extras(self, inst: Live) -> dict[str, Any]:
+        """A reply's stream operations, tracks and untracks: what the call queued."""
+        out: dict[str, Any] = {}
+        streams = {}
+        for f in self.fields.values():
+            ops = getattr(inst, f.name, None)
+            if f.stream is not None and isinstance(ops, StreamOps) and ops._ops:
+                streams[f.name] = ops._ops
+        if streams:
+            out["streams"] = streams
+        if inst._vuka_untrack:
+            out["untrack"] = list(inst._vuka_untrack)
+        if inst._vuka_track:
+            out["track"] = list(inst._vuka_track)
+        return out
 
     def topics(self, inst: Live) -> list[str]:
         """The decorator's topics expanded from the instance, then ``self.subscribe``'s."""
@@ -248,7 +362,10 @@ class ComponentSpec:
         out: dict[str, Any] = {
             "name": self.name,
             "ir": self.ir,
-            "state": {f.name: f.manifest() for f in self.fields.values()},
+            "state": {
+                **{f.name: f.manifest() for f in self.fields.values()},
+                **{name: {"kind": "signal", "initial": v} for name, v in self.signals.items()},
+            },
             "events": sorted(self.events),
         }
         if self.key is not None:
@@ -257,6 +374,8 @@ class ComponentSpec:
             out["title"] = self.title_ir
         if self.crumbs_ir:
             out["crumbs"] = self.crumbs_ir
+        if self.has_on_change:
+            out["on_change"] = True
         return out
 
     def texts(self) -> list[str]:
@@ -304,7 +423,7 @@ def live(
     title: str | None = None,
     crumbs: Any = (),
 ):
-    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=())``.
+    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None)``.
 
     ``path`` is the page's route; without it the route is the page file's
     folder route (``pages/rooms/view.vuka.html`` → ``/rooms/view``).
@@ -324,7 +443,8 @@ def live(
     as a Go page's ``Title()`` is, and again on each navigation; a
     ``title(self)`` method returning such a string, an f-string of
     ``self.<field>``, or a field, is the same, lowered at startup.
-    Without either, the page is titled with the app's name. ``crumbs`` are
+    It is also the template variable ``page.title``. Without either, the
+    page is titled with the app's name. ``crumbs`` are
     its breadcrumbs, each ``(label, href)`` (or a label alone: the page
     itself), templates as ``title``'s; a layout reads both as
     ``ui.PageTitle(ctx)`` and ``ui.PageCrumbs(ctx)``.
@@ -373,7 +493,8 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         raise VukaError(f"@vuka.live on {name}: key must be a string constant, not {type(key).__name__} {key!r}")
 
     fields = _fields_of(cls)
-    events = _events_of(cls, fields)
+    signals = _signals_of(cls)
+    events = _events_of(cls, {**fields, **dict.fromkeys(signals)})
 
     if subscribe is None:
         topics: tuple[str, ...] = ()
@@ -398,7 +519,22 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     has_info = info is not _MISSING and callable(info)
     if has_info:
         _check_arity(name, "info", info, 2, "info(self, topic, data)")
+    on_change = _find_attr(cls, "on_change")
+    has_on_change = on_change is not _MISSING
+    if has_on_change:
+        _check_arity(name, "on_change", on_change, 1, "on_change(self, changed)")
+        if not any(f.bind is not None for f in fields.values()):
+            raise VukaError(
+                f"{name}.on_change runs after a write of a bound field, and {name} binds none: "
+                'mark the fields the page\'s inputs write vuka.Bind[T] (q: vuka.Bind[str] = "")'
+            )
+    diff = _find_attr(cls, "presence_diff")
+    has_presence_diff = diff is not _MISSING and callable(diff)
+    if has_presence_diff:
+        _check_arity(name, "presence_diff", diff, 3, "presence_diff(self, topic, joins, leaves)")
 
+    for sname in signals:
+        setattr(cls, sname, SignalField(name, sname))
     return ComponentSpec(
         cls=cls,
         name=name,
@@ -410,6 +546,9 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_mount=has_mount,
         has_info=has_info,
         has_update=has_update,
+        has_on_change=has_on_change,
+        signals=signals,
+        has_presence_diff=has_presence_diff,
     )
 
 
@@ -603,15 +742,64 @@ def _check_arity(cls_name: str, meth: str, func: Any, n: int, shape: str) -> Non
         )
 
 
-def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
-    """(base type, URL binding, optional) of a field annotation."""
-    url = None
+def _signal(tp: Any) -> bool:
+    """Whether a field annotation is a vuka.State signal's."""
+    return typing.get_origin(tp) is Annotated and any(isinstance(m, SignalBinding) for m in typing.get_args(tp)[1:])
+
+
+def _hints(cls: type) -> dict[str, Any]:
+    try:
+        return typing.get_type_hints(cls, include_extras=True)
+    except VukaError:
+        raise
+    except Exception as e:  # noqa: BLE001 — an annotation that doesn't evaluate
+        raise VukaError(f"{cls.__name__}: its field annotations don't evaluate: {e}") from e
+
+
+def _signals_of(cls: type) -> dict[str, Any]:
+    """The class's vuka.State fields, by name: their defaults, as JSON."""
+    out: dict[str, Any] = {}
+    for fname, tp in _hints(cls).items():
+        if fname.startswith("_") or not _signal(tp):
+            continue
+        if any(isinstance(m, UrlBinding) for m in typing.get_args(tp)[1:]):  # Annotated flattens State[Url[T]]
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.State signal is the browser's, so it binds from no URL; "
+                "a URL-bound field is server state: vuka.Url[T]"
+            )
+        default = vars(cls).get(fname, getattr(cls, fname, None))
+        if isinstance(default, SignalField):  # the class was decorated before
+            default = None
+        if isinstance(default, types.FunctionType):
+            raise VukaError(f"{cls.__name__}.{fname} is both a field and a method")
+        try:
+            out[fname] = to_json(default, f"{cls.__name__}.{fname}")
+        except (TypeError, ValueError) as e:
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.State signal's default is its initial value in the browser, "
+                f"so it is JSON: {e}"
+            ) from e
+    return out
+
+
+def _unwrap(tp: Any) -> tuple[Any, Any, bool]:
+    """(base type, binding — a URL's, a stream's or a presence list's — optional) of a field annotation."""
+    tp, binding, _, optional = _unwrap_all(tp)
+    return tp, binding, optional
+
+
+def _unwrap_all(tp: Any) -> tuple[Any, Any, BindBinding | None, bool]:
+    """(base type, binding — a URL's, a stream's or a presence list's —, bind binding, optional) of a field
+    annotation."""
+    url = bind = None
     if typing.get_origin(tp) is Annotated:
         args = typing.get_args(tp)
         tp = args[0]
         for meta in args[1:]:
-            if isinstance(meta, UrlBinding):
+            if isinstance(meta, (UrlBinding, StreamBinding, PresenceBinding)):
                 url = meta
+            elif isinstance(meta, BindBinding):
+                bind = meta
     optional = False
     origin = typing.get_origin(tp)
     if origin is Union or origin is types.UnionType:
@@ -620,7 +808,7 @@ def _unwrap(tp: Any) -> tuple[Any, UrlBinding | None, bool]:
             optional = True
         if len(args) == 1:
             tp = args[0]
-    return tp, url, optional
+    return tp, url, bind, optional
 
 
 def kind_of(tp: Any) -> str:
@@ -628,32 +816,69 @@ def kind_of(tp: Any) -> str:
 
 
 def _fields_of(cls: type) -> dict[str, FieldSpec]:
-    try:
-        hints = typing.get_type_hints(cls, include_extras=True)
-    except VukaError:
-        raise
-    except Exception as e:  # noqa: BLE001 — an annotation that doesn't evaluate
-        raise VukaError(f"{cls.__name__}: its field annotations don't evaluate: {e}") from e
+    """The class's server state: its annotated fields but its signals."""
     out: dict[str, FieldSpec] = {}
-    for fname, tp in hints.items():
-        if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar:
+    for fname, tp in _hints(cls).items():
+        if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
             continue
-        base, url, optional = _unwrap(tp)
+        base, binding, bind, optional = _unwrap_all(tp)
+        if isinstance(binding, (StreamBinding, PresenceBinding)):
+            stream = binding if isinstance(binding, StreamBinding) else None
+            presence = binding if isinstance(binding, PresenceBinding) else None
+            if getattr(cls, fname, None) is not None:
+                raise VukaError(
+                    f"{cls.__name__}.{fname}: a {'stream' if stream else 'presence list'} is the engine's: "
+                    "it takes no default"
+                )
+            out[fname] = FieldSpec(
+                fname, "stream" if stream else "presence", None, None, False, stream=stream, presence=presence
+            )
+            continue
+        url = binding
+        if base is Upload:
+            out[fname] = _upload_field(cls, fname, url)
+            continue
         kind = kind_of(base)
+        if url is not None and kind == "html":
+            raise VukaError(f"{cls.__name__}.{fname}: a vuka.Html field is markup the app sets; it binds from no URL")
         if url is not None and kind == "any":
             raise VukaError(
                 f"{cls.__name__}.{fname}: a vuka.Url field binds from the URL, so its type must be "
                 f"str, int, float or bool, not {getattr(base, '__name__', base)!r}"
             )
         default = getattr(cls, fname, None)
+        default, debounce = _bind_default(cls.__name__, fname, kind, base, bind, default)
         out[fname] = FieldSpec(
             name=fname,
             kind=kind,
             url=(url.name or fname) if url is not None else None,
             default=default,
             optional=optional,
+            bind=debounce,
         )
+    for f in out.values():
+        if f.presence is not None and f.presence.field is not None:
+            src = out.get(f.presence.field)
+            if src is None or src.engines:
+                raise VukaError(
+                    f"{cls.__name__}.{f.name}: vuka.Presence(field={f.presence.field!r}) reads the topic from a field "
+                    f"of {cls.__name__}, and there is no such plain field{did_you_mean(f.presence.field, out)}"
+                )
     return out
+
+
+def _upload_field(cls: type, fname: str, url: UrlBinding | None) -> FieldSpec:
+    if url is not None:
+        raise VukaError(f"{cls.__name__}.{fname}: an upload field binds from no URL parameter")
+    cfg = vars(cls).get(fname, None)
+    if cfg is None:
+        cfg = Upload()
+    if not isinstance(cfg, Upload):
+        raise VukaError(
+            f"{cls.__name__}.{fname}: a vuka.Upload field's default configures it, vuka.Upload(accept=…, max_size=…), "
+            f"not {cfg!r}"
+        )
+    return FieldSpec(name=fname, kind="upload", url=None, default=cfg, optional=False, upload=cfg)
 
 
 def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
@@ -737,6 +962,8 @@ def load_value(kind: str, v: Any) -> Any:
         return float(v)
     if kind == "int" and isinstance(v, float) and v.is_integer():
         return int(v)
+    if kind == "html" and isinstance(v, str):
+        return Html(v)
     return v
 
 
@@ -759,6 +986,9 @@ def dump_value(comp: str, f: FieldSpec, v: Any) -> Any:
     elif f.kind == "bool":
         if isinstance(v, bool):
             return v
+    elif f.kind == "html":
+        if isinstance(v, str):
+            return str(v)
     else:
         return to_json(v, where)
     raise TypeError(f"{where} is a {f.kind} field, but holds {type(v).__name__} {v!r}")
@@ -912,3 +1142,34 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
                 raise HandlerError("bad_args", f"{where}: the field {f.name!r} is missing")
         return tp(**kwargs)
     return value
+
+
+#: a bound field's default when vuka.Bind(...) gives none: its type's zero value
+_ZERO: dict[str, Any] = {"string": "", "int": 0, "float": 0.0, "bool": False}
+
+
+def _bind_default(
+    cls: str, fname: str, kind: str, base: Any, bind: BindBinding | None, default: Any
+) -> tuple[Any, int | None]:
+    """A field's default and, for a bound field, its debounce: a ``vuka.Bind(...)``
+    default gives both, the default its first argument or the type's zero."""
+    if not isinstance(default, Bind):
+        return default, (bind.debounce or 0) if bind is not None else None
+    if bind is None:
+        tn = getattr(base, "__name__", str(base))
+        raise VukaError(
+            f"{cls}.{fname} = {default!r}: vuka.Bind(...) is a bound field's default, so annotate it vuka.Bind[{tn}]"
+        )
+    if bind.debounce is not None and default.debounce is not None and bind.debounce != default.debounce:
+        raise VukaError(
+            f"{cls}.{fname}: two debounces, {bind.debounce}ms in the annotation and {default.debounce}ms in the default; give one"
+        )
+    debounce = default.debounce if default.debounce is not None else (bind.debounce or 0)
+    value = _ZERO.get(kind) if default.default is _bind_missing() else default.default
+    return value, debounce
+
+
+def _bind_missing() -> Any:
+    from ._fields import _NO_DEFAULT
+
+    return _NO_DEFAULT

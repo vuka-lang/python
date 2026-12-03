@@ -14,7 +14,6 @@ import pytest
 
 import vuka.testing
 from vuka import VukaError
-from vuka.testing import EventError
 
 pytestmark = pytest.mark.skipif(not vuka.testing.available(), reason="needs the vuka engine and compiler")
 
@@ -135,10 +134,11 @@ def test_save_then_go_to_the_detail_page(notes_app):
     assert reply["result"] == {"fields": {"id": 8, "ok": True}}
 
 
-def test_an_unsafe_url_is_refused(notes_app):
+def test_an_unsafe_url_is_dropped(notes_app):
+    """A move to a URL a script mustn't load is dropped, as a Go handler's
+    redirect to one is: the call goes on and the page stays."""
     live = notes_app.join("/notes")
-    with pytest.raises(EventError, match="a URL a script mustn't load"):
-        live.click("bad")
+    live.click("bad")
     assert live.path == "/notes"
 
 

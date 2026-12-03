@@ -104,10 +104,16 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
+    items: vuka.Stream[Item]       # rows the page keeps (see Streams)
+    online: vuka.Presence("lobby") # a topic's members (see Presence)
+
+    q: vuka.Bind[str] = vuka.Bind(debounce=300)  # server state inputs write: bind:value={q}
 
     def mount(self): ...           # optional: after the fields are bound
+    def on_change(self, changed): ...  # optional: after a bound field's write
     def update(self): ...          # optional: the URL changed, the page kept
     def info(self, topic, data): ...   # optional: a broadcast arrived
+    def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
     def add(self, n: int): ...     # an event: a public method
 
 @vuka.guard                        # a check before a page mounts
@@ -118,6 +124,9 @@ vuka.run()                         # serve the app
 
 @vuka.provide                      # a service, injected by annotation (see Services)
 def billing(db: Database) -> Billing: ...
+
+Pay = vuka.config.section("pay", PayConfig)   # vuka.toml's [pay] (see Settings)
+vuka.config.get("feature.beta", False)        # one key
 ```
 
 **Fields.** A plain annotated field is server state: it is in the state
@@ -135,12 +144,83 @@ parameter `other`. `T` is `str`, `int`, `float` or `bool`. A bad path
 parameter is a 404 and a bad query parameter a 422, both from the engine
 without calling Python.
 
+**`vuka.State[T]`** is a browser signal: state the browser keeps, as a
+Go page's `ui.State[T]` is. It renders with its default, and from then on
+it is the browser's: the markup reads it in text and attributes, which
+follow it as it changes, and writes it in an on… attribute — with no
+round trip to Python.
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Panel(vuka.Live):
+    count: int = 0
+    open: vuka.State[bool] = False
+
+    def inc(self):
+        self.count += 1
+</script>
+
+<main>
+  <button aria-expanded={open} onClick={open = !open}>menu</button>
+  <section hidden={!open}>
+    <p>{count}</p>
+    <button onClick={inc}>+1</button>
+  </section>
+</main>
+```
+
+A signal is read in a hole (`{open}`, `{n + 1}`) or an attribute
+(`hidden={!open}`, `title="Hi {name}"`), with `!`, `-`, `&&`, `||`,
+comparisons, `+`, `-` and `len`; written with `x = !x`, `x = "value"`
+(a literal or a state path), `n++` and `n--`, or `ui.JS.Set(tab, "env")`
+— alone, or before an event: `onClick={open = false; save()}`. It is
+never in the state a handler sees: reading or writing `self.open` raises.
+Where the server decides what renders — an `if`, a loop, an event's
+argument — a signal can't be read; the compiler says so (E0377). Its
+default is its initial value in the browser, so it is JSON. A server
+patch renders the initial value again, and the browser's value wins.
+
+**JS command chains** run in the browser too: an on… attribute holding
+`ui.JS…` commands — `Show`, `Hide`, `Toggle`, `AddClass`, `ToggleClass`,
+`SetAttr`, `Focus`, `If(…)`, `Debounce`, … — and `Push(event, args…)`
+for an event of the page, exactly as on a Go page:
+`onClick={ui.JS.ToggleClass(ui.Ref("menu"), "open")}` with
+`<ul ref="menu">`. Targets, texts and durations are literals; a chain
+step that needs a Go value is a compile error naming it (E0376).
+
 **Events** are the class's public methods — every method not starting
 with `_`, except the lifecycle names `mount`, `update`, `info`, `key`,
-`subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
+`subscribe`, `unmount`, `track`, `untrack` and `presence_diff`. The markup binds them by name: `onClick={add(1)}`,
+
+**`vuka.Bind[T]`** is a field the page's inputs write: `<input
+bind:value={q}/>` (also a `<select>` or a `<textarea>`) shows its value
+and sets it to what is typed, after the field's debounce —
+`vuka.Bind(debounce=300)` as the default waits 300ms after the last
+keystroke and starts the field at its type's zero value
+(`vuka.Bind("all", debounce=300)` starts it at `"all"`); a plain default
+binds with no wait. The engine applies the write to the page's state and
+re-renders, **calling no Python**. A page that must react — filter a list
+as a search box changes — defines `on_change(self, changed)`, which runs
+once per write with the write applied, `changed` the names of the fields
+it changed; it may take services and `vuka.Context` as any handler does,
+and be an `async def`. A bound field may be URL state as well:
+`q: vuka.Bind[vuka.Url[str]] = ""`. In the markup the field is named
+bare (`bind:value={q}`), and `bind:value.debounce.500ms={q}` or
+`.throttle.1s` paces one input otherwise. See `examples/search`.
+
+**Events** are the class's public methods — every method not starting
+with `_`, except the lifecycle names `mount`, `update`, `info`,
+`on_change`, `key`, `subscribe` and `unmount`. The markup binds them by name: `onClick={add(1)}`,
 `onClick={reset}`, `<form onSubmit={save}>`. Arguments are converted to
 the parameters' annotations (`int`, `float`, `str`, `bool`, `list[T]`,
-`dict[str, T]`, a dataclass); a form's submit arrives as one object of
+`dict[str, T]`, a dataclass). An argument may read the element the event
+is on, in the browser as the event fires: `onInput={search(this.value)}`,
+`onChange={ship(o.id, this.checked)}`, `onClick={pick(this.dataId)}` (an
+attribute, its dashed name in camelCase). A form's submit arrives as one object of
 its fields, so `def save(self, form: Post)` with `@dataclass class Post:
 text: str` works. An argument that doesn't convert is the event's error;
 the page keeps its state.
@@ -267,8 +347,10 @@ error: its worker would wait on the loop on every call. Make that handler
 session id), `url` and `params` (the page's URL and path parameters, as the
 engine sent them for the call; absent ones are `None` / empty), `call`
 (`"mount"`, `"event"`, `"info"` or `"update"`), `event` (the event's name on
-an event call) and `dev`. `user` is reserved for auth. Handlers and
-call-scoped providers may take it.
+an event call), `dev`, `visitor` (the browser the call is for and its
+session, see [Sessions](#sessions)) and `user` (`ctx.visitor.user`: the
+signed-in identity, `None` until the engine signs users in for host
+apps). Handlers and call-scoped providers may take it.
 
 **Startup checks** — part of the compile step, each with its `file:line`
 and a did-you-mean: a handler or provider parameter annotated with a type
@@ -351,6 +433,80 @@ handlers). A GET
 endpoint can't take a page's route. Services are injected into pages'
 handlers only, not into endpoint functions, in this version.
 
+## Uploads
+
+An upload field takes files a visitor sends. The engine keeps them, not
+your code: it streams each file to its own store as it arrives, shows
+its progress in the page, refuses what the field doesn't take, and hands
+your event handler the finished files to read.
+
+```html
+<script lang="python">
+import vuka
+
+@vuka.live("/profile")
+class Profile(vuka.Live):
+    avatar: vuka.Upload = vuka.Upload(accept="image/*", max_size="2MB")
+    attachments: vuka.Upload = vuka.Upload(max_entries=3)
+    saved: list = []
+
+    def save(self, form: dict, ctx: vuka.Context):
+        for f in ctx.uploads("avatar"):
+            storage.put(f.name, f.type, f.open())     # a binary stream
+        for f in ctx.uploads("attachments"):
+            self.saved = self.saved + [f"{f.name} ({f.size} bytes)"]
+            archive.write(f.name, f.read())           # the whole file
+</script>
+
+<form onSubmit={save}>
+  <input type="file" upload={avatar}/>
+  <ul>
+    for _, e := range avatar.entries {
+      <li>{e.name} {e.progress}%</li>
+    }
+  </ul>
+  if avatar.error {
+    <p class="error">{avatar.error}</p>
+  }
+  <input type="file" upload={attachments}/>
+  <button>Save</button>
+</form>
+```
+
+- **The field.** `avatar: vuka.Upload` takes any file of up to 10 MB,
+  one at a time; `vuka.Upload(accept=…, max_size=…, max_entries=…)` as
+  its default configures it. `accept` lists what it takes, as the HTML
+  attribute does (`"image/*"`, `".pdf"`, `"application/pdf"`), matched
+  against the file's name, declared type and first bytes; `max_size` is
+  bytes or text like `"5MB"`; `max_entries` is how many files it holds
+  (with one, a new file replaces the one held). An upload field is never
+  part of the page's state: your code doesn't set it.
+- **The control.** `<input type="file" upload={avatar}/>` renders the
+  field's file input (with a static `class` if you give one). The
+  browser sends a chosen file at once, over HTTP, before the form is
+  submitted.
+- **What the page reads.** `avatar.entries` lists the field's files,
+  each with `name`, `size`, `type`, `progress` (0–100) and `done`;
+  `avatar.busy` is whether one is going up; `avatar.error` why the last
+  one was refused — `max` (too large), `accept` (not a type it takes),
+  `entries` (the field is full) or `failed` — until a file is taken. A
+  refused file never reaches your code.
+- **Reading the files.** In an event handler `ctx.uploads("avatar")` is
+  the field's finished files, `vuka.UploadedFile`s with `name`, `size`,
+  `type`, `read()` (bytes), `open()` (a binary stream) and `chunks()`.
+  The bytes come from the engine in chunks of at most 1 MiB, as you read
+  them. A file can be read only while the event it was given to runs.
+- **Once.** When an event that read a file succeeds, the file is gone:
+  the next event doesn't see it, and the page's entries drop it. A
+  handler that raises keeps every file, so the visitor can try again;
+  an event that reads nothing keeps them too. Files a page never
+  consumed go when the page closes; the engine's store removes any left
+  behind after 24 hours.
+
+`ctx.uploads()` reads over the engine's connection, so call it on the
+worker thread; in an `async def` handler a read blocks the event loop
+while its chunk arrives.
+
 ## Layouts and guards
 
 **Layouts** live in `layouts/` beside `pages/`: markup alone (no
@@ -398,7 +554,9 @@ class Account(vuka.Live):
 ```
 
 `ctx` is `{"guard", "component", "route", "url", "params", "state",
-"query"}`: the route's path parameters as text, `state` the page's
+"query", "visitor"}`, each key also an attribute (`ctx.visitor`,
+`ctx.url`); `visitor` is the browser asking, its session read-only here
+(see [Sessions](#sessions)): the route's path parameters as text, `state` the page's
 URL-bound fields converted to their kinds, `query` the URL's query (each
 parameter's first value). Parameters after `ctx` bind by name from
 `state`, then `params`. Returning `None` or `True` passes;
@@ -413,6 +571,424 @@ later without changing existing guards.
 
 An app using layouts or guards declares the `layouts` and `guards` caps in
 `ready`; an app using neither sends the manifest an older engine knows.
+
+## Template components
+
+**Template components** live in `components/` beside `pages/`: markup
+alone, stateless, rendered wherever a page (or another component) writes
+its tag. A component is named by its directory and its file
+(`components/card.vuka.html` is `components.Card`,
+`components/order-row.vuka.html` is `components.OrderRow`); its params are
+the names its markup reads, and `{children}` is where the caller's content
+renders.
+
+```html
+<!-- components/card.vuka.html -->
+<article class="card">
+  <h2>{post.title}</h2>
+  <button onClick={like(post.id)}>Like</button>
+  {children}
+</article>
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Board(vuka.Live):
+    posts: list = [{"id": 1, "title": "One", "body": "first"}]
+    likes: int = 0
+
+    def like(self, id: int):
+        self.likes += 1
+</script>
+
+<main>
+  <p class="likes">{likes}</p>
+  for _, p := range posts {
+    <components.Card key={p.id} post={p}>
+      <em>{p.body}</em>
+    </components.Card>
+  }
+</main>
+```
+
+A tag passes every param by name — `post={p}` reads the caller's scope,
+its loops included, as does the content between the tags. A component
+sees its args alone, never the page's state, and its events are the
+page's: `like` above is `Board.like`, and an event a component binds —
+through the components it calls — that a page rendering it lacks is a
+startup error naming the component's line. An unknown component, a
+missing or unknown argument, or content for a component without
+`{children}` are the compiler's errors, at the page's line, with the
+nearest name. The manifest carries the compiled components in
+`templates`; there is nothing to import or register in Python. In
+`--dev`, saving a component recompiles it and the pages calling it, as
+saving a page does.
+
+## Flash messages and error pages
+
+**`vuka.flash(text, level="info")`** adds a message for the visitor,
+shown once by the next page that renders it — from a page's `mount`,
+`update`, `info` or event, a guard, or an endpoint (`ctx.flash(…)` on an
+injected `vuka.Context` is the same):
+
+```python
+@vuka.post("/orders")
+def create_order():
+    vuka.flash("Order placed", level="success")
+    return vuka.Response(303, headers={"Location": "/orders"})
+```
+
+The call's result carries the messages and the engine keeps them as a Go
+page's `web.Flash` does: over HTTP in a signed cookie the next page reads
+(a guard's redirect, an endpoint's 303), on a live page in the
+connection's messages — an event's show in its own render, and a page
+reached by a live navigation shows those not shown yet. Every page and
+layout reads them by the bare name `messages`, a list of `{level, text}`;
+a page that shows them clears them (they go with its next event):
+
+```html
+<!-- layouts/default.vuka.html -->
+if messages {
+  <ul class="flash">
+    for _, m := range messages {
+      <li class={m.level}>{m.text}</li>
+    }
+  </ul>
+}
+```
+
+A page with a field named `messages` reads its own field instead.
+`level` is the app's own word (`info`, `success`, `warning`, `error`).
+
+**Error pages** live in `errors/` beside `pages/`, named by the status
+they answer: `errors/404.vuka.html` for a path no page or endpoint serves,
+a guard's `Refuse("not_found")` or a path parameter that doesn't convert;
+`errors/403.vuka.html` for a 403; any status 400–599; and
+`errors/default.vuka.html` for every status without a page of its own.
+Without one for a status the engine writes its built-in page. An error
+page is markup alone reading `status`, `statusText` and `message` (a
+refusal's message; a failure's own text only in development), binds no
+events, and renders in the engine's document, outside any layout:
+
+```html
+<!-- errors/404.vuka.html -->
+<main class="error">
+  <h1>{status} {statusText}</h1>
+  <p>{message}</p>
+</main>
+```
+
+An app with error pages declares the `errors` cap in `ready`; the SDK
+always declares `flash` (an engine that predates it ignores a result's
+messages, and leaves the cap out of its reply).
+
+## Sessions
+
+The engine keeps a session per visitor — the cookie, the store, its id —
+as a Go app's auth module keeps its sign-in session; Python never sees or
+sets a cookie. Every call carries the visitor: `ctx.visitor` in handlers,
+`ctx.visitor` in guards, `req.visitor` (or a parameter annotated
+`vuka.Visitor`) in endpoints. A visitor is a mapping of the session's
+values; a call writes the session by changing it, and the SDK sends the
+changes back with the call's result.
+
+```python
+@vuka.live("/")
+class Cart(vuka.Live):
+    count: int = 0
+
+    def mount(self, ctx: vuka.Context):
+        self.count = ctx.visitor.get("cart", 0)   # what an earlier request left
+
+    def add(self, ctx: vuka.Context):
+        self.count += 1
+        ctx.visitor["cart"] = self.count          # kept for the next request
+
+@vuka.guard
+def signed_in(ctx):
+    if ctx.visitor.get("user_id") is None:
+        return vuka.Redirect("/login")
+
+@vuka.post("/login")
+def login(req: vuka.Request, users: Users):
+    user = users.check(req.body["email"], req.body["password"])
+    if user is None:
+        return vuka.Response(422, {"error": "invalid login"})
+    req.visitor["user_id"] = user.id
+    req.visitor.cycle()                           # a sign-in: a new session id
+    return vuka.Response(303, headers={"Location": "/"})
+```
+
+- `ctx.visitor.id` names the session: the same across the visitor's
+  pages, tabs and requests until it is cycled, and not `ctx.session`
+  (the page's live instance). It is a hash, never the cookie itself.
+- Values are JSON values: `visitor["k"] = v`, `del visitor["k"]`, and
+  the mapping's reads (`get`, `in`, iteration). Each call reads the
+  session as it is then, so a value one tab sets is there for the next
+  call of another.
+- `mount`, events, `update` and endpoints write; `info` (it may run for
+  many visitors at once) and guards only read — writing there raises.
+- `visitor.cycle()` gives the session a new id and cookie, its values
+  kept: do it on sign-in, so an id planted before it is worth nothing
+  after. A cookie needs an HTTP response, so it is for endpoints (and
+  `mount` in a page's first render); in an event it raises. The live
+  pages of the old session reload under the new one.
+- `ctx.user` / `visitor.user` is `None`: the engine has no sign-in for
+  host apps yet, so keep the signed-in user's id in the session, as
+  above. When engine-side identity lands, `user` fills in.
+- The engine keeps sessions in its memory: they end when it exits and
+  aren't shared between engines; one lasts 14 days. An engine predating
+  sessions sends no visitor: `ctx.visitor` is then empty, and writing it
+  raises.
+
+`vuka.testing` keeps cookies as a browser does (`app.cookies`), so a
+test's `app.get` and `app.join` are one visitor; `app.cookies.clear()`
+makes it a new one.
+
+## Settings: vuka.toml
+
+An app's settings live in `vuka.toml` beside the script, and in
+environment variables, read the way a Go vuka app reads its own: a table is
+a dataclass, declared once at module level.
+
+```toml
+#:schema https://vuka-lang.github.io/vuka.toml.schema.json
+
+[server]
+addr = "127.0.0.1:8000"
+
+[pay]
+retries = 5
+timeout = "1m"
+```
+
+```python
+from dataclasses import dataclass
+from datetime import timedelta
+
+import vuka
+
+
+@dataclass
+class PayConfig:
+    retries: int = 3
+    timeout: timedelta = timedelta(seconds=30)
+    currency: str = "USD"
+
+
+Pay = vuka.config.section("pay", PayConfig)
+
+
+@vuka.live("/checkout")
+class Checkout(vuka.Live):
+    def pay(self, pay: PayConfig):          # injected, as any service
+        for _ in range(pay.retries): ...
+```
+
+`Pay.get()` is the table anywhere a handler, provider, endpoint or guard
+runs; a parameter annotated `PayConfig` gets it injected (a singleton, so
+a provider building a client from it builds it once). One key reads with
+`vuka.config.get("pay.retries", 3)`, converted to the default's type (or
+`type=`).
+
+**Where a value comes from.** Each key resolves on its own, the first
+layer that sets it winning:
+
+| layer | where |
+|---|---|
+| env | the key's variable: `pay.retries` is `PAY_RETRIES`, `server.addr` is `SERVER_ADDR` |
+| env file | the files a top-level `dotenv = [".env", "!secrets.env"]` names (`!`: must exist), never over the real environment |
+| `--config` | the file `python app.py --config ops.toml` (or `VUKA_CONFIG`) names |
+| project | `vuka.toml` beside the script |
+| default | the dataclass's default (`get`'s argument) |
+
+`${VAR}` and `${VAR:-default}` in a file's strings expand at startup. The
+engine resolves the layers — the SDK declares the tables in the manifest
+and takes the values from the engine's `ready` reply — so the rules and
+the errors are the Go app's own: a key of `[pay]` no field takes, or a
+value that doesn't convert, stops the app at startup naming the file and
+line (or the variable), never the value:
+
+```text
+vuka: the engine refused the app (ready_failed): /srv/shop/vuka.toml:7: unknown key retrys in [pay]: did you mean retries? its keys are currency, retries, timeout (declared by Section at pages/checkout.vuka.html:12)
+```
+
+Values are there once `vuka.run()` has started the engine, not at import:
+read them in handlers and providers. `--config`, `--config=file` and
+`--config-dump` are taken out of `sys.argv` when `vuka` is imported, so the
+script's own argument parser never sees them.
+
+**Fields** are `str`, `int`, `float`, `bool`, `timedelta` (`"30s"`, `"1h30m"`
+in the file; a number of seconds from the engine), `Any`, or a `list` or
+`dict[str, …]` of those; a field that is a dataclass is a sub-table
+(`[pay.smtp]`), and `field(metadata={"toml": "key"})` names a field's key.
+
+**`python app.py --config-dump`** prints every key, its value (a secret's
+masked), the layer and where, then exits:
+
+```text
+# embedded: /srv/shop/vuka.toml
+KEY             VALUE   LAYER     FROM
+pay.currency    "TZS"   env       PAY_CURRENCY
+pay.retries     5       embedded  /srv/shop/vuka.toml:6
+pay.timeout     "30s"   default   [pay] at pages/checkout.vuka.html:12
+```
+
+(The project's file is the layer the dump calls `embedded`, as a Go app's
+module file is under `vuka run`.)
+
+**`[server]`** is the SDK's own table, the documented home of the settings
+the `VUKA_*` variables set: `addr` (where the engine listens) and `workers`
+(the worker threads). `vuka.run(addr=, workers=)` and `VUKA_ADDR` /
+`VUKA_WORKERS` still win over it; a platform's `$PORT` wins over a file's
+`addr`, not over `SERVER_ADDR`. Development stays a switch of the real
+environment (`--dev`, `VUKA_DEV`), never a file's: a `vuka.toml` deployed
+with the app can't turn development on.
+
+**The `vuka` command** reads the same file: `vuka fmt` (and the editor)
+lays out the pages by `[fmt]` (`width`, `tailwind`), and the editor
+completes the file's keys from the schema on its first line. `[db]` is the
+Go build's (the orm's dialects and migrations): a Python app opens its
+database itself, and the engine refuses the table.
+
+**In the dev loop** a save of `vuka.toml` (or of the `--config` file)
+restarts the engine, which resolves the settings again; the services are
+built afresh from the new values. Settings that don't resolve print their
+error, and the running build keeps serving.
+
+## Template variables
+
+A context processor computes values every page, layout and component
+reads by name, with no field passing them down — the site's title in a
+layout, the visitor's cart:
+
+```python
+@dataclasses.dataclass
+class Site:
+    title: str
+    year: int
+
+@vuka.context_processor
+def site() -> Site:
+    return Site("Shop", 2026)
+
+@vuka.context_processor("cart")
+def cart_of(ctx: vuka.Context, carts: Carts) -> dict:
+    return {"count": carts.count_for(ctx)}
+```
+
+```html
+<header>{site.title} <span>{cart.count}</span></header>
+```
+
+The variable is the function's name, or the decorator's. A processor takes
+what a handler takes — provided services and `vuka.Context` — and may be an
+`async def`. It returns a dataclass or a `TypedDict`, whose fields startup
+checks every read against (a typo is an error with its file and line and
+the nearest field), or a `dict`, whose members aren't checked; a page's
+field named like a variable wins the read. The engine runs a processor
+only when a render reads its variable, once per request or live event; the
+value never joins the page's state, `mount` or an event. On a live page it
+holds while the page stays on its URL: an event changing what a processor
+computes calls `vuka.refresh("cart")`, and the event's reply shows the new
+value. A processor reading who the visitor is (`ctx.visitor`, `ctx.user`) is
+personal, which keeps the pages reading it from sharing broadcast renders;
+`@vuka.context_processor(personal=True)` says so outright.
+
+The engine gives built-ins with no processor: `request` (`path`, `query` —
+each parameter's first value — and `params`), `csrfToken`, and `page`
+(`title` — `@vuka.live(title="…")`, else the app's name — `component` and
+`route`). A processor can't take one of their names. An app with
+processors declares the `context` cap in `ready`.
+
+## The ui kit
+
+The vuka ui kit's components — `<ui.Button>`, `<ui.Card>`, `<ui.Badge>`,
+`<ui.Input>`, `<ui.Modal>`, `<ui.DataTable>` and the rest of
+[the kit](https://vuka-lang.github.io/ui/components#kit) — render on a
+Python page as they do on a Go page: the engine runs the kit's own Go
+components, and their HTML is a Go page's byte for byte. There is nothing
+to install or import; the stylesheet is linked for you.
+
+```html
+<!-- examples/kit/pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+PEOPLE = [{"id": i, "name": f"Person {i}", "role": ("admin", "editor", "viewer")[i % 3]} for i in range(1, 13)]
+SIZE = 5
+
+
+def page_of(n: int) -> dict:
+    return {"items": PEOPLE[(n - 1) * SIZE : n * SIZE], "total": len(PEOPLE), "page": n, "size": SIZE}
+
+
+@vuka.live("/")
+class Team(vuka.Live):
+    editing: bool = False
+    saved: int = 0
+    page: dict = page_of(1)
+
+    def edit(self):
+        self.editing = True
+
+    def close(self):
+        self.editing = False
+
+    def save(self):
+        self.saved += 1
+        self.editing = False
+
+    def go_to(self, n: int):
+        self.page = page_of(n)
+</script>
+
+<main>
+  <ui.Card>
+    <slot:title>Team</slot:title>
+    <slot:header><ui.Badge variant="info">{saved} saved</ui.Badge></slot:header>
+    <ui.DataTable page={page} onPage={go_to}>
+      <slot:column header="Name" let={p}>{p.name}</slot:column>
+      <slot:column header="Role" let={p}><ui.Badge soft>{p.role}</ui.Badge></slot:column>
+    </ui.DataTable>
+    <ui.Button id="edit" variant="primary" on={edit}>Edit team</ui.Button>
+  </ui.Card>
+  <ui.Modal ref="edit" title="Edit team" open={editing} onClose={close}>
+    <ui.Input name="name" label="Team name" value="Core"/>
+    <slot:footer>
+      <ui.Button variant="primary" on={save}>Save</ui.Button>
+    </slot:footer>
+  </ui.Modal>
+</main>
+```
+
+- **Props** are the attributes the Go docs list, set from the state or a
+  literal: `variant="primary"` (or `variant={ui.Primary}`), `open={editing}`,
+  a bare `soft` for true. A prop the component doesn't have, a variant it
+  has no constant for, or a string for a bool is a compile error at
+  startup, with the nearest name.
+- **Callbacks** — `on`, `onClose`, `onPage`, `onSearch`, `onSort` — take
+  one of the page's methods: `onClose={close}`, or with arguments
+  `on={remove(row.id)}`. The component calls it and your method runs,
+  given what the component passes (`onPage` the page number, which the
+  `n: int` annotation converts). A method the page doesn't have is a
+  startup error.
+- **Slots** fill the component's markup props: `<slot:title>`,
+  `<slot:footer>`, and one `<slot:column let={p}>` per table column, `p`
+  each row.
+- **What the kit does on its own** never calls Python: opening and closing
+  by `ref`, the modal's Escape and backdrop, a table paging its own `rows`
+  from the URL.
+- `ui.DataTable`'s `page` is a dict of `items`, `total`, `page` and `size`;
+  the pager's counts are worked out for you.
+
+A component of your own named `ui.X` (a `components/ui/button.vuka.html`)
+wins over the kit's. `vuka ir -kit` prints every component's props.
 
 ## Titles and the document head
 
@@ -446,8 +1022,9 @@ applied — `self.navigate(url, replace=False)` to another page,
 `self.patch(url)` to another URL of its own route — and
 `self.push_event(name, detail)` fires a `CustomEvent` the window hears.
 An event handler's return value is its result, what a push's Success
-reads. A URL a script mustn't load (`javascript:`, `data:`…) fails the
-call. They need an engine taking the `push` cap.
+reads. A move to a URL a script mustn't load (`javascript:`, `data:`…)
+is dropped, as a Go handler's redirect to one is (the engine logs it in
+development); the call goes on. They need an engine taking the `push` cap.
 
 ```python
 def save(self, form: dict, notes: Notes):
@@ -461,12 +1038,13 @@ def save(self, form: dict, notes: Notes):
 
 | setting | environment | default |
 |---|---|---|
-| where the engine listens | `VUKA_ADDR` | the engine's: `:$PORT`, else `:8080` |
+| where the engine listens | `VUKA_ADDR`, else `[server] addr` (`SERVER_ADDR`) | the engine's: `:$PORT`, else `:8080` |
 | development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
-| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS` | `min(8, os.cpu_count())` |
+| worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS`, else `[server] workers` (`SERVER_WORKERS`) | `min(8, os.cpu_count())` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
+| the build artifact (see [Deploying](#deploying-python-apppy-build)) | `VUKA_BUILD` | `auto` |
 
 Startup is the compile step: every header runs (each `@vuka.live`
 validating its class), every markup compiles, and the markup is checked
@@ -495,7 +1073,7 @@ the CLI writes in `.vuka/`), and the engine links it from every page's
 ```
 
 A stylesheet importing `tailwindcss` is compiled by the Tailwind CLI, as
-a Go app's is: the classes the pages, the layouts and the project's
+a Go app's is: the classes the pages, the layouts, the components and the project's
 Python files use are built (hidden folders, virtualenvs, `node_modules`
 and `__pycache__` are left out). The vuka CLI finds Tailwind where it
 does for a Go app: `tailwindcss` on `PATH` (`brew install tailwindcss`,
@@ -512,6 +1090,150 @@ the stylesheet (or a `.css` beside it, or in `styles/`), a page, a layout
 or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
+
+### Deploying: `python app.py build`
+
+`python app.py build` compiles the app ahead of time, so the server it
+is deployed to needs neither the compiler nor Tailwind:
+
+```console
+$ python app.py build
+vuka: built counter into .vuka/build (d912c691d546)
+```
+
+The script runs up to `vuka.run()` as it does to serve (so the guards,
+providers and endpoints it imports register), then every page and layout
+compiles and the stylesheet builds, minified, into `.vuka/build/`:
+
+| file | what it holds |
+|---|---|
+| `manifest.json` | the app's manifest, as the engine takes it |
+| `app.css` | the built stylesheet, when the app has one |
+| `build.json` | the build's hash, a digest of each input, the SDK and compiler versions, and each markup's compiled form |
+
+The hash covers every `.vuka.html`, `.py` and `.css` file of the app's
+folder (pages, layouts, components, error pages, modules, stylesheets),
+`vuka.toml`, the files of `islands/` when there is one, the SDK's version
+and the compiler the wheel bundles. Hidden folders, virtualenvs,
+`node_modules` and `__pycache__` are left out, as `.vuka/` itself is. The
+folder is written whole and swapped in, so a failed build leaves the last
+one in place, and `.vuka/` is git-ignored.
+
+Outside development, `vuka.run()` hashes the same inputs. When they match
+the artifact, the pages come from it and its stylesheet is linked: `VUKA_BIN`
+isn't looked up. The pages' Python still runs as it always does and every
+startup check (events, fields, layouts, guards, providers) runs against
+the artifact. Development never reads the artifact.
+
+| `VUKA_BUILD` | the artifact is |
+|---|---|
+| `auto` (default) | used when fresh; when stale, a warning names what changed and the app compiles as without one; when missing, the app compiles |
+| `required` | used when fresh; missing or stale, `vuka.run()` exits with status 1 |
+| `off` | ignored |
+
+A deployment builds in its image (or CI) and sets `VUKA_BUILD=required`,
+so an image whose sources drifted from its artifact fails at startup
+instead of serving pages it didn't build:
+
+```dockerfile
+RUN python app.py build
+ENV VUKA_BUILD=required
+CMD ["python", "app.py"]
+```
+
+### Islands: browser components
+
+An island is a browser component placed in a page: the engine renders
+where it goes, and the browser mounts it there — a chart, a date picker,
+anything that needs JavaScript in the page. Islands live in `islands/`
+beside `pages/`, one file each, named by the file: `islands/Counter.ts`
+is `<Counter/>` in a page's markup. A `.ts`/`.js` module exporting
+`mount(el, props, ctx)` needs nothing installed; React (`.tsx`/`.jsx`),
+Vue (`.vue`) and Svelte (`.svelte`) components work too, with their
+packages in the app's `node_modules` (Vue and Svelte need Node, as for a
+Go app).
+
+```ts
+// islands/Counter.ts
+interface Props {
+  count: number
+  label: string
+  onPick?: (choice: { day: string; count: number }) => void
+}
+
+export function mount(el: HTMLElement, props: Props) {
+  let current = props
+  const button = document.createElement("button")
+  const show = () => { button.textContent = `${current.label}: ${current.count}` }
+  button.addEventListener("click", () => current.onPick?.({ day: "mon", count: current.count }))
+  el.replaceChildren(button)
+  show()
+  return {
+    update(next: Props) { current = next; show() },  // new props, no remount
+    unmount() {},
+  }
+}
+```
+
+```html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Board(vuka.Live):
+    count: int = 1
+    picked: str = ""
+
+    def inc(self):
+        self.count += 1
+
+    def pick(self, choice: dict):
+        self.picked = f"picked {choice['day']} at {choice['count']}"
+</script>
+
+<main>
+  <ui.Island>
+    <ui.Template fallback><p>Loading the counter…</p></ui.Template>
+    <Counter count={count} label="Clicks" onPick={pick} client:load />
+  </ui.Island>
+  <p>{picked}</p>
+  <button onClick={inc}>+1 from the server</button>
+</main>
+```
+
+The tag is the one a Go page writes for an imported component:
+
+- **Props** are attributes: a state path (`count={count}`), read when the
+  page renders, or a literal (`label="Clicks"`). They are checked at
+  startup against the props the component declares in its own types — a
+  prop it doesn't have, or a literal of the wrong type, is a compile error
+  with its `file:line` and a did-you-mean.
+- **Live props**: when an event or a broadcast changes the state, the
+  page's patch carries the island's new props and the mounted component
+  gets them through `update`, keeping its own state — it is never
+  remounted. `once` keeps the first render's props.
+- **Function props** (`onPick={pick}`, a Vue `defineEmits` too) name a
+  method of the page: calling the function in the browser runs it, with
+  the call's first argument as its one argument.
+- **Strategies**: `client:load`, `client:idle`, `client:visible` (the
+  default; `client:visible={"200px"}` widens it), `client:media={"(max-width:
+  600px)"}`, `client:only`. Content between the tags is the component's
+  own children; `<ui.Island>` with a `<ui.Template fallback>` adds what
+  shows until it mounts.
+
+The SDK builds the folder with the vuka CLI's `vuka islands` — the
+build `vuka build` and `vuka run` give a Go app's islands — into
+`.vuka/islands` (git-ignored), and the manifest's `islands` names it; the
+engine serves the chunks as a Go app's (outside development by their
+content's name, cached for good). The build runs once at startup
+(minified outside development; a failure exits with status 1). In
+development the dev loop builds it again when a file of `islands/`
+changes and checks every page against it anew; the engine follows the
+built folder without restarting, and the next load of a page mounts the
+new build. The CLI also writes `vuka-island.d.ts`, the types of the
+`vuka:island` helper module, beside the script.
 
 ### Development: the dev loop
 
@@ -545,8 +1267,8 @@ development. Piped (or `TERM=dumb`), every line is plain and sequential —
 `vuka: serving counter on http://localhost:8080 (2 pages)` and the
 engine's lines as it wrote them. `NO_COLOR` turns colour off.
 
-**What is watched**: every `pages/**/*.vuka.html`, and every project
-module the app has imported — a module whose file is in the script's
+**What is watched**: every `pages/**/*.vuka.html`, every file of
+`islands/`, and every project module the app has imported — a module whose file is in the script's
 folder (installed packages, `site-packages` and hidden folders such as
 `.venv` excluded). The watcher polls modification times and sizes every
 0.25s (stdlib only, no dependency) and rebuilds once the files have been
@@ -559,6 +1281,7 @@ calm for 0.1s, so an editor's multi-write save is one rebuild.
 | a page | that page's header runs again and its markup recompiles; the other pages are kept as compiled; the manifest is rebuilt |
 | a project module | every project module is dropped from `sys.modules`, every page loads afresh (so the headers import the new code) |
 | the script (`app.py`) | the same check, then the process starts again (`os.execv`, same pid and terminal) |
+| an island (a file of `islands/`) | the islands build again (`vuka islands`), every page is checked against them again; the engine serves the new build without a restart |
 
 A rebuild that fails — a Python error in a header or module, a template
 error, a markup/class mismatch — prints its error with `file:line` (red on
@@ -679,6 +1402,102 @@ class Weather(vuka.Live):
 - Reserved: `vuka.spawn(coro)`, for a coroutine that outlives its call,
   is not in this version.
 
+## Streams and presence
+
+### Streams
+
+A list that grows while the page is open — a chat, a log, a feed — is a
+`vuka.Stream`: the engine sends its rows to the page and forgets them, so
+each event's reply carries the rows that changed, never the list, and the
+page costs the server the same with ten rows or ten thousand.
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live("/feed")
+class Feed(vuka.Live):
+    count: int = 0
+    messages: vuka.Stream[dict]          # rows keyed by "id"
+
+    def mount(self):
+        self.messages.insert(*load_recent())
+        self.count = 50
+
+    def post(self, form: dict):
+        row = save(form["text"])
+        self.count += 1
+        self.messages.insert(row)        # the reply carries this row alone
+
+    def remove(self, id: int):
+        self.count -= 1
+        self.messages.delete(id)         # …and this key alone
+</script>
+
+<ul class="log">
+  for _, m := range messages.Rows() {
+    <li key={m.id}>{m.text} <button onClick={remove(m.id)}>x</button></li>
+  }
+</ul>
+```
+
+In a handler the field queues operations, which apply in order:
+`insert(*rows)` (at the end; a row whose key the page shows is updated in
+place), `prepend(*rows)`, `insert_at(i, *rows)`, `delete(*keys)` (a key,
+or a row standing for its key), `reset(*rows)` (replace every row) and
+`limit(n, trim=None)`. A row is a dict or a dataclass with the stream's
+key. `vuka.Stream(key="uid", limit=200, trim="end")[Row]` sets the key
+path, the most rows the page keeps and the end the limit trims.
+
+The rows aren't the server's, so a handler can't read or count them: keep
+a count in a field beside the stream. The container is the loop over
+`messages.Rows()`, all its element holds, each row one element with a
+`key`; the compiler reports anything else (E0353, E0354, E0355), as it
+does for Go pages.
+
+### Presence
+
+A page joins a topic's members with `self.track(topic, key, **meta)` and
+leaves with `self.untrack(topic)`, or when it closes. A `vuka.Presence`
+field lists a topic's members, `[{"key": …, "metas": [meta, …]}, …]` by key
+(a meta per page tracking under it), filled by the engine as the page
+renders:
+
+```html
+<script lang="python">
+import vuka
+
+
+@vuka.live("/rooms/{room}", subscribe="room:{room}")
+class Room(vuka.Live):
+    room: vuka.Url[str] = "lobby"
+    user: vuka.Url[str] = ""
+    topic: str = ""
+    online: vuka.Presence(field="topic")   # or vuka.Presence("lobby")
+
+    def mount(self):
+        self.topic = f"room:{self.room}"
+        self.track(self.topic, self.user, name=self.user.title())
+
+    def presence_diff(self, topic, joins, leaves):
+        ...                                   # optional: who came and went
+</script>
+
+<ul class="online">
+  for _, p := range online {
+    <li key={p.key}>{p.key}</li>
+  }
+</ul>
+```
+
+Every page showing the list renders again when someone joins or leaves. A
+page subscribed to the topic also gets `presence_diff(self, topic, joins,
+leaves)`, each a dict of key → `{"metas": […]}`. The list is the engine
+process's: with several engines behind a relay, each lists the pages it
+serves, while the diffs reach every one. Handlers see the presence field
+as an empty list; it is the engine's, never state.
+
 ## v0 limits
 
 - **No computed broadcast key.** A `key(self)` method is a startup error:
@@ -688,15 +1507,24 @@ class Weather(vuka.Live):
   neither the update call nor resubscribing: a URL change of the same
   route remounts the page, subscriptions are those of its mount, and
   `self.subscribe` outside `mount` is ignored with a warning.
+- **A handler can't read a signal.** `vuka.State[T]` fields are the
+  browser's; reading `self.<signal>` in a handler raises at the call (a
+  startup check would have to read the handler's body). `vuka.Prop[T]` is
+  reserved for embedded components.
+
 - **No browser signals yet.** `vuka.State[T]` waits for milestone 2
   engine support (the manifest's "signal" kind); using it, or importing
   it, is a startup error saying so. `vuka.Prop[T]` is reserved for
   embedded components.
+- **Islands read no browser signals yet.** A `vuka.State[T]` prop (an
+  island reading and writing page state in the browser, Go's state props)
+  waits for browser signals; props are the page's server state, one way,
+  and function props call the page.
 - One routed live component per page.
 - The template language for host pages is the IR v0 subset: state paths
   and literals in holes, `if`/`else`, `for _, it := range items` loops,
-  event bindings and form submits. The compiler names any construct
-  outside it.
+  event bindings, form submits, JS command chains and signals. The
+  compiler names any construct outside it.
 
 ## The example
 
@@ -713,11 +1541,18 @@ vuka: serving counter on http://localhost:8080 (2 pages)
 
 `FEED_TICK=0` turns the ticker off; `VUKA_DEV=1` turns on development.
 
+[`examples/islands`](examples/islands) is the island above: a page placing
+`islands/Counter.ts`, whose count is the page's state and whose clicks
+call the page's `pick`.
+
 [`examples/shop`](examples/shop) has layouts and guards: a `default`
 layout (the title, and a footer reading the page's count) around a
 `panel` layout around the home page, and an account page behind
 `signed_in` and `owner` (`/accounts/7?user=ann` passes, `/accounts/7`
-redirects to `/login`, `/accounts/8?user=ann` is refused).
+redirects to `/login` flashing "Sign in first", `/accounts/8?user=ann`
+is refused with `errors/default.vuka.html`, an unknown path gets
+`errors/404.vuka.html`), a `save` button flashing "Saved", and
+`POST /orders` (`orders.py`) flashing "Order placed" on its 303 back to `/`.
 
 ## Tests
 
@@ -736,6 +1571,9 @@ platform wheel, and is skipped otherwise.
 `tests/test_e2e_layouts.py` does the same with `examples/shop`: layouts
 around its pages, guards passing, redirecting and refusing, over HTTP
 and a live navigation.
+`tests/test_e2e_templates.py` serves an app with a component in a loop
+with children, clicks an event bound inside it, and edits it under
+`--dev`.
 `tests/test_dev_e2e.py` runs a copy of the example with `--dev`, edits a
 page (the new markup is served, a page rendered before the restart rejoins
 the new engine), breaks it (the error is printed, the last good page keeps
@@ -744,6 +1582,21 @@ serving), fixes it and edits a module it imports.
 the page links the built stylesheet and serves it (plain CSS, and
 Tailwind when `tailwindcss` is on `PATH`), and `--dev` swaps an edited one
 in.
+`tests/test_build_e2e.py` builds copies of both examples with
+`python app.py build` and serves them from the artifact with `VUKA_BIN`
+pointing nowhere, then edits a page: refused with `VUKA_BUILD=required`,
+compiled with a warning otherwise.
+
+`tests/test_config_e2e.py` serves an app reading `vuka.toml`: a section's
+values through the layers in a handler (injected and by its handle) and a
+key by `vuka.config.get`, a typo stopping it at startup with the engine's
+message, `--config-dump`, and `--dev` picking up an edited `vuka.toml`.
+
+`tests/test_islands_e2e.py` serves a copy of `examples/islands`: the
+island's host element and its built chunk, a page event patching its
+props, its function prop calling the page, a `--dev` rebuild served by
+the running engine, a page checked against an edited island, and a
+broken island failing startup.
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
@@ -826,6 +1679,7 @@ gets the protocol's `stop`.
 | `submit(fields, handler=None)` | a form submit (`{"name": value}` or a list of values); without `handler`, the page's one form with a submit binding |
 | `event(handler, *args, event="click", form=None)` | any event; `handler` is the method's name, or a whole `"c1:add"` target |
 | `patch(url)` | another URL of the page's route, the page kept (its `update`) |
+| `upload(field, data, *, name=None, content_type=…)` | a file sent to an upload field, as a browser's form sends it: `data` is bytes or a path; returns the engine's answer with its `status` (`{"status": 200, "ref", "name", "size"}`, or `{"status": 413, "error": "max"}`) |
 | `expect(text, timeout=5)`, `expect_not(text, …)` | wait until `text` is (or isn't) in the page, as patches arrive |
 | `html`, `messages`, `instance` | the page's current HTML, every message the engine sent, its live instance id |
 
