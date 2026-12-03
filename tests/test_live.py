@@ -301,10 +301,10 @@ def test_dump_checks_kinds():
     # the default list is copied per instance
     assert spec.new({}, "event").items == []
     inst.s = 5
-    with pytest.raises(TypeError, match=r"D.s is a string field, but holds int 5"):
+    with pytest.raises(vuka.UserError, match=r"D.s is a string field, but holds int 5"):
         spec.dump(inst)
     inst.s, inst.items = "", [object()]
-    with pytest.raises(TypeError, match=r"D.items\[0\] holds object"):
+    with pytest.raises(vuka.UserError, match=r"D.items\[0\] holds object"):
         spec.dump(inst)
 
 

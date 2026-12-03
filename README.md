@@ -14,7 +14,7 @@ validation; it serves cached pages, static responses, signal updates
 and JS chains without calling Python at all. What reaches your process
 is the part only your app can answer: `mount`, an event, a broadcast
 message. The split shows up directly in the numbers
-([bench/BENCH.md](bench/BENCH.md)): a cached page serves **45,815
+([bench/BENCH.md](https://github.com/vuka-lang/python/blob/main/bench/BENCH.md)): a cached page serves **45,815
 requests/s — 86% of the same page written in Go** — because a cached
 GET never leaves the engine, and your state is safe in the engine's
 memory whatever happens to the Python process. Plain Python, engine
@@ -71,19 +71,23 @@ vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
 the whole setup:
 
 ```console
-$ pip install vuka                              # once published to PyPI
-$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+$ pip install vuka
 ```
 
-There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
-and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
-installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
-SDK reaches the engine over a unix socket, which CPython doesn't offer on
-Windows.
+**Platform notes.**
 
-Without a platform wheel (a source checkout, `pip install -e .`, another
-platform), `go install` both binaries; the SDK finds them on `PATH`, else
-in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+- Wheels: macOS (arm64, x86_64; macOS 12 or newer), Linux (x86_64,
+  arm64; glibc and musl) and Windows (amd64). Python 3.11 or newer.
+- **Windows:** the wheel installs and compiles pages, but `vuka.run()`
+  doesn't serve there yet: the SDK reaches the engine over a unix socket,
+  which CPython doesn't offer on Windows.
+- **Anywhere else** pip installs the sdist, which carries no binaries:
+  `vuka.run()` then stops with a message naming the wheels and the
+  `go install` commands below.
+
+Without a platform wheel (the sdist, a source checkout, `pip install -e .`,
+another platform), `go install` both binaries; the SDK finds them on
+`PATH`, else in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
 
 ```console
 $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
@@ -142,6 +146,7 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 @vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
 def sweep(sessions: Sessions): ...
 
+signup: vuka.Form[Signup]          # a form: a dataclass of vuka.field(...)s (see Forms)
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
@@ -1026,6 +1031,28 @@ def orders(): ...
   `Retry-After` by the engine; `vuka.login_wait` asks first and returns a
   `vuka.Throttled(retry_after, message)` or `None`.
 
+Markup reads the signed-in visitor with no code of the app's: `ctx` is a
+built-in of every page, layout and component, filled by the engine from
+the user it already holds (no call to the app):
+
+```html
+if ctx.user {
+  <a href="/account">{ctx.user.name}</a>
+  if ctx.can("orders.read") {
+    <a href="/orders">Orders</a>
+  }
+} else {
+  <a href="/login">Sign in</a>
+}
+```
+
+`ctx.user` is the loader's record (its fields as the dataclass or dict
+has them), `None` for an anonymous visitor; `ctx.can("perm")` matches the
+user's perms as the gates do (`orders.*`, `*`). A page reading `ctx` is
+the visitor's own: it shares no broadcast render, and a cached page
+(`vuka.Cache`) is kept per visitor. `ctx` is reserved: a field or a
+processor named `ctx` is a startup error (E0394).
+
 `vuka.testing`: `app.as_user("7")` signs the test's client in as user 7
 (the loader loads it), `app.sign_out()` signs it out.
 
@@ -1580,9 +1607,10 @@ personal, which keeps the pages reading it from sharing broadcast renders;
 `@vuka.context_processor(personal=True)` says so outright.
 
 The engine gives built-ins with no processor: `request` (`path`, `query` —
-each parameter's first value — and `params`), `csrfToken`, and `page`
+each parameter's first value — and `params`), `csrfToken`, `page`
 (`title` — `@vuka.live(title="…")`, else the app's name — `component` and
-`route`). A processor can't take one of their names. An app with
+`route`) and `ctx`, the signed-in visitor (see Users and sign-in). A
+processor can't take one of their names. An app with
 processors declares the `context` cap in `ready`.
 
 ## The ui kit
@@ -1710,6 +1738,71 @@ def save(self, form: dict, notes: Notes):
     note = notes.add(form["text"])
     self.navigate(f"/notes/{note.id}")
 ```
+
+## Forms
+
+A form is a dataclass. A page holds it as a `vuka.Form[T]` field and
+renders it with `<ui.Form for={…}>`; the engine keeps it as a Go page's
+form is kept — binding what the visitor sends, checking the declared rules
+with Go's messages as the visitor goes, keeping what was typed, the error
+summary, the dirty state — and runs the submit handler only once every rule
+passed, with the checked values as a `T`:
+
+```python
+@dataclass
+class Signup:
+    name: str = vuka.field(label="Full name", validate="max=80")
+    email: str = vuka.field(widget="email", validate="email")
+    plan: str = vuka.field(widget="radio", choices=[("free", "Free"), ("pro", "Pro")])
+    country: str = vuka.field(choices={"tz": "Tanzania", "ke": "Kenya"})
+    city: str = vuka.field(depends="country")
+    nickname: str | None = vuka.field(help="What we call you")
+    agree: bool = vuka.field(label="I accept the terms", validate="required",
+                             msg={"required": "Accept the terms to continue"})
+
+    def city_choices(self):            # the city's choices, from the form's values
+        return CITIES.get(self.country, [])
+
+@vuka.live("/join")
+class Join(vuka.Live):
+    signup: vuka.Form[Signup]
+
+    def mount(self):
+        self.signup.load(current_user_profile())   # optional: a record to edit
+
+    def save(self, form: Signup, users: Users):
+        if users.exists(form.email):
+            raise vuka.Invalid(email="That email address is already registered")
+        users.create(form)
+```
+
+```html
+<ui.Form for={signup} onSubmit={save} submitLabel="Join"/>
+```
+
+- **What is required follows the type**: a plain `str`, `int` or `float`
+  must be filled, `T | None` may stay empty (and is `None`), a `bool` is a
+  checkbox (unticked is `False`; `validate="required"` makes it a must),
+  `list[str]` a checkbox per choice. `validate` takes the Go form's rules
+  (`required`, `min=n`, `max=n`, `len=n`, `email`, `oneof=a b`), `widget`
+  its controls (`textarea`, `radio`, `password`, `email`, `numeric`, …).
+- **The markup** is the form's own when `<ui.Form>` has none: every field
+  and a submit button. Between its tags it is yours, `<ui.Field
+  for={signup.email}/>` being one whole field.
+- **In a handler** `self.signup` is the form: `self.signup.values` (a
+  `Signup`; `self.signup.email` reads and writes it), `dirty`,
+  `changed`, `touched`, `errors`, `valid`, `submitted`, `saved`, and
+  `load(record)` (a dict, a dataclass or an object: the values the form
+  edits and compares with, taken by every control) and `reset()`. The
+  templates read the same: `{signup.values.email}`, `if signup.dirty`.
+- **On success** the form empties, unless the handler loaded or reset it.
+  `vuka.Invalid` answers with errors, shown at their fields and in the
+  summary. Without script, the form posts to its page: 422 with its
+  errors, 303 once the handler succeeded.
+- **Messages** come from the app's catalogue, in the visitor's language:
+  `vuka.configure_forms(messages={"sw": {"validate.required": "Weka
+  {label}", "form.problem": "Kuna tatizo"}})` (beside `mark_required`,
+  `required_attr` and `browser_checks`, a Go app's `ui.Configure`).
 
 ## Field errors
 
@@ -1887,6 +1980,25 @@ or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
 
+### Static files: public/
+
+A `public/` folder beside `pages/` holds the app's static files — images,
+fonts, icons, a `robots.txt`, what the stylesheet's `url()`s name. Its
+files are served at the root, `public/logo.svg` at `/logo.svg`:
+
+```html
+<img src="/logo.svg" alt="Logo" />
+```
+
+The engine serves them as a Go app's static files are served: each with
+its content type and an ETag, revalidated on each use, or cached for good
+(`immutable`) when its name carries a content hash (`logo.3f9a1c2b.svg`);
+a folder is its `index.html`, never a listing; dotfiles (but
+`.well-known/`) and paths leading out of the folder are 404s. A page or an
+endpoint at the same path wins over a file. Each request reads the file
+as it is, so an edited or added file is served at once, in development or
+not: the dev loop watches nothing there and restarts nothing for it.
+
 ### Deploying: `python app.py build`
 
 `python app.py build` compiles the app ahead of time, so the server it
@@ -1936,6 +2048,37 @@ RUN python app.py build
 ENV VUKA_BUILD=required
 CMD ["python", "app.py"]
 ```
+
+### Several replicas
+
+Several copies of the app — each `python app.py` with its engine — can
+serve one hostname behind a load balancer. They share what the engine
+shares between replicas through a Redis every copy names, in `[server]`
+or the environment:
+
+```toml
+[server]
+relay    = "redis://cache.internal:6379/0"   # SERVER_RELAY; rediss:// over TLS
+live_key = "…at least 32 bytes, the same on every replica…"  # SERVER_LIVE_KEY
+replicas = 3                                 # SERVER_REPLICAS
+```
+
+- `vuka.publish` from any replica reaches the subscribed pages of all of
+  them, and drops every replica's cached pages tagged with the topic.
+- `vuka.cache.purge(...)` reaches every replica; each keeps its own
+  cached pages.
+- Presence lists show the members of every replica.
+- A cron's tick runs on one replica.
+- A page one replica rendered can reconnect to another (`live_key`).
+
+Each replica keeps its own live pages, visitors' sessions and sign-ins,
+uploads, and workers: the load balancer keeps a page's socket on the
+replica that accepted it, and should send a visitor to one replica
+(cookie or address affinity), or a sign-in made on one isn't known on
+another. `replicas` above 1 without a `relay`, or a `relay` without a
+`live_key`, stops the app at startup with the engine's message. Setting
+only the environment variables is enough: the app reads `[server]` when
+any of them is set.
 
 ### Islands: browser components
 
@@ -2433,6 +2576,13 @@ island's host element and its built chunk, a page event patching its
 props, its function prop calling the page, a `--dev` rebuild served by
 the running engine, a page checked against an edited island, and a
 broken island failing startup.
+
+`tests/test_public_e2e.py` serves a copy of the example with a `public/`
+folder, with and without `--dev`: `public/logo.svg` at `/logo.svg` with its
+type, ETag and caching, a hashed name immutable, 404s for a missing file, a
+dotfile and a path out of the folder, the page winning at `/`, and an
+edited file served at once.
+
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
@@ -2598,9 +2748,9 @@ bundled binaries, and the job fails if it is skipped. The macOS x86_64
 wheel is cross-compiled on the arm64 runner and tested with an x64 Python
 under Rosetta; the Windows wheel gets the smoke check
 (`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
-artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
-commented trusted-publishing job to enable once a PyPI trusted publisher
-is set up for it.
+artifacts. `.github/workflows/release.yml` calls it on a `v*` tag, builds
+and checks the sdist beside the wheels, and publishes them all to PyPI
+with Trusted Publishing; RELEASING.md is the maintainer's checklist.
 
 ## License
 

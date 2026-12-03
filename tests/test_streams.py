@@ -116,7 +116,7 @@ def test_stream_ops_in_replies(write_page, tmp_path):
         {"op": "limit", "limit": 10, "trim": "start"},
     ]
     assert "messages" not in r["state"]
-    with pytest.raises(ValueError, match="row 0 has no key at id"):
+    with pytest.raises(vuka.UserError, match="row 0 has no key at id"):
         w.event({"component": "Feed", "session": "s", "state": {}, "event": "bad", "args": []})
 
 
@@ -181,7 +181,7 @@ def test_stream_isnt_readable():
     from vuka._fields import StreamBinding, StreamOps
 
     s = StreamOps("messages", StreamBinding())
-    with pytest.raises(TypeError, match="a handler can't read them"):
+    with pytest.raises(vuka.UserError, match="a handler can't read them"):
         list(s)
     s.delete(_Row(3))
     assert s._ops == [{"op": "delete", "keys": [3]}]
