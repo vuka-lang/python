@@ -50,7 +50,7 @@ sqlalchemy = ["SQLAlchemy[asyncio]>=2"]
 
 [project.urls]
 Homepage = "https://github.com/vuka-lang/python"
-Documentation = "https://github.com/vuka-lang/python#readme"
+Documentation = "https://vuka-lang.github.io/python/"
 Source = "https://github.com/vuka-lang/python"
 Issues = "https://github.com/vuka-lang/python/issues"
 Changelog = "https://github.com/vuka-lang/python/blob/main/CHANGELOG.md"

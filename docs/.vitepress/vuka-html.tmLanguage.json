@@ -1,0 +1,36 @@
+{
+  "name": "vuka-html",
+  "scopeName": "text.html.vuka-python",
+  "patterns": [
+    {
+      "begin": "(<)(script)\\b(?=[^>]*\\blang=\"python\")([^>]*)(>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.html" },
+        "2": { "name": "entity.name.tag.html" },
+        "3": { "patterns": [{ "include": "text.html.basic" }] },
+        "4": { "name": "punctuation.definition.tag.end.html" }
+      },
+      "end": "(</)(script)(>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.html" },
+        "2": { "name": "entity.name.tag.html" },
+        "3": { "name": "punctuation.definition.tag.end.html" }
+      },
+      "contentName": "source.python.embedded.vuka",
+      "patterns": [{ "include": "source.python" }]
+    },
+    {
+      "match": "^\\s*(for|if|else|switch|case|default)\\b",
+      "name": "keyword.control.vuka"
+    },
+    {
+      "begin": "\\{",
+      "end": "\\}",
+      "name": "meta.embedded.expression.vuka",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.vuka" } },
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.vuka" } },
+      "patterns": [{ "include": "source.go" }]
+    },
+    { "include": "text.html.basic" }
+  ]
+}

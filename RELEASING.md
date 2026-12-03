@@ -45,7 +45,7 @@ Do these once, before the first release.
 
 1. **Check the pinned binaries.** The wheels bundle the engine and the
    compiler at the versions in `scripts/gopins/go.mod`. Move the pins if
-   the release needs newer ones (README, "Building the wheels"), and let
+   the release needs newer ones (the docs' "Building the wheels from source", docs/guide/deploying.md), and let
    the wheels workflow pass on that pull request.
 
 2. **Set the version and the changelog** in a pull request:
@@ -124,7 +124,7 @@ even after a deletion).
 
 - The Windows wheel installs and compiles pages, but `vuka.run()` doesn't
   serve on Windows: the SDK reaches the engine over a unix socket, which
-  CPython doesn't offer there. The README's "Platform notes" say so; keep
+  CPython doesn't offer there. The README's "Platform notes" (and docs/guide/getting-started.md) say so; keep
   them current.
 - The sdist carries no binaries: installed from it, the SDK needs
   `go install`ed binaries and says so when it finds none.
