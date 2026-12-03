@@ -27,8 +27,11 @@ or raised) refuses the page — ``not_found`` answers 404, ``unauthorized``
 ``Refuse("forbidden")``. Anything else a guard raises is the page's error.
 
 The context is ``{"guard", "component", "route", "url", "params",
-"state", "query"}``: the protocol's guard params, and ``query`` the URL's
-query, each parameter's first value. Parameters after it are bound by
+"state", "query", "visitor"}``, each also an attribute (``ctx.visitor``):
+the protocol's guard params, ``query`` the URL's query, each parameter's
+first value, and ``visitor`` the browser asking (:class:`vuka.Visitor`,
+read-only here) — ``ctx.visitor.get("user_id")`` is how a guard knows who
+signed in. ``ctx.user`` is ``ctx.visitor.user``. Parameters after it are bound by
 name from ``state`` (the URL-bound fields, converted to their kinds),
 then ``params`` (the route's path parameters, as text).
 
@@ -51,6 +54,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import _aio
 from ._errors import HandlerError, VukaError, did_you_mean
+from ._visitor import visitor_of
 
 
 class Redirect(Exception):
@@ -74,6 +78,22 @@ class Refuse(Exception):
         self.message = message
 
 
+class GuardContext(dict[str, Any]):
+    """A guard's context: a dict, its keys also read as attributes (``ctx.visitor``, ``ctx.url``)."""
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(f"a guard's context has no {name!r}") from None
+
+    @property
+    def user(self) -> Any:
+        """The signed-in user, as the ``@vuka.users`` loader returned it; None for anonymous."""
+        v = self.get("visitor")
+        return getattr(v, "user", None)
+
+
 @dataclass
 class GuardSpec:
     name: str
@@ -85,7 +105,8 @@ class GuardSpec:
     def call(self, req: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
         """The guard's answer to the engine's guard call, as its result (an
         ``async def`` guard's on the event loop: a future of it)."""
-        ctx = dict(req)
+        ctx = GuardContext(req)
+        ctx["visitor"] = visitor_of(req, "guard")
         state = req.get("state") or {}
         params = req.get("params") or {}
         query = parse_qs(urlsplit(str(req.get("url") or "")).query, keep_blank_values=True)

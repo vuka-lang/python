@@ -13,8 +13,28 @@ or, for ``update``, always when the page has templates (the engine bound
 the new URL into the state before the call, so the topics the page had
 are not the sent state's).
 
+With an engine taking pushes (``push`` in ready's caps), a reply to
+``event``, ``info`` or ``update`` carries what the handler pushed —
+``navigate``, ``patch`` (``self.navigate``, ``self.patch``) and ``events``
+(``self.push_event``) — and an event's reply its handler's return value as
+``result``, which a push's Success reads.
+
+With an engine taking field errors (``form_errors``), an event handler
+raising or returning :class:`vuka.Invalid` answers ``{"state", "errors"}``:
+the state the engine sent — whatever the handler changed is dropped — and
+the errors by field. Without the cap, or from any other call, it is an
+``invalid`` error of the call.
+
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
+The call's visitor (``ctx.visitor``) rides its Context; what the handler
+wrote of the session is the reply's ``"session"`` (``vuka._visitor``).
+
+A ``load`` call runs a deferred group's loader (``@vuka.loads``) on an
+instance built from the state sent and replies with the whole state; the
+engine takes only the group's fields from it. Loads aren't ordered behind
+their session's calls (``_protocol``): they run beside its events and each
+other, as Go's loaders run on copies of the page.
 
 An ``async def`` handler (endpoint, guard) runs on the event loop
 (``vuka._aio``): the call's synchronous part — the page found, its instance
@@ -26,19 +46,25 @@ thread is free meanwhile.
 from __future__ import annotations
 
 import concurrent.futures
+import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _di, _endpoints
-from ._errors import HandlerError, did_you_mean
+from . import _aio, _context, _crons, _di, _endpoints, _flash
+from ._visitor import with_writes
+from . import _identity
+from ._errors import HandlerError, Invalid, did_you_mean
 from ._guard import GuardSpec
-from ._live import ComponentSpec
+from ._live import ComponentSpec, to_json
 
 #: A call's reply: built, or a future of it (an async handler's, on the event loop).
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
+#: How long one read_upload call may take, in seconds.
+READ_TIMEOUT = 60.0
+
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints")
+CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors")
 
 
 class Worker:
@@ -50,34 +76,65 @@ class Worker:
         container: _di.Container | None = None,
         dev: bool = False,
         guards: dict[str, GuardSpec] | None = None,
+        processors: dict[str, _context.ProcessorSpec] | None = None,
+        form_errors: bool = True,
+        crons: dict[str, _crons.CronSpec] | None = None,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
         self.resubscribe = resubscribe
+        #: whether event replies may carry "errors": the engine listed the cap
+        self.form_errors = form_errors
         #: the services handlers are injected with
         self.container = container if container is not None else _di.Container(_di.Graph.build(components))
         #: vuka.Context.dev
         self.dev = dev
         #: the guards the guard call runs, by name
         self.guards = guards or {}
+        #: whether replies may carry pushes and an event's result: the engine listed the cap
+        self.push = True
+        #: the context processors the context call runs, by variable
+        self.processors = processors or {}
+        #: the engine's connection, which an event's uploaded files are read over
+        self.conn: Any = None
+        #: the crons the cron call runs, by name
+        self.crons = crons or {}
+
+    def read_upload(self, params: dict[str, Any]) -> Any:
+        """The engine's read_upload: a chunk of an event's uploaded file."""
+        if self.conn is None:
+            from ._uploads import UploadError
+
+            raise UploadError("no_engine", "no engine connection to read the file over")
+        return self.conn.call("read_upload", params, timeout=READ_TIMEOUT)
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
             raise HandlerError("bad_params", f"{method}: params must be an object")
         if method == "mount":
-            return self.mount(params)
+            return _flash.run(lambda: self.mount(params))
         if method == "event":
-            return self.event(params)
+            return _flash.run(lambda: self.event(params))
         if method == "info":
-            return self.info(params)
+            return _flash.run(lambda: self.info(params))
         if method == "update":
-            return self.update(params)
+            return _flash.run(lambda: self.update(params))
+        if method == "change":
+            return _flash.run(lambda: self.change(params))
+        if method == "load":
+            return self.load(params)
         if method == "unmount":
             return {}
         if method == "request":
-            return _endpoints.handle(params)
+            return _flash.run(lambda: _endpoints.handle(params))
         if method == "guard":
-            return self.guard(params)
+            return _flash.run(lambda: self.guard(params))
+        if method == "context":
+            return self.context(params)
+        if method == "cron":
+            return self.cron(params)
+        if method == "load_user":
+            return _identity.load_user(params, self.container)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -101,7 +158,7 @@ class Worker:
         inst = spec.new(self._state(params), "mount")
 
         def reply() -> dict[str, Any]:
-            return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
+            return {"state": spec.dump(inst), "subscribe": spec.topics(inst), **spec.extras(inst)}
 
         if spec.has_mount:
             return self._call(spec, inst, spec.method("mount"), "mount", params, reply)
@@ -123,6 +180,23 @@ class Worker:
     def info(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         state = self._state(params)
+        diff = params.get("presence")
+        if diff is not None:
+            # a presence diff on a topic the page subscribes to
+            if not spec.has_presence_diff:
+                return {"state": state}
+            if not isinstance(diff, dict):
+                raise HandlerError("bad_params", "presence must be an object")
+            inst = self._new(spec, state, "info")
+            return self._call(
+                spec,
+                inst,
+                spec.method("presence_diff"),
+                "info",
+                params,
+                lambda: self._result(spec, inst, state),
+                [params.get("topic"), diff.get("joins") or {}, diff.get("leaves") or {}],
+            )
         if not spec.has_info:
             return {"state": state}
         inst = self._new(spec, state, "info")
@@ -148,6 +222,38 @@ class Worker:
             )
         return self._result(spec, inst, None)
 
+    def change(self, params: dict[str, Any]) -> Reply:
+        """A write of bound fields the engine applied: ``on_change(self, changed)``
+        runs on the state with the write in, ``changed`` the fields' names."""
+        spec = self._spec(params)
+        state = self._state(params)
+        changed = params.get("changed") or []
+        if not isinstance(changed, list) or not all(isinstance(c, str) for c in changed):
+            raise HandlerError("bad_params", "changed must be a list of field names")
+        if not spec.has_on_change:
+            return {"state": state}
+        inst = self._new(spec, state, "change")
+        return self._call(
+            spec,
+            inst,
+            spec.method("on_change"),
+            "change",
+            params,
+            lambda: self._result(spec, inst, state),
+            [list(changed)],
+        )
+
+    def load(self, params: dict[str, Any]) -> Reply:
+        """A deferred group loaded: its loader run on the state sent, the whole
+        state replied (the engine takes the group's fields from it)."""
+        spec = self._spec(params)
+        group = params.get("group")
+        if not isinstance(group, str):
+            raise HandlerError("bad_params", "group must be a string")
+        loader = spec.loader(group)
+        inst = self._new(spec, self._state(params), "load")
+        return self._call(spec, inst, loader.func, "load", params, lambda: {"state": spec.dump(inst)})
+
     def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""
         name = params.get("guard")
@@ -157,6 +263,25 @@ class Worker:
         if not isinstance(params.get("state") or {}, dict) or not isinstance(params.get("params") or {}, dict):
             raise HandlerError("bad_params", "guard: state and params must be objects")
         return g.call(params)
+
+    def context(self, params: dict[str, Any]) -> Reply:
+        """A template variable's values: ``{"values": {…}}`` (_context.call)."""
+        name = params.get("name")
+        p = self.processors.get(name) if isinstance(name, str) else None
+        if p is None:
+            raise _context.unknown(name, self.processors)
+        if not isinstance(params.get("params") or {}, dict):
+            raise HandlerError("bad_params", "context: params must be an object")
+        return _context.call(p, self.container, _di.context_of("context", params, dev=self.dev))
+
+    def cron(self, params: dict[str, Any]) -> Reply:
+        """A cron's run: ``{}`` once it returned (_crons.call). A cron runs for no
+        session, so the pool orders it behind no page's calls."""
+        name = params.get("name")
+        c = self.crons.get(name) if isinstance(name, str) else None
+        if c is None:
+            raise _crons.unknown(name, self.crons)
+        return _crons.call(c, self.container, _di.context_of("cron", params, dev=self.dev), _crons.tick_of(params))
 
     def _call(
         self,
@@ -172,17 +297,71 @@ class Worker:
         """Run a handler — wire ``args`` in order, services and the call's
         Context injected — then build its ``reply``: here for a plain
         handler, on the event loop for an ``async def`` one (a future)."""
-        ctx = _di.context_of(call, params, event, dev=self.dev)
+        ctx = _di.context_of(call, params, event, dev=self.dev, read=self.read_upload)
         container = self.container
+
+        def refreshed(out: dict[str, Any], names: list[str]) -> dict[str, Any]:
+            # mount's result has no refresh: its render reads every variable afresh
+            if names and call != "mount":
+                out["refresh"] = names
+            return out
+
         if not _aio.is_async(func):
-            container.call(spec, inst, func, ctx, args)
-            return reply()
+            token = _context.begin()
+            try:
+                try:
+                    result = container.call(spec, inst, func, ctx, args)
+                except Invalid as e:
+                    return self._invalid(call, params, e)
+            finally:
+                names = _context.end(token)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
+            inst._vuka_result = result
+            return with_writes(refreshed(reply(), names), ctx.visitor)
 
         async def run() -> dict[str, Any]:
-            await container.acall(spec, inst, func, ctx, args)
-            return reply()
+            token = _context.begin()
+            try:
+                try:
+                    result = await container.acall(spec, inst, func, ctx, args)
+                except Invalid as e:
+                    return self._invalid(call, params, e)
+            finally:
+                names = _context.end(token)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
+            inst._vuka_result = result
+            return with_writes(refreshed(reply(), names), ctx.visitor)
 
         return _aio.submit(run())
+
+    def _invalid(self, call: str, params: dict[str, Any], inv: Invalid) -> dict[str, Any]:
+        """A handler's field errors as its reply: the state the engine sent
+        (the handler's changes dropped) and the errors."""
+        if call != "event":
+            raise HandlerError("invalid", f"vuka.Invalid answers a form's submit, not {call}: {inv.message}")
+        if not self.form_errors:
+            # an engine that can't show them: the call fails with the message
+            raise HandlerError("invalid", inv.message)
+        return {"state": self._state(params), "errors": inv.errors}
+
+    def _pushes(self, spec: ComponentSpec, inst: Any, out: dict[str, Any]) -> None:
+        """What the call pushed, and an event's return value as its result, into the reply ``out``."""
+        pushes = dict(getattr(inst, "_vuka_pushes", None) or {})
+        result = getattr(inst, "_vuka_result", None)
+        if inst._vuka_phase == "event" and result is not None:
+            pushes["result"] = to_json(result, f"{spec.name}'s event's return value")
+        if not pushes:
+            return
+        if not self.push:
+            print(
+                f"vuka: {spec.name}: {', '.join(sorted(pushes))} ignored (the engine doesn't take pushes: "
+                "it didn't list the push cap)",
+                file=sys.stderr,
+            )
+            return
+        out.update(pushes)
 
     def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
         return spec.new(state, phase, resubscribe=self.resubscribe)
@@ -191,7 +370,8 @@ class Worker:
         """A call's reply: the new state, and the topics when they changed
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
-        out: dict[str, Any] = {"state": spec.dump(inst)}
+        out: dict[str, Any] = {"state": spec.dump(inst), **spec.extras(inst)}
+        self._pushes(spec, inst, out)
         if not self.resubscribe:
             return out
         changed = bool(inst._vuka_topics)

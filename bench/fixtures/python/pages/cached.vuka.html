@@ -1,0 +1,25 @@
+<script lang="python">
+import vuka
+
+
+# the counter, its mount kept by the engine's page cache (vuka-lang/web#202)
+@vuka.live(cache=vuka.Cache(ttl="60s"))
+class CachedCounter(vuka.Live):
+    count: int = 0
+    step: vuka.Url[int] = 5
+
+    def add(self, n: int):
+        self.count += n
+
+    def reset(self):
+        self.count = 0
+</script>
+
+<main class="counter">
+  <h1>Counter</h1>
+  <p class="count">{count}</p>
+  <button class="one" onClick={add(1)}>+1</button>
+  <button class="step" onClick={add(step)}>+{step}</button>
+  <button class="reset" onClick={reset}>reset</button>
+  <p><a href="/feed">the feed</a> · <a href="/?step=10">step 10</a></p>
+</main>

@@ -10,7 +10,9 @@ Threads: a reader thread reads frames, completes our pending calls with
 their replies, and hands the engine's requests to a worker pool
 (``_pool``): ``workers`` threads, two calls of one session never running
 at once or out of arrival order, calls of different sessions side by
-side. With one worker every request runs in arrival order, one at a time.
+side. A ``load`` (a deferred group) is ordered behind nothing: it runs
+beside its session's other calls. With one worker every request runs in
+arrival order, one at a time.
 A handler returning a future (an ``async def`` handler, running on the
 event loop: ``_aio``) is answered when the future completes, from the
 thread completing it; its session stays held until then (``_pool.Deferred``),
@@ -149,6 +151,8 @@ class Connection:
         self._pool = Pool(workers)
         self.closed = threading.Event()
         self.close_reason: BaseException | None = None
+        #: the caps the engine's ready reply listed (an engine's end); None before it answered
+        self.engine_caps: list[str] | None = None
         self._reader = threading.Thread(target=self._read_loop, name="vuka-reader", daemon=True)
 
     def start(self) -> Connection:
@@ -159,6 +163,15 @@ class Connection:
     def on_worker_thread(self) -> bool:
         """Whether the caller is one of this connection's workers: running an engine request."""
         return self._pool.on_worker_thread()
+
+    def set_workers(self, n: int) -> None:
+        """Run the engine's calls on ``n`` threads from now on. Only before any
+        call arrived — from the callback of ``ready``'s reply, which runs on
+        the reader thread before it reads the engine's first call."""
+        if n == self._pool.size:
+            return
+        old, self._pool = self._pool, Pool(n).start()
+        old.close()
 
     # -- our requests -----------------------------------------------------
 
@@ -219,7 +232,7 @@ class Connection:
         if fast is not None:
             self._answer(fid, lambda: fast(params))
             return
-        self._pool.submit(session_key(params), lambda: self._work(fid, method, params))
+        self._pool.submit(session_key(params, method), lambda: self._work(fid, method, params))
 
     def _reply(self, frame: dict[str, Any]) -> None:
         with self._plock:

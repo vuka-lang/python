@@ -18,6 +18,10 @@ length of a test::
 
             app.publish("feed", {"id": 1, "text": "hi"})
 
+            app.run_cron("sweep")  # an @vuka.cron, run now by the engine
+            app.as_user("7")  # signed in as user 7 (the app's @vuka.users loads it)
+            assert app.get("/account").status == 200
+
 ``app.get`` renders a page over HTTP; ``app.join`` opens the page's live
 socket, as the browser's runtime does, and keeps the page's HTML current
 as patches arrive. Joining needs the ``websockets`` package
@@ -27,11 +31,17 @@ The page's Python runs in the test's own process, on the worker thread
 ``vuka.run()`` uses, so a test can reach into it: module globals, mocks
 and anything else patched in the test are what the handlers see. The
 engine is a child process, stopped when the app closes.
+
+A test against the app's database wraps its calls in one transaction,
+rolled back at its end, with :func:`db_rollback` (:func:`db_truncate`
+empties the tables where that can't work): see :mod:`vuka.db`.
 """
 
 from __future__ import annotations
 
 import contextlib
+import html
+import http.cookiejar
 import json
 import os
 import re
@@ -48,7 +58,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
-from . import _di, _markup, _run
+from . import _di, _identity, _islands, _markup, _run
+from . import config as _config
 from ._app import load_app
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
@@ -56,14 +67,19 @@ from ._live import to_json
 from ._markup import Element
 from ._protocol import Connection
 from ._worker import CAPS, Worker
+from .db._testing import Rollback, db_rollback, db_truncate
 
 __all__ = [
+    "CronError",
     "Element",
     "EventError",
     "LivePage",
     "Page",
+    "Rollback",
     "TestApp",
     "available",
+    "db_rollback",
+    "db_truncate",
     "start",
 ]
 
@@ -74,6 +90,11 @@ TIMEOUT = 10.0
 TOKEN = re.compile(r'data-vk-token="([^"]+)"')
 #: A live instance's id.
 INSTANCE = re.compile(r'data-vk-id="(c\d+)"')
+
+#: The endpoint a test app signs its client in and out with (TestApp.as_user):
+#: added to the manifest by vuka.testing only, never by vuka.run, as Go's
+#: authtest honours its test identity in test binaries only.
+SIGN_IN_PATH = "/_vuka_testing/sign-in"
 
 
 class EventError(AssertionError):
@@ -87,6 +108,20 @@ class EventError(AssertionError):
         self.target = target
         self.message = message
         self.reply = reply
+
+
+class CronError(AssertionError):
+    """A cron run by :meth:`TestApp.run_cron` failed: it raised, or its previous run is still going.
+
+    ``code`` is the engine's (``cron_failed``, ``cron_running``,
+    ``unknown_cron``), ``message`` what the cron raised as the engine logs it.
+    """
+
+    def __init__(self, name: str, code: str, message: str):
+        super().__init__(f"cron {name}: {message}")
+        self.name = name
+        self.code = code
+        self.message = message
 
 
 # --- binaries -------------------------------------------------------------------
@@ -138,13 +173,17 @@ def event_message(
     event: str = "click",
     args: list[Any] | None = None,
     form: Mapping[str, Any] | None = None,
+    value: str | None = None,
 ) -> dict[str, Any]:
     """An event, as the runtime sends a click or a submit: ``target`` is ``"<instance>:<handler>"``.
 
     A form's fields are lists of strings, as a browser form's are; a
-    single value is wrapped.
+    single value is wrapped. ``value`` is the element's value, as the
+    runtime sends a bound field's write (``"<instance>:vkbind.<field>"``).
     """
     m: dict[str, Any] = {"type": "event", "ref": ref, "target": target, "event": event}
+    if value is not None:
+        m["value"] = value
     if args is not None:
         m["args"] = list(args)
     if form is not None:
@@ -212,6 +251,10 @@ class LivePage(_Document):
     events and the patches broadcasts send it. An event method returns
     once the engine answered it, its patch applied; a broadcast's patch
     arrives when it arrives, so wait for it with :meth:`expect`.
+
+    What a reply pushes the page does as the browser's runtime would: a
+    ``navigate`` or ``patch`` moves it (:attr:`path`, :attr:`title`), and
+    the events it fires are kept in :attr:`pushed` as ``(name, detail)``.
     """
 
     def __init__(self, app: TestApp, path: str, *, timeout: float = TIMEOUT):
@@ -232,8 +275,15 @@ class LivePage(_Document):
         #: every message the engine sent the page, in order
         self.messages: list[dict[str, Any]] = []
         base = app.url("")
+        headers: dict[str, str] = {}
+        cookie = app._cookie_header(path)
+        if cookie:
+            headers["Cookie"] = cookie  # the page's socket carries its cookies, as a browser's does
         self._ws = connect(
-            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1), origin=base, open_timeout=timeout
+            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1),
+            origin=base,
+            open_timeout=timeout,
+            additional_headers=headers,
         ).__enter__()  # closed by close()
         self._send(join_message(1))
         first_msg = json.loads(self._ws.recv(timeout=timeout))
@@ -242,6 +292,10 @@ class LivePage(_Document):
             self._ws.close()
             raise AssertionError(f"join {path}: {first_msg.get('error') or first_msg}")
         self.html: str = first_msg["html"]
+        #: the document's title: the page's, then each navigation's
+        self.title: str | None = _title_of(first.html)
+        #: the events replies fired in the browser, (name, detail), in order
+        self.pushed: list[tuple[str, Any]] = []
         found = INSTANCE.search(self.html)
         #: the page's live instance: an event's target is "<instance>:<handler>"
         self.instance: str = found.group(1) if found else "c0"
@@ -276,7 +330,7 @@ class LivePage(_Document):
                 with self._cond:
                     self.messages.append(m)
                     if m.get("updates"):
-                        self.html = _markup.apply_updates(self.html, m["updates"])
+                        self.html = _updated(self.html, m["updates"])
                     ref = m.get("ref") or 0
                     if ref:
                         self._replies[ref] = m
@@ -330,11 +384,39 @@ class LivePage(_Document):
         reply = self._wait_reply(ref, f"{event} {target}", timeout)
         if reply.get("type") == "error" or reply.get("error"):
             raise EventError(target, str(reply.get("error", "")), reply)
+        self._follow(reply, timeout)
         return reply
+
+    def _follow(self, reply: dict[str, Any], timeout: float) -> None:
+        """Do what the reply pushed, in order: fire its events (kept in
+        :attr:`pushed`), then move the page."""
+        for js in reply.get("js") or []:
+            for op in js.get("ops") or []:
+                if not (isinstance(op, list) and len(op) == 2 and isinstance(op[1], dict)):
+                    continue
+                name, args = op
+                if name == "dispatch" and args.get("bubbles"):
+                    self.pushed.append((args.get("event"), args.get("detail")))
+                elif name == "navigate":
+                    self.navigate(str(args.get("href")), timeout=timeout)
+                elif name == "patch":
+                    self.patch(str(args.get("href")), timeout=timeout)
 
     def click(self, handler: str, *args: Any, timeout: float = TIMEOUT) -> dict[str, Any]:
         """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``."""
         return self.event(handler, *args, event="click", timeout=timeout)
+
+    def type(self, field: str, value: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """Type ``value`` into the input bound to ``field`` (``bind:value={q}``), as the
+        browser sends it once the field's debounce is up: the engine applies the
+        write, and calls ``on_change`` when the page has one."""
+        target = f"{self.instance}:vkbind.{field}"
+        ref = self._next_ref()
+        self._send(event_message(ref, target, "input", value=value))
+        reply = self._wait_reply(ref, f"type into {field}", timeout)
+        if reply.get("type") == "error" or reply.get("error"):
+            raise EventError(target, str(reply.get("error", "")), reply)
+        return reply
 
     def submit(
         self, fields: Mapping[str, Any], handler: str | None = None, *, timeout: float = TIMEOUT
@@ -358,12 +440,87 @@ class LivePage(_Document):
 
     def patch(self, url: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
         """Move the page to another URL of its route (another query, another path parameter), keeping it."""
+        return self._move(url, True, timeout)
+
+    def navigate(self, url: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
+        """Move to another page of the app over the live socket, as an in-app link does."""
+        return self._move(url, False, timeout)
+
+    def _move(self, url: str, patch: bool, timeout: float) -> dict[str, Any]:
+        what = f"{'patch' if patch else 'navigate'} {url}"
         ref = self._next_ref()
-        self._send(navigate_message(ref, url, patch=True))
-        reply = self._wait_reply(ref, f"patch {url}", timeout)
+        self._send(navigate_message(ref, url, patch=patch))
+        reply = self._wait_reply(ref, what, timeout)
         if reply.get("type") == "error" or reply.get("error"):
             raise EventError(url, str(reply.get("error", "")), reply)
+        if reply.get("type") == "redirect":
+            raise AssertionError(f"{what}: the engine answered with a load of {reply.get('url')} (join it: app.join)")
+        self.path = url
+        with self._cond:
+            if found := INSTANCE.search(self.html):
+                self.instance = found.group(1)  # another page's instance, after a navigation
+        if isinstance(reply.get("title"), str) and reply["title"]:
+            self.title = reply["title"]
         return reply
+
+    # -- uploads
+
+    def upload(
+        self,
+        field: str,
+        data: bytes | str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        content_type: str = "application/octet-stream",
+        timeout: float = TIMEOUT,
+    ) -> dict[str, Any]:
+        """Send a file to the upload field ``field``, as a browser's form does.
+
+        ``data`` is the file's bytes, or a path to read them from (its name
+        the file's, unless ``name`` is given). The file goes to the engine's
+        upload route as multipart, with the ticket the field's control
+        rendered. Returns the engine's answer with its ``status``:
+        ``{"status": 200, "ref", "name", "size"}``, or ``{"status": 413,
+        "error": "max"}`` for a file the field refused. The page's patches
+        follow; wait for them with :meth:`expect`.
+        """
+        if not isinstance(data, bytes):
+            path = Path(data)
+            data, name = path.read_bytes(), name or path.name
+        m = re.search(rf'name="_vk_upload\.{re.escape(field)}" value="([^"]*)"', self.html)
+        if m is None:
+            raise AssertionError(f"upload {field}: the page renders no upload control for {field}")
+        ticket = html.unescape(m.group(1))
+        boundary = "vuka-testing-" + os.urandom(8).hex()
+
+        def part(disposition: str, ctype: str | None, body: bytes) -> bytes:
+            head = f"--{boundary}\r\nContent-Disposition: form-data; {disposition}\r\n"
+            if ctype:
+                head += f"Content-Type: {ctype}\r\n"
+            return head.encode() + b"\r\n" + body + b"\r\n"
+
+        filename = (name or "file").replace('"', "%22").replace("\r", "").replace("\n", "")
+        body = (
+            part(f'name="_vk_upload.{field}"', None, ticket.encode())
+            + part(f'name="_vk_file.{field}"; filename="{filename}"', content_type, data)
+            + f"--{boundary}--\r\n".encode()
+        )
+        req = urllib.request.Request(
+            self.app.url("/_vuka/upload"),
+            data=body,
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": self.app.url("")},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read() if e.fp is not None else b"{}"
+        try:
+            answer = json.loads(raw or b"{}")
+        except ValueError:
+            answer = {"body": raw.decode("utf-8", "replace")}
+        return {"status": status, **answer}
 
     # -- waiting
 
@@ -394,6 +551,31 @@ class LivePage(_Document):
         """Close the live socket: the engine unmounts the page."""
         self._ws.close()
         self._reader.join(timeout=5)
+
+
+def _updated(html: str, updates: list[dict[str, Any]]) -> str:
+    """``html`` with a patch's updates applied; an update carrying a whole
+    document (a navigation's: the page it moved to) replaces it."""
+    docs = [
+        u
+        for u in updates
+        if str(u.get("html", "")).lstrip()[:9].lower() in ("<!doctype", "<html>")
+        or str(u.get("html", "")).lstrip().lower().startswith("<html ")
+    ]
+    if docs:
+        html = docs[-1]["html"]
+        updates = [u for u in updates if u not in docs]
+    return _markup.apply_updates(html, updates) if updates else html
+
+
+_TITLE = re.compile(r"<title>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+
+
+def _title_of(html: str) -> str | None:
+    import html as _html
+
+    m = _TITLE.search(html)
+    return _html.unescape(m.group(1)) if m else None
 
 
 def _websockets() -> Any:
@@ -435,6 +617,11 @@ class TestApp:
         self._added_path = False
         self._previous_conn: Connection | None = None
         self._container: _di.Container | None = None
+        #: the cookies the engine set, sent with every request and live socket, as a
+        #: browser keeps them: the visitor's session cookie among them. A test
+        #: becomes a new visitor with ``app.cookies.clear()``.
+        self.cookies = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
 
     def __repr__(self) -> str:
         return f"<TestApp {self.name} {self.base or '(not started)'}>"
@@ -454,13 +641,29 @@ class TestApp:
             sys.path.insert(0, str(self.app_dir))
             self._added_path = True
         try:
-            app = load_app(self.pages_dir, CliCompiler(vuka_bin), self.name)
+            # the islands, as vuka.run builds them in development
+            islands = _islands.Islands.of(self.pages_dir, self.app_dir, vuka_bin, dev=True)
+            if islands is not None:
+                islands.build()
+            app = load_app(
+                self.pages_dir,
+                CliCompiler(vuka_bin, islands=islands.source if islands is not None else None),
+                self.name,
+                islands=islands.manifest() if islands is not None else None,
+                project=self.app_dir,
+            )
             self._tmp = Path(tempfile.mkdtemp(prefix="vkt"))
             sock_path = self._tmp / "host.sock"
             if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
                 shutil.rmtree(self._tmp, ignore_errors=True)
                 self._tmp = Path(tempfile.mkdtemp(prefix="vkt", dir="/tmp"))
                 sock_path = self._tmp / "host.sock"
+            if _identity.loader is not None:
+                # the test sign-in endpoint (as_user): the app's manifest plus it
+                app.manifest = {
+                    **app.manifest,
+                    "endpoints": [*app.manifest.get("endpoints", []), {"method": "POST", "path": SIGN_IN_PATH}],
+                }
             manifest = self._tmp / "manifest.json"
             manifest.write_text(json.dumps(app.manifest), encoding="utf-8")
             self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -474,16 +677,23 @@ class TestApp:
             self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
             sock = self._accept()
             # the app's services, as vuka.run builds them: eager singletons now, torn down at close
-            worker = Worker(app.components, container=_run._container(app), dev=self.dev, guards=app.guards)
+            worker = Worker(
+                app.components,
+                container=_run._container(app),
+                dev=self.dev,
+                guards=app.guards,
+                processors=app.processors,
+                crons=app.crons,
+            )
             self._container = worker.container
-            self._container.start()
             self._conn = Connection(
                 sock,
-                worker.handle,
+                _with_test_sign_in(worker.handle),
                 immediate={"unmount": lambda _p: {}},
                 # a test wants to read what a handler raised: the page gets its text, as in development
                 error_message=lambda e: f"{type(e).__name__}: {e}",
             ).start()
+            worker.conn = self._conn
             try:
                 res = self._conn.call(
                     "ready", {"manifest": app.manifest, "caps": list(CAPS) + app.caps()}, timeout=_run.READY_TIMEOUT
@@ -491,7 +701,13 @@ class TestApp:
             except RemoteError as e:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
+            self._conn.engine_caps = list(caps) if isinstance(caps, list) else []  # vuka.cache.purge reads them
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            worker.form_errors = isinstance(caps, list) and "form_errors" in caps
+            worker.push = isinstance(caps, list) and "push" in caps
+            _config.apply(res.get("config") if isinstance(res, dict) else None)
+            # eager singletons, once the app's settings are resolved (vuka.config)
+            self._container.start()
             addr = res.get("addr") if isinstance(res, dict) else None
             if not isinstance(addr, str) or ":" not in addr:
                 raise VukaError(f"ready: the engine's reply has no addr: {res!r}")
@@ -559,11 +775,47 @@ class TestApp:
         """``GET path``: the page's HTTP render. Any status returns (a 404 is a Page with status 404)."""
         req = urllib.request.Request(self.url(path), headers=dict(headers or {}))
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with self._opener.open(req, timeout=timeout) as r:
                 return Page(path, r.status, dict(r.headers.items()), r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace") if e.fp is not None else ""
             return Page(path, e.code, dict(e.headers.items()), body)
+
+    def _cookie_header(self, path: str) -> str | None:
+        req = urllib.request.Request(self.url(path))
+        self.cookies.add_cookie_header(req)
+        return req.get_header("Cookie")
+
+    def as_user(self, user_id: Any, *, timeout: float = TIMEOUT) -> Self:
+        """Sign this client in as ``user_id``, as a sign-in endpoint would: the engine
+        loads the user with the app's ``@vuka.users`` loader and rotates the session
+        cookie. Returns the app, so a test reads ``app.as_user("7").get("/account")``."""
+        if _identity.loader is None:
+            raise VukaError("vuka.testing: as_user: the app has no @vuka.users loader")
+        self._test_sign({"user": str(user_id)}, timeout)
+        return self
+
+    def sign_out(self, *, timeout: float = TIMEOUT) -> Self:
+        """Sign this client out: its session ends, and a new one begins."""
+        if _identity.loader is None:
+            raise VukaError("vuka.testing: sign_out: the app has no @vuka.users loader")
+        self._test_sign({"sign_out": True}, timeout)
+        return self
+
+    def _test_sign(self, body: dict[str, Any], timeout: float) -> None:
+        req = urllib.request.Request(
+            self.url(SIGN_IN_PATH),
+            data=json.dumps(body).encode(),
+            method="POST",
+            # same-origin, as a browser's form post is (the engine's CSRF check)
+            headers={"Content-Type": "application/json", "Origin": self.url("")},
+        )
+        try:
+            with self._opener.open(req, timeout=timeout) as r:
+                r.read()
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace") if e.fp is not None else ""
+            raise VukaError(f"vuka.testing: signing in: {e.code} {msg}") from None
 
     def join(self, path: str, *, timeout: float = TIMEOUT) -> LivePage:
         """Render ``path`` and join its live socket: a page the test drives with events."""
@@ -582,6 +834,39 @@ class TestApp:
         if self._conn is None:
             raise VukaError("vuka.testing: the app isn't started")
         self._conn.call("publish", {"topic": topic, "data": to_json(data, "publish data")}, timeout=timeout)
+
+    def run_cron(self, name: str, *, timeout: float = TIMEOUT) -> None:
+        """Run the cron ``name`` now and wait for it, as the engine's scheduler runs it at a tick.
+
+        The engine runs it through Go's ``RunCron`` — the ``cron`` call to
+        this process, its toolbar record — and answers once the run is done,
+        so what the cron did is there when this returns: no waiting for a
+        tick. The run's tick is the time it started. A cron that raises
+        raises :class:`CronError` here (its ``message`` the exception's
+        type and text); so does a name the app has no cron for.
+        """
+        if not isinstance(name, str) or not name:
+            raise TypeError(f"run_cron: a cron's name is a non-empty string, not {name!r}")
+        if self._conn is None:
+            raise VukaError("vuka.testing: the app isn't started")
+        try:
+            self._conn.call("run_cron", {"name": name}, timeout=timeout)
+        except RemoteError as e:
+            raise CronError(name, e.code, e.message) from None
+
+
+def _with_test_sign_in(handle: Any) -> Any:
+    """``handle`` answering the test sign-in endpoint (TestApp.as_user) itself."""
+
+    def wrapped(method: str, params: Any) -> Any:
+        if method == "request" and isinstance(params, dict) and params.get("endpoint") == SIGN_IN_PATH:
+            body = (params.get("body") or {}).get("data") or {}
+            if body.get("sign_out"):
+                return {"status": 204, "session": {"sign_out": True}}
+            return {"status": 204, "session": {"sign_in": {"user": str(body.get("user"))}}}
+        return handle(method, params)
+
+    return wrapped
 
 
 def _locate(path: Path) -> tuple[Path, Path]:

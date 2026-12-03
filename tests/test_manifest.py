@@ -98,3 +98,58 @@ def test_path_without_a_field(write_page, tmp_path):
     assert str(e.value).endswith(
         'index.vuka.html:11: the markup reads cont, but cont isn\'t a field of Index (did you mean "count"?)'
     )
+
+
+PANEL = """
+import vuka
+
+@vuka.live()
+class Index(vuka.Live):
+    count: int = 0
+    open: vuka.State[bool] = False
+
+    def inc(self):
+        self.count += 1
+"""
+
+IR_PANEL = {
+    "s": ["<div><button", ">menu</button><nav", "><p>", "</p></nav><button", ">+</button></div>"],
+    "d": [
+        {"t": "js", "on": "click", "ops": [["state_toggle", {"sig": ["open"]}], ["push", {"event": "inc"}]]},
+        {"t": "battr", "name": "hidden", "x": {"op": "!", "args": [{"sig": ["open"]}]}},
+        {"t": "v", "p": ["count"], "esc": "text"},
+        {"t": "send", "event": "inc", "on": "click", "args": []},
+    ],
+}
+
+
+def test_signals_in_the_manifest_and_the_compile(write_page, tmp_path):
+    write_page("index", PANEL)
+    seen = {}
+
+    def compile_ir(markup, filename, display, **kw):
+        seen.update(kw)
+        return IR_PANEL
+
+    m = load_app(tmp_path / "pages", compile_ir).manifest
+    assert seen == {"signals": ["open"]}
+    comp = m["components"][0]
+    assert comp["state"] == {"count": {"kind": "int"}, "open": {"kind": "signal", "initial": False}}
+    assert comp["events"] == ["inc"]
+
+
+def test_signal_read_where_the_server_renders(write_page, tmp_path):
+    write_page("index", PANEL)
+    ir = {"s": ["<p>", "</p>"], "d": [{"t": "v", "p": ["open"], "esc": "text"}]}
+    with pytest.raises(VukaError, match="open is a vuka.State signal, which only the browser keeps"):
+        load_app(tmp_path / "pages", stub_compiler(ir))
+
+
+def test_chain_event_and_signal_checked(write_page, tmp_path):
+    write_page("index", PANEL)
+    ir = {"s": ["<b", "></b>"], "d": [{"t": "js", "on": "click", "ops": [["push", {"event": "inq"}]]}]}
+    with pytest.raises(VukaError, match="binds the event inq, but Index has no method inq"):
+        load_app(tmp_path / "pages", stub_compiler(ir))
+    ir = {"s": ["<b", "></b>"], "d": [{"t": "js", "on": "click", "ops": [["state_toggle", {"sig": ["count"]}]]}]}
+    with pytest.raises(VukaError, match="binds the signal count, but count isn't a vuka.State field of Index"):
+        load_app(tmp_path / "pages", stub_compiler(ir))
