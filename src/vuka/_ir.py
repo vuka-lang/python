@@ -171,8 +171,23 @@ def _walk(tree: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
 def _operand(op: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     if isinstance(op, list):
         yield from _path(op, scope)
-    elif isinstance(op, dict) and "p" in op:
-        yield from _path(op["p"], scope)
+    elif isinstance(op, dict):
+        yield from _expr(op, scope)
+        if "if" in op:
+            yield from _expr(op["if"], scope)
+
+
+def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    """What an expression reads: the paths ({"p"}) and the signals ({"sig"}),
+    an operation's ({"op", "args"}) its operands'."""
+    if not isinstance(x, dict):
+        return
+    if "p" in x:
+        yield from _path(x["p"], scope)
+    if "sig" in x:
+        yield ("signal", x["sig"])
+    for a in x.get("args") or []:
+        yield from _expr(a, scope)
 
 
 def _path(p: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
@@ -186,12 +201,22 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     t = d.get("t")
     if t == "v":
         yield from _path(d.get("p"), scope)
+        if d.get("esc") == "html":
+            yield ("html", d.get("p"))
+    elif t in ("expr", "attr"):
+        yield from _expr(d.get("x"), scope)
+    elif t == "style":
+        yield from _expr(d.get("style"), scope)
+        for prop in d.get("props") or []:
+            yield from _expr(prop.get("x") if isinstance(prop, dict) else None, scope)
     elif t == "cat":
         for part in d.get("parts") or []:
             yield from _operand(part, scope)
     elif t == "if":
         c = d.get("c")
-        if isinstance(c, dict) and "op" in c:
+        if isinstance(c, dict) and "args" in c:
+            yield from _expr(c, scope)
+        elif isinstance(c, dict) and "op" in c:
             yield from _operand(c.get("l"), scope)
             yield from _operand(c.get("r"), scope)
         else:
@@ -240,18 +265,6 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield from _node(d, scope)
 
 
-def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
-    if not isinstance(x, dict):
-        return
-    if "op" in x:
-        for a in x.get("args") or []:
-            yield from _expr(a, scope)
-    elif "sig" in x:
-        yield ("signal", x["sig"])
-    else:
-        yield from _operand(x, scope)
-
-
 def _ops(ops: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     for op in ops or []:
         if not (isinstance(op, list) and len(op) == 2 and isinstance(op[1], dict)):
@@ -271,6 +284,7 @@ def _ops(ops: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         elif name == "call":
             for a in args.get("args") or []:
                 yield from _operand(a, scope)
+
 
 #: members of a node that hold neither paths, events nor trees
 _PLAIN = frozenset(("t", "component", "esc", "lit", "let", "name", "on"))
@@ -317,7 +331,8 @@ def uses_kit(tree: Any) -> bool:
 def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: Any = None) -> None:
     """Every event the markup binds is a method, every path a field or a
     template variable (``variables``: _context.variables) — a field named
-    like a variable wins the read — reading what the variable gives."""
+    like a variable wins the read — reading what the variable gives, and
+    markup written as is (innerHTML) a vuka.Html field's."""
     for ev in events(tree):
         if ev in spec.events:
             continue
@@ -394,6 +409,20 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
             hint = f" ({root} is a method: a template reads state, so keep the value in a field)"
         raise VukaError(
             f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} isn't a field of {spec.name}{hint}"
+        )
+    for kind, p in _walk(tree, ()):
+        if kind != "html":
+            continue
+        root = p[0]
+        f = spec.fields.get(root)
+        if f is not None and f.kind == "html":
+            continue
+        line = _line_of(markup, rf"innerHTML\s*=\s*\{{\s*{re.escape(root)}\b")
+        where = f"{display}:{line}" if line else display
+        what = f"{root} is a {f.kind} field" if f is not None else f"{root} isn't a field of {spec.name}"
+        raise VukaError(
+            f"{where}: innerHTML={{{root}}} writes markup as is, so {root} must be a vuka.Html field "
+            f"({root}: vuka.Html), the app's mark that it trusts the markup; {what}"
         )
 
 
