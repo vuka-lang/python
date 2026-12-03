@@ -44,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio
+from . import _aio, _routes
 from . import cache as _cache
 from ._errors import HandlerError, VukaError
 from ._live import KINDS, coerce, to_json
@@ -160,6 +160,7 @@ class EndpointSpec:
     where: str = ""
     auth: Any = None  # a gate (vuka._identity): the engine checks it
     cache: Any = None  # a GET endpoint's vuka.Cache (vuka.cache)
+    name: str | None = None  # the route name name= declares (vuka._routes)
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {"method": self.method, "path": self.path}
@@ -171,6 +172,8 @@ class EndpointSpec:
         if self.cache is not None:
             personal = any(a.source == "visitor" for a in self.args) or _cache.reads_visitor(self.fn)
             out["cache"] = self.cache.manifest(personal=personal)
+        if self.name is not None:
+            out["name"] = self.name
         return out
 
 
@@ -180,14 +183,16 @@ _registry: dict[tuple[str, str], EndpointSpec] = {}
 
 
 def route(
-    method: str, path: str, *, auth: Any = None, cache: Any = None
+    method: str, path: str, *, auth: Any = None, cache: Any = None, name: str | None = None
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.route("GET", "/api/x")``: the function answers ``method path``.
 
     ``auth`` is a gate — ``vuka.require_user``, ``vuka.requires(…)``,
     ``vuka.requires_any(…)`` — which the engine checks before calling it.
     ``cache`` (a :class:`vuka.Cache`, GET only) lets the engine keep the
-    response and answer later hits without calling the app (:mod:`vuka.cache`)."""
+    response and answer later hits without calling the app (:mod:`vuka.cache`).
+    ``name`` is its route's name, which links name it by (:func:`vuka.url`);
+    without it, the page's at its path, else its path's."""
     if method not in METHODS:
         raise VukaError(f"vuka.route: method {method!r}, not one of {', '.join(METHODS)}")
     frame = sys._getframe(1)
@@ -199,6 +204,7 @@ def route(
 
     gate = check_gate(auth, where)
     cache = _cache.check(cache, f"{where}: {method} {path}")
+    route_name = _routes.check_name(name, f"{where}: {method} {path}")
     if cache is not None and method != "GET":
         raise VukaError(f"{where}: {method} {path}: cache= is a GET endpoint's; a {method} changes something")
 
@@ -206,6 +212,7 @@ def route(
         spec = _spec(method, path, names, fn, where)
         spec.auth = gate
         spec.cache = cache
+        spec.name = route_name
         key = (method, _shape(path))
         old = _registry.get(key)
         if old is not None and not _same_function(old.fn, fn):
@@ -216,30 +223,36 @@ def route(
     return decorate
 
 
-def get(path: str, *, auth: Any = None, cache: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def get(
+    path: str, *, auth: Any = None, cache: Any = None, name: str | None = None
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.get("/api/x")``: the function answers GET (and HEAD) on ``path``;
     ``cache=vuka.Cache(…)`` lets the engine keep its response (:mod:`vuka.cache`)."""
-    return route("GET", path, auth=auth, cache=cache)
+    return route("GET", path, auth=auth, cache=cache, name=name)
 
 
-def post(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def post(path: str, *, auth: Any = None, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.post("/api/x")``: the function answers POST on ``path``."""
-    return route("POST", path, auth=auth)
+    return route("POST", path, auth=auth, name=name)
 
 
-def put(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def put(path: str, *, auth: Any = None, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.put("/api/x")``: the function answers PUT on ``path``."""
-    return route("PUT", path, auth=auth)
+    return route("PUT", path, auth=auth, name=name)
 
 
-def patch(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def patch(
+    path: str, *, auth: Any = None, name: str | None = None
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.patch("/api/x")``: the function answers PATCH on ``path``."""
-    return route("PATCH", path, auth=auth)
+    return route("PATCH", path, auth=auth, name=name)
 
 
-def delete(path: str, *, auth: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def delete(
+    path: str, *, auth: Any = None, name: str | None = None
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.delete("/api/x")``: the function answers DELETE on ``path``."""
-    return route("DELETE", path, auth=auth)
+    return route("DELETE", path, auth=auth, name=name)
 
 
 def _same_function(a: Callable[..., Any], b: Callable[..., Any]) -> bool:
@@ -343,6 +356,11 @@ def endpoints() -> list[EndpointSpec]:
 def manifest() -> list[dict[str, Any]]:
     """The manifest's ``endpoints``."""
     return [e.manifest() for e in _registry.values()]
+
+
+def specs() -> list[EndpointSpec]:
+    """The endpoints, in the manifest's order."""
+    return list(_registry.values())
 
 
 def forget(module: str) -> None:

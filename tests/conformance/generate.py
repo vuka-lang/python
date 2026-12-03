@@ -152,6 +152,11 @@ def expr(x: Any, c: Ctx) -> str:
         return "[" + ", ".join(expr(y, c) for y in a) + "]"
     if k == "append":
         return f"(list({expr(a[0], c)}) + [{expr(a[1], c)}])"
+    if k == "url":
+        args = "".join(f", {expr(y, c)}" for y in a.get("args") or [])
+        query = a.get("query") or {}
+        kw = ", **{" + ", ".join(f"{kk!r}: {expr(y, c)}" for kk, y in query.items()) + "}" if query else ""
+        return f"vuka.url({a['name']!r}{args}{kw})"
     raise ValueError(f"an expression the generator doesn't know: {x}")
 
 
@@ -314,6 +319,8 @@ def page_source(p: dict[str, Any]) -> str:
         deco.append(f"guards=[{', '.join(guards)}]")
     if p.get("title"):
         deco.append(f"title={p['title']!r}")
+    if p.get("route"):
+        deco.append(f"name={p['route']!r}")
     if p.get("crumbs"):
         crumbs = [(c["label"], c["href"]) if c.get("href") else c["label"] for c in p["crumbs"]]
         deco.append(f"crumbs={crumbs!r}")

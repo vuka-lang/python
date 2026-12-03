@@ -58,7 +58,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
-from . import _di, _identity, _islands, _markup, _run
+from . import _di, _identity, _islands, _markup, _routes, _run
 from . import config as _config
 from ._app import load_app
 from ._errors import RemoteError, VukaError
@@ -68,6 +68,8 @@ from ._markup import Element
 from ._protocol import Connection
 from ._worker import CAPS, Worker
 from .db._testing import Rollback, db_rollback, db_truncate
+
+_routes.testing = True  # a link's mistakes raise in tests, as a Go test's do
 
 __all__ = [
     "CronError",

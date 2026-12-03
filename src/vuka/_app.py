@@ -20,6 +20,7 @@ from . import (
     _layouts,
     _pages,
     _reads,
+    _routes,
     _templates,
 )
 from . import config as _config
@@ -277,9 +278,19 @@ def manifest_of(
     guards) and each component's IR, state, events and key, and the
     layouts, the endpoints, the stylesheet, the static assets folder,
     the error pages and the islands, when there are any."""
+    # the routes' names (vuka._routes): the manifest carries the declared
+    # ones, and the engine names the rest by the rule the table follows
+    eps = _endpoints.specs()
+    _, table = _routes.resolve(
+        [(p.spec.route, p.spec.route_name, f"{p.display}:{p.spec.source_line or 1}") for p in pages]
+        + [(e.path, e.name, f"{e.where}: {e.method} {e.path}") for e in eps]
+    )
+    _routes.install(table)
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
+        if p.spec.route_name is not None:
+            r["name"] = p.spec.route_name
         chain = (chains or {}).get(p.spec.route, ())
         if chain:
             r["layouts"] = list(chain)
