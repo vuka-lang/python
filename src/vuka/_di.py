@@ -67,6 +67,7 @@ from typing import Annotated, Any
 
 from . import _aio, _flash, _live
 from ._errors import VukaError, did_you_mean
+from ._visitor import Visitor, visitor_of
 
 #: A provider's lifetimes, shortest first.
 SCOPES = ("call", "worker", "singleton")
@@ -88,10 +89,15 @@ class Context:
     ``"info"`` or ``"update"``; ``event`` the event's name on an event call,
     else ``None``. ``dev`` is whether the app runs in development.
 
+    ``visitor`` is the browser the call is for (:class:`vuka.Visitor`):
+    its session's id and values, which ``mount``, events and ``update``
+    write by changing it (``ctx.visitor["cart"] = 3``). ``user`` is the
+    signed-in identity, ``ctx.visitor.user``: ``None`` until the engine
+    signs users in for host apps.
+
     A handler and a ``scope="call"`` provider may take it; a singleton or
     worker provider taking it (directly, or through a call-scoped
-    dependency) is a startup error. ``user`` is reserved for the auth
-    milestone.
+    dependency) is a startup error.
     """
 
     session: str | None = None
@@ -100,6 +106,7 @@ class Context:
     call: str = "mount"
     event: str | None = None
     dev: bool = False
+    visitor: Visitor = field(default_factory=Visitor, compare=False)
     _files: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def uploads(self, name: str) -> list[Any]:
@@ -115,7 +122,8 @@ class Context:
 
     @property
     def user(self) -> Any:
-        raise AttributeError("vuka.Context.user is reserved: identity arrives with the auth milestone")
+        """The signed-in identity: None until the engine signs users in for host apps."""
+        return self.visitor.user
 
 
 def context_of(
@@ -133,6 +141,7 @@ def context_of(
         call=call,
         event=event,
         dev=dev,
+        visitor=visitor_of(params, call),
         _files=files_of(params, read) if call == "event" else {},
     )
 

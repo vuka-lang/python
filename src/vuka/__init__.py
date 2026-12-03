@@ -27,6 +27,7 @@ The surface: :func:`live`, :class:`Live`, :class:`Url`, :func:`publish`,
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
 :func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
+:class:`Visitor` (``ctx.visitor``) for the visitor's session, which the engine keeps;
 ``layouts/`` beside ``pages/`` for the markup around them; :func:`flash`
 for a message the next page shows once (read as ``messages``);
 ``errors/404.vuka.html`` (``errors/default.vuka.html``) for error pages.
@@ -48,6 +49,7 @@ from ._guard import Redirect, Refuse, guard
 from ._live import Live, live
 from ._run import publish, run
 from ._uploads import UploadedFile, UploadError
+from ._visitor import Visitor
 
 __all__ = [
     "Context",
@@ -62,6 +64,7 @@ __all__ = [
     "UploadError",
     "UploadedFile",
     "Url",
+    "Visitor",
     "VukaError",
     "delete",
     "flash",

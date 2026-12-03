@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import html
+import http.cookiejar
 import json
 import os
 import re
@@ -233,8 +234,15 @@ class LivePage(_Document):
         #: every message the engine sent the page, in order
         self.messages: list[dict[str, Any]] = []
         base = app.url("")
+        headers: dict[str, str] = {}
+        cookie = app._cookie_header(path)
+        if cookie:
+            headers["Cookie"] = cookie  # the page's socket carries its cookies, as a browser's does
         self._ws = connect(
-            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1), origin=base, open_timeout=timeout
+            "ws" + base[len("http") :] + "/_vuka/live?t=" + tok.group(1),
+            origin=base,
+            open_timeout=timeout,
+            additional_headers=headers,
         ).__enter__()  # closed by close()
         self._send(join_message(1))
         first_msg = json.loads(self._ws.recv(timeout=timeout))
@@ -495,6 +503,11 @@ class TestApp:
         self._added_path = False
         self._previous_conn: Connection | None = None
         self._container: _di.Container | None = None
+        #: the cookies the engine set, sent with every request and live socket, as a
+        #: browser keeps them: the visitor's session cookie among them. A test
+        #: becomes a new visitor with ``app.cookies.clear()``.
+        self.cookies = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
 
     def __repr__(self) -> str:
         return f"<TestApp {self.name} {self.base or '(not started)'}>"
@@ -620,11 +633,16 @@ class TestApp:
         """``GET path``: the page's HTTP render. Any status returns (a 404 is a Page with status 404)."""
         req = urllib.request.Request(self.url(path), headers=dict(headers or {}))
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with self._opener.open(req, timeout=timeout) as r:
                 return Page(path, r.status, dict(r.headers.items()), r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace") if e.fp is not None else ""
             return Page(path, e.code, dict(e.headers.items()), body)
+
+    def _cookie_header(self, path: str) -> str | None:
+        req = urllib.request.Request(self.url(path))
+        self.cookies.add_cookie_header(req)
+        return req.get_header("Cookie")
 
     def join(self, path: str, *, timeout: float = TIMEOUT) -> LivePage:
         """Render ``path`` and join its live socket: a page the test drives with events."""
