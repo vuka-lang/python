@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di, _forms
-from . import _reads
+from . import _reads, _routes
 from . import cache as _cache
 from ._errors import HandlerError, UserError, VukaError, did_you_mean
 from ._fields import (
@@ -165,23 +165,28 @@ class Live:
             if n not in self._vuka_reread:
                 self._vuka_reread.append(n)
 
-    def navigate(self, url: str, *, replace: bool = False) -> None:
+    def navigate(self, url: str, /, *args: Any, replace: bool = False, **params: Any) -> None:
         """Move the browser to another page, ``url``, once this call's reply is applied.
 
         Go's ``PushNavigate``: the page at ``url`` mounts, over the live
-        socket when it is one of the app's. ``replace`` takes the current
-        history entry's place. A URL a script mustn't load (``javascript:``,
-        ``data:``…) fails the call. In an event, ``info`` or ``update``;
-        once per call, ``navigate`` or :meth:`patch`.
+        socket when it is one of the app's. ``url`` may be a route's name,
+        its parameters after it as :func:`vuka.url` takes them
+        (``self.navigate("orders.order", order=7)``). ``replace`` takes the
+        current history entry's place. A URL a script mustn't load
+        (``javascript:``, ``data:``…) fails the call. In an event, ``info``
+        or ``update``; once per call, ``navigate`` or :meth:`patch`.
         """
+        url = _routes.move_url("navigate", url, args, params)
         self._move("navigate", url, {"url": url, **({"replace": True} if replace else {})})
 
-    def patch(self, url: str) -> None:
+    def patch(self, url: str, /, *args: Any, **params: Any) -> None:
         """Move the page to another URL of its own route, keeping it: Go's ``PushPatch``.
 
         The page's ``Url`` fields are bound from ``url`` and its ``update``
-        hook runs, as on a patch link.
+        hook runs, as on a patch link. ``url`` may be a route's name, its
+        parameters after it (:func:`vuka.url`).
         """
+        url = _routes.move_url("patch", url, args, params)
         self._move("patch", url, {"url": url})
 
     def push_event(self, name: str, detail: Any = None) -> None:
@@ -350,6 +355,8 @@ class ComponentSpec:
     has_presence_diff: bool = False
     page: Path | None = None
     route: str | None = None
+    #: the route's name name= declares (vuka._routes); None: its path's
+    route_name: str | None = None
     ir: Any = None
     source_line: int | None = None
     #: the layout chain layout= names, outermost first; None: the default
@@ -554,8 +561,9 @@ def live(
     crumbs: Any = (),
     cache: Any = None,
     load: Any = None,
+    name: str | None = None,
 ):
-    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None)``.
+    """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None, name=None)``.
 
     ``path`` is the page's route; without it the route is the page file's
     folder route (``pages/rooms/view.vuka.html`` → ``/rooms/view``).
@@ -587,6 +595,9 @@ def live(
     ``load`` is a :func:`vuka.query` (or a tuple of them) the engine runs
     before the page renders, its one row's columns filling the fields they
     name; no row is the page's 404 (:mod:`vuka._reads`).
+    ``name`` is the route's name, which links name it by (:func:`vuka.url`,
+    ``route(…)`` in markup); without it, its path's (``/orders/{order}`` is
+    ``orders.order`` beside ``/orders``, else ``orders``).
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -602,6 +613,7 @@ def live(
         queries = {f.name: f.query for f in spec.fields.values() if f.query is not None}
         spec.reads = _reads.build(spec, queries, _reads.loads_arg(spec.name, load))
         spec.engine_mount = _reads.engine_mount(spec)
+        spec.route_name = _routes.check_name(name, f"@vuka.live on {spec.name}")
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line

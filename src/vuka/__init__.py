@@ -35,6 +35,8 @@ for a message the next page shows once (read as ``messages``);
 signed-in user), :data:`require_user` / :func:`requires` / :func:`requires_any` gates,
 :func:`login_failed` / :func:`login_wait` for the login throttle, :func:`refresh_user`.
 :mod:`vuka.config` for the app's ``vuka.toml`` settings.
+:func:`url` (and :func:`url_path`) links to a route by its name, as ``route(…)``
+does in markup; ``@vuka.live(..., name=…)`` names a route.
 :func:`context_processor` for template variables every template reads, and
 :func:`refresh` to recompute them after an event.
 :class:`Invalid` for a form's field errors.
@@ -87,6 +89,7 @@ from ._identity import (
 )
 from ._live import Live, live, loads
 from ._reads import From, query
+from ._routes import url, url_path
 from ._run import publish, run
 from ._uploads import UploadedFile, UploadError
 from ._visitor import Visitor
@@ -152,6 +155,8 @@ __all__ = [
     "sign_in",
     "sign_out",
     "tokens",
+    "url",
+    "url_path",
     "users",
 ]
 

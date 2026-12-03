@@ -50,7 +50,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _context, _crons, _di, _endpoints, _flash
+from . import _aio, _context, _crons, _di, _endpoints, _flash, _routes
 from ._visitor import with_writes
 from . import _identity
 from . import _forms
@@ -112,6 +112,14 @@ class Worker:
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
             raise HandlerError("bad_params", f"{method}: params must be an object")
+        # the links the call writes carry its mount prefix (vuka.url)
+        token = _routes.enter(params.get("base"), self.dev)
+        try:
+            return self._handle(method, params)
+        finally:
+            _routes.leave(token)
+
+    def _handle(self, method: str, params: dict[str, Any]) -> Any:
         if method == "mount":
             return _flash.run(lambda: self.mount(params))
         if method == "event":

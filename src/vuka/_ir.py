@@ -213,6 +213,9 @@ def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("signal", x["sig"])
     for a in x.get("args") or []:
         yield from _expr(a, scope)
+    if "url" in x and isinstance(x.get("query"), dict):  # a link by route name (vuka._routes)
+        for q in x["query"].values():
+            yield from _expr(q, scope)
 
 
 #: The root of the paths reading the page's title and crumbs (ui.PageTitle(ctx), ui.PageCrumbs(ctx)).

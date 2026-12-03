@@ -1852,6 +1852,35 @@ class Join(vuka.Live):
   {label}", "form.problem": "Kuna tatizo"}})` (beside `mark_required`,
   `required_attr` and `browser_checks`, a Go app's `ui.Configure`).
 
+## Linking by name
+
+Every route has a name: the one it declares — `@vuka.live("/", name="home")`,
+`@vuka.get("/api/export", name="export")` — else its path's, as a Go app
+names its folder routes: the segments with dots, parameters left out
+(`/orders/{order}/edit` is `orders.edit`), or with them when two paths
+need them to differ (`/orders` and `/orders/{order}` are `orders` and
+`orders.order`); `/` is `index`. Markup links with Go's builtins, which
+the engine checks when the app starts (a name no route has names the
+closest one) and writes as a Go page's links:
+
+```html
+<a href={route("orders.order", order.id, query{"tab": "items"})}>{order.name}</a>
+<p>{routePath("orders", query{"page": 2})}</p>
+```
+
+A handler links with `vuka.url(name, …)`: path parameters by name or in
+order, any other keyword the query (left out at its zero value), the mount
+prefix of the request it serves in front (`vuka.url_path` leaves it out).
+`self.navigate` and `self.patch` take a name where they take a URL:
+
+```python
+def open(self, id: int):
+    self.navigate("orders.order", order=id, tab="items")   # /orders/7?tab=items
+```
+
+A name no route has, or a missing parameter, raises in development and in
+tests, naming the closest route; otherwise it is logged and the link is `#`.
+
 ## Field errors
 
 A check only the handler can make — an email already registered — answers
