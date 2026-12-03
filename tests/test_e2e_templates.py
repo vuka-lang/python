@@ -141,7 +141,7 @@ def test_the_dev_loop_serves_a_component_edit(board):
             a.proc.wait()
 
 
-def test_readme_example_shape():
-    # the README's example is this test's app: keep them in step
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+def test_docs_example_shape():
+    # the components page's example is this test's app: keep them in step
+    text = (ROOT / "docs" / "guide" / "components.md").read_text(encoding="utf-8")
     assert textwrap.dedent(CARD).strip() in text

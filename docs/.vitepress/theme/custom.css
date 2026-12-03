@@ -1,0 +1,265 @@
+/* vuka's stylesheet with the Python site's accent: one accent, quiet
+   surfaces, a readable column. */
+:root {
+  --vp-c-brand-1: #2f63a8;
+  --vp-c-brand-2: #3a72bd;
+  --vp-c-brand-3: #24508c;
+  --vp-c-brand-soft: rgba(47, 99, 168, 0.12);
+
+  /* the family's orange, for the engine's half of the story */
+  --vk-engine: #c4501f;
+
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --vp-code-font-size: 0.875em;
+  --vp-code-line-height: 1.7;
+
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+  --vp-home-hero-image-background-image: none;
+  --vp-home-hero-image-filter: none;
+
+  --vp-custom-block-font-size: 15px;
+}
+
+.dark {
+  --vp-c-brand-1: #7fb0ec;
+  --vp-c-brand-2: #649ddf;
+  --vp-c-brand-3: #4a86cc;
+  --vp-c-brand-soft: rgba(127, 176, 236, 0.14);
+
+  --vk-engine: #f08a55;
+}
+
+/* The page column */
+.vp-doc {
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.vp-doc p,
+.vp-doc li {
+  max-width: 68ch;
+}
+
+.vp-doc h1 {
+  font-size: 2.25rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  margin-bottom: 1.5rem;
+}
+
+.vp-doc h2 {
+  margin-top: 3.5rem;
+  padding-top: 0;
+  border-top: none;
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+
+.vp-doc h3 {
+  margin-top: 2.25rem;
+  font-size: 1.2rem;
+}
+
+.vp-doc h2 + p,
+.vp-doc h3 + p {
+  margin-top: 0.75rem;
+}
+
+/* Code: no ligatures, so != reads as typed */
+.vp-doc code,
+.vp-doc pre {
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+}
+
+.vp-doc div[class*='language-'] {
+  margin: 1.25rem 0 1.5rem;
+}
+
+.vp-doc :not(pre) > code {
+  font-weight: 500;
+}
+
+/* The table of contents under each title */
+.vp-doc .table-of-contents {
+  margin: 0 0 2.5rem;
+  padding: 1rem 1.5rem;
+  border-left: 3px solid var(--vp-c-brand-1);
+  background: var(--vp-c-bg-soft);
+  border-radius: 0 8px 8px 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.vp-doc .table-of-contents ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 0;
+}
+
+.vp-doc .table-of-contents ul ul {
+  padding-left: 1.25rem;
+}
+
+.vp-doc .table-of-contents li {
+  margin: 0.2rem 0;
+}
+
+.vp-doc .table-of-contents a {
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.vp-doc .table-of-contents ul ul a {
+  font-weight: 400;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .table-of-contents a:hover {
+  color: var(--vp-c-brand-1);
+}
+
+/* Callouts: NOTE and WARNING only */
+.vp-doc .custom-block {
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+
+.vp-doc .custom-block.note {
+  border-left: 3px solid var(--vp-c-brand-1);
+  background: var(--vp-c-bg-soft);
+}
+
+.vp-doc .custom-block.warning {
+  border-left: 3px solid var(--vp-c-warning-1);
+}
+
+.vp-doc .custom-block .custom-block-title {
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Sidebar: group titles as small caps */
+.VPSidebarItem.level-0 > .item .text {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-2);
+}
+
+.VPSidebarItem.level-0 {
+  padding-bottom: 12px;
+}
+
+
+/* The home page: the split between the engine and the app */
+.vk-split {
+  display: grid;
+  gap: 16px;
+  margin: 24px 0;
+}
+
+.vk-split > div {
+  padding: 16px 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+}
+
+.vk-split > div:first-child {
+  border-top: 3px solid var(--vk-engine);
+}
+
+.vk-split > div:last-child {
+  border-top: 3px solid var(--vp-c-brand-1);
+}
+
+.vk-split h3 {
+  margin-top: 0 !important;
+}
+
+.vk-split ul {
+  margin: 8px 0 0;
+  padding-left: 1.1rem;
+}
+
+.vk-split li {
+  margin: 4px 0;
+  font-size: 15px;
+}
+
+@media (min-width: 720px) {
+  .vk-split {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.vk-numbers {
+  display: grid;
+  gap: 12px;
+  margin: 24px 0;
+}
+
+.vk-numbers > div {
+  padding: 14px 18px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}
+
+.vk-numbers strong {
+  display: block;
+  font-size: 1.6rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--vp-c-brand-1);
+}
+
+.vk-numbers span {
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+
+@media (min-width: 720px) {
+  .vk-numbers {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* The home page's hero: a page file beside the tagline */
+.VPHero .image-container {
+  width: 100%;
+  height: auto;
+  transform: none;
+}
+
+.vk-hero-code {
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto;
+}
+
+.vk-hero-code div[class*='language-'] {
+  margin: 0 !important;
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+}
+
+.vk-hero-code pre code {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 959px) {
+  .VPHero .image {
+    order: 2;
+    margin: 32px 0 0;
+  }
+}
+
+@media (min-width: 960px) {
+  .VPHero.has-image .image {
+    flex-grow: 1.2;
+  }
+}
