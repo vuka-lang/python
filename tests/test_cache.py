@@ -8,6 +8,7 @@ from conftest import stub_compiler
 import vuka
 from vuka import VukaError, _endpoints, _identity, _run
 from vuka._app import load_app
+from vuka._worker import CAPS
 
 IR = {"s": ["<p>", "</p>"], "d": [{"t": "v", "p": ["count"], "esc": "text"}]}
 
@@ -138,7 +139,7 @@ def test_route_caches_in_the_manifest(write_page, tmp_path):
     assert eps["/api/mine"]["cache"] == {"ttl": 1, "personal": True}
     assert eps["/api/whoami"]["cache"] == {"ttl": 1, "personal": True}
     assert "cache" not in eps["/api/plain"]
-    assert "cache" in app.caps()
+    assert "cache" in CAPS and "cache" not in app.caps()  # the SDK's own cap: vuka.cache is every app's
 
 
 @pytest.fixture
@@ -165,10 +166,10 @@ def test_a_gated_endpoint_keeps_its_cache(write_page, tmp_path, no_loader):
     assert ep["cache"] == {"ttl": 1, "personal": True}  # it reads ctx.user
 
 
-def test_no_cache_no_cap(write_page, tmp_path):
+def test_no_cache_in_the_manifest(write_page, tmp_path):
     write_page("plain", PAGES["plain"])
     app = load_app(tmp_path / "pages", stub_compiler(IR))
-    assert "cache" not in app.caps() and "cache" not in app.manifest["routes"][0]
+    assert "cache" not in app.manifest["routes"][0]
 
 
 def test_cache_is_a_get_endpoints():

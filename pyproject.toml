@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "vuka"
 version = "0.1.0"
-description = "Live vuka pages from Python"
+description = "Live pages from Python, served by a Go engine: sockets, rendering, diffing, state and caching in a compiled binary; your Python runs only the handlers"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
