@@ -28,7 +28,7 @@ from . import config as _config
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
-from ._errors import RemoteError, VukaError
+from ._errors import RemoteError, UserError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
 from ._pool import DEFAULT_WORKERS, WORKERS_ENV, resolve_workers
@@ -113,6 +113,15 @@ BUNDLED = Path(__file__).resolve().parent / "_bin"
 
 _EXE = ".exe" if os.name == "nt" else ""
 
+#: The platforms with a wheel on PyPI (scripts/build_wheels.py PLATFORMS).
+WHEEL_PLATFORMS = "macOS arm64 and x86_64, Linux x86_64 and arm64, Windows amd64"
+
+#: Each binary's Go package, for ``go install`` without a platform wheel.
+GO_PACKAGES = {
+    "vuka-engine": "github.com/vuka-lang/web/v2/cmd/vuka-engine",
+    "vuka": "github.com/vuka-lang/vuka/cmd/vuka/v2",
+}
+
 
 def _executable(p: Path) -> bool:
     return p.is_file() and os.access(p, os.X_OK)
@@ -138,8 +147,9 @@ def _binary(env: str, given: str | None, what: str) -> str:
             return str(p)
     raise VukaError(
         f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
-        f"install a platform wheel (pip install vuka), go install it (see the README), "
-        f"or point {env} at the binary"
+        f"this install bundles no binaries (a source build such as the sdist or pip install -e, or a "
+        f"platform without a wheel). Install a platform wheel ({WHEEL_PLATFORMS}: pip install vuka), "
+        f"or go install {GO_PACKAGES[what]}@main, or point {env} at the binary"
     )
 
 
@@ -445,8 +455,12 @@ class Supervisor:
     def _error_message(self, e: BaseException) -> str:
         # what the engine shows the page for a raising handler: the exception
         # in development, nothing about the code otherwise (the traceback is
-        # on stderr either way)
-        return f"{type(e).__name__}: {e}" if self.dev else "internal error"
+        # on stderr either way, or a user error's line)
+        if not self.dev:
+            return "internal error"
+        if isinstance(e, UserError):
+            return e.message  # the line the console printed: located, no exception type
+        return f"{type(e).__name__}: {e}"
 
     def run(self) -> int:
         """Serve until stopped; the services are torn down on the way out,
@@ -667,6 +681,7 @@ class Supervisor:
             self.worker.handle,
             immediate={"unmount": lambda _p: {}},  # fire-and-forget: answered off the worker
             error_message=self._error_message,
+            user_error=self.console.user_error,
             workers=self.workers,
         ).start()
         self.worker.conn = self.conn

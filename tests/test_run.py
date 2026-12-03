@@ -107,7 +107,7 @@ def test_publish_without_an_engine():
         vuka.publish("feed", {"x": 1}, timeout=0.05)
     with pytest.raises(TypeError, match="non-empty string"):
         vuka.publish("", None)
-    with pytest.raises(TypeError, match="has no JSON form"):
+    with pytest.raises(vuka.UserError, match="has no JSON form"):
         vuka.publish("feed", object())
 
 
@@ -121,6 +121,9 @@ def test_run_without_binaries_exits_1(tmp_path):
     assert r.returncode == 1
     assert "vuka: vuka-engine not found in this install, on PATH or in" in r.stderr
     assert "point VUKA_ENGINE_BIN at the binary" in r.stderr
+    # an sdist install has no binaries: the message names the wheels and the go install fallback
+    assert "Install a platform wheel (macOS arm64" in r.stderr
+    assert "go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main" in r.stderr
     assert "Traceback" not in r.stderr
 
 

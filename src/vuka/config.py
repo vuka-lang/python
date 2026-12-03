@@ -217,8 +217,10 @@ class Section(Generic[T]):
 
     def manifest(self) -> dict[str, Any]:
         m: dict[str, Any] = {"section": self.name, "fields": {f.key: f.kind for f in self._fields}, "from": self.where}
-        if self._defaults:
-            m["defaults"] = self._defaults
+        source = _code_defaults.get(self.name)
+        defaults = {**self._defaults, **(source() if source is not None else {})}
+        if defaults:
+            m["defaults"] = defaults
         return m
 
     def get(self) -> T:
@@ -267,6 +269,16 @@ def _build(cls: type, values: Mapping[str, Any], kinds: Mapping[str, str], prefi
 
 _lock = threading.Lock()
 _sections: dict[str, Section[Any]] = {}
+#: defaults set in code over a section's dataclass defaults, by section: a
+#: function giving them when the manifest is built (vuka.db.use's url), which
+#: the engine resolves as the declared ones and any layer overrides
+_code_defaults: dict[str, Any] = {}
+
+
+def _defaults_from(section: str, source: Any) -> None:
+    """Take ``[section]``'s code defaults from ``source()`` (a dict by key)."""
+    with _lock:
+        _code_defaults[section] = source
 
 
 def section(name: str, cls: type[T]) -> Section[T]:

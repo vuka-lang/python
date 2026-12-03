@@ -14,7 +14,7 @@ validation; it serves cached pages, static responses, signal updates
 and JS chains without calling Python at all. What reaches your process
 is the part only your app can answer: `mount`, an event, a broadcast
 message. The split shows up directly in the numbers
-([bench/BENCH.md](bench/BENCH.md)): a cached page serves **45,815
+([bench/BENCH.md](https://github.com/vuka-lang/python/blob/main/bench/BENCH.md)): a cached page serves **45,815
 requests/s — 86% of the same page written in Go** — because a cached
 GET never leaves the engine, and your state is safe in the engine's
 memory whatever happens to the Python process. Plain Python, engine
@@ -71,19 +71,23 @@ vuka-lang/web) and the compiler (`vuka`, from vuka-lang/vuka, with the
 the whole setup:
 
 ```console
-$ pip install vuka                              # once published to PyPI
-$ pip install vuka-0.1.0-py3-none-<platform>.whl  # a wheel from the wheels workflow's artifacts
+$ pip install vuka
 ```
 
-There are wheels for macOS (arm64, x86_64), Linux (x86_64, arm64; glibc
-and musl) and Windows (amd64). Python 3.11 or newer. The Windows wheel
-installs and compiles pages, but `vuka.run()` doesn't serve there yet: the
-SDK reaches the engine over a unix socket, which CPython doesn't offer on
-Windows.
+**Platform notes.**
 
-Without a platform wheel (a source checkout, `pip install -e .`, another
-platform), `go install` both binaries; the SDK finds them on `PATH`, else
-in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
+- Wheels: macOS (arm64, x86_64; macOS 12 or newer), Linux (x86_64,
+  arm64; glibc and musl) and Windows (amd64). Python 3.11 or newer.
+- **Windows:** the wheel installs and compiles pages, but `vuka.run()`
+  doesn't serve there yet: the SDK reaches the engine over a unix socket,
+  which CPython doesn't offer on Windows.
+- **Anywhere else** pip installs the sdist, which carries no binaries:
+  `vuka.run()` then stops with a message naming the wheels and the
+  `go install` commands below.
+
+Without a platform wheel (the sdist, a source checkout, `pip install -e .`,
+another platform), `go install` both binaries; the SDK finds them on
+`PATH`, else in `$GOBIN` / `$GOPATH/bin` / `~/go/bin`:
 
 ```console
 $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
@@ -114,7 +118,7 @@ then the wheel's own copy, then `PATH`, then the Go bin dirs.
 ## The surface
 
 ```python
-@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), cache=None)
+@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), cache=None, load=None)
 class Page(vuka.Live):
     count: int = 0                 # server state
     room: vuka.Url[str] = "lobby"  # server state bound from the URL
@@ -130,6 +134,8 @@ class Page(vuka.Live):
     def presence_diff(self, topic, joins, leaves): ...  # optional (see Presence)
     def add(self, n: int): ...     # an event: a public method
 
+    orders: list[dict] = vuka.query("select … where status = :room")  # read by the engine (Engine-run reads)
+
     rows: vuka.Deferred[list] = []     # loaded after the page renders (Deferred loading)
     @vuka.loads("rows")                # the group's loader: never an event
     async def load_rows(self): ...
@@ -140,6 +146,7 @@ def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(
 @vuka.cron("*/10 * * * *")         # run on a schedule, by the engine (see Crons)
 def sweep(sessions: Sessions): ...
 
+signup: vuka.Form[Signup]          # a form: a dataclass of vuka.field(...)s (see Forms)
 raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.cache.purge("products")       # drop cached pages and responses by tag (see The page cache)
@@ -1189,9 +1196,9 @@ absolute. MySQL URLs may carry `unix_socket`, `connect_timeout` and
 `ssl_ca`/`ssl_cert`/`ssl_key`; the charset is always `utf8mb4`.
 
 > `[db]` in `vuka.toml` needs a vuka-engine that lets a host app declare
-> the table; an engine that predates it refuses the table ("[db] is the Go
-> build's"). The environment layer (`DB_URL`, `DB_POOL_SIZE`, …) and
-> `vuka.db.use(url)` work with every engine.
+> the table (vuka-lang/web#207); an engine that predates it refuses the
+> table ("[db] is the Go build's"). The environment layer (`DB_URL`,
+> `DB_POOL_SIZE`, …) and `vuka.db.use(url)` work with every engine.
 
 The database is declared — its providers added and `[db]` declared to the
 engine — by a `[db]` table in the app's settings files, by
@@ -1366,6 +1373,57 @@ Run `alembic upgrade head` in the app's folder. Without the engine,
 project's `vuka.toml` (`url(project=…)` names another folder; env files
 aren't read). `url(asynchronous=True)` gives the async driver's URL for an
 async `env.py`.
+
+### Engine-run reads: pages the engine fills itself
+
+A list or a detail page whose state is a query's rows can leave the query
+to the engine: it runs it on its own pool against the same `[db]` (the
+URL resolved by the same layers, `vuka.db.use`'s included), before the
+page renders, and a page with queries and no `mount` costs the app **no
+call** to load, join or patch (vuka-lang/web#203):
+
+```python
+@vuka.live("/orders", subscribe="orders")
+class Orders(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query("select id, total from orders where status = :status order by id limit 50")
+
+    def ship(self, id: int, db: vuka.Db):
+        db.execute("update orders set status = 'shipped' where id = ?", (id,))
+        self.reread()                 # the engine runs the page's queries again before the reply
+
+
+@vuka.live("/orders/{id}", load=vuka.query("select id, total, status from orders where id = :id"))
+class Order(vuka.Live):               # the row's columns fill the fields; no row is a 404
+    id: vuka.Url[int] = 0
+    total: float = 0
+    status: str = ""
+```
+
+- A field's query fills it with rows (a list of dicts), or with
+  `one=True` the first row (a dict, or `None`); `load=` (a query or a
+  tuple of them) fills the fields its columns name from its one row.
+- `:name` binds the page's `vuka.Url` field of that name. Other sources:
+  `params={"me": vuka.From.visitor("user.id"), "n": vuka.From.config("shop.page_size")}`
+  (`vuka.From.visitor` takes `"id"`, `"user.id"` or `"values.<key>"`).
+  Parameters are always bound, never written into the SQL; a query is one
+  `SELECT` (or `WITH … SELECT`) and runs in a read-only transaction. Writes
+  stay the app's, through `vuka.Db`.
+- The engine prepares every query at startup: a wrong table or column
+  fails it with the database's message and the query's line.
+- With a `mount`, the queries run first and `mount` sees their rows; a
+  page with `mount` or `update`, or topics read from its fields, is
+  mounted by the app as before.
+- `self.reread()` (every query of the page, or `self.reread("orders")`)
+  from an event, `info`, `update` or `on_change` has the engine run them
+  over the state the handler left. A cached page (`cache=vuka.Cache(…)`)
+  keeps its rows with its mount; `vuka.publish` on its tag reads them
+  again.
+- The engine reads a database file or server: a `sqlite://:memory:`
+  database is the app's process's alone and fails startup.
+  `vuka.testing.db_rollback()` doesn't reach the engine's reads (they see
+  committed rows): seed with a committing connection, and empty the
+  tables with `db_truncate()`.
 
 ### Testing against the database
 
@@ -1572,6 +1630,71 @@ def save(self, form: dict, notes: Notes):
     self.navigate(f"/notes/{note.id}")
 ```
 
+## Forms
+
+A form is a dataclass. A page holds it as a `vuka.Form[T]` field and
+renders it with `<ui.Form for={…}>`; the engine keeps it as a Go page's
+form is kept — binding what the visitor sends, checking the declared rules
+with Go's messages as the visitor goes, keeping what was typed, the error
+summary, the dirty state — and runs the submit handler only once every rule
+passed, with the checked values as a `T`:
+
+```python
+@dataclass
+class Signup:
+    name: str = vuka.field(label="Full name", validate="max=80")
+    email: str = vuka.field(widget="email", validate="email")
+    plan: str = vuka.field(widget="radio", choices=[("free", "Free"), ("pro", "Pro")])
+    country: str = vuka.field(choices={"tz": "Tanzania", "ke": "Kenya"})
+    city: str = vuka.field(depends="country")
+    nickname: str | None = vuka.field(help="What we call you")
+    agree: bool = vuka.field(label="I accept the terms", validate="required",
+                             msg={"required": "Accept the terms to continue"})
+
+    def city_choices(self):            # the city's choices, from the form's values
+        return CITIES.get(self.country, [])
+
+@vuka.live("/join")
+class Join(vuka.Live):
+    signup: vuka.Form[Signup]
+
+    def mount(self):
+        self.signup.load(current_user_profile())   # optional: a record to edit
+
+    def save(self, form: Signup, users: Users):
+        if users.exists(form.email):
+            raise vuka.Invalid(email="That email address is already registered")
+        users.create(form)
+```
+
+```html
+<ui.Form for={signup} onSubmit={save} submitLabel="Join"/>
+```
+
+- **What is required follows the type**: a plain `str`, `int` or `float`
+  must be filled, `T | None` may stay empty (and is `None`), a `bool` is a
+  checkbox (unticked is `False`; `validate="required"` makes it a must),
+  `list[str]` a checkbox per choice. `validate` takes the Go form's rules
+  (`required`, `min=n`, `max=n`, `len=n`, `email`, `oneof=a b`), `widget`
+  its controls (`textarea`, `radio`, `password`, `email`, `numeric`, …).
+- **The markup** is the form's own when `<ui.Form>` has none: every field
+  and a submit button. Between its tags it is yours, `<ui.Field
+  for={signup.email}/>` being one whole field.
+- **In a handler** `self.signup` is the form: `self.signup.values` (a
+  `Signup`; `self.signup.email` reads and writes it), `dirty`,
+  `changed`, `touched`, `errors`, `valid`, `submitted`, `saved`, and
+  `load(record)` (a dict, a dataclass or an object: the values the form
+  edits and compares with, taken by every control) and `reset()`. The
+  templates read the same: `{signup.values.email}`, `if signup.dirty`.
+- **On success** the form empties, unless the handler loaded or reset it.
+  `vuka.Invalid` answers with errors, shown at their fields and in the
+  summary. Without script, the form posts to its page: 422 with its
+  errors, 303 once the handler succeeded.
+- **Messages** come from the app's catalogue, in the visitor's language:
+  `vuka.configure_forms(messages={"sw": {"validate.required": "Weka
+  {label}", "form.problem": "Kuna tatizo"}})` (beside `mark_required`,
+  `required_attr` and `browser_checks`, a Go app's `ui.Configure`).
+
 ## Field errors
 
 A check only the handler can make — an email already registered — answers
@@ -1747,6 +1870,25 @@ the stylesheet (or a `.css` beside it, or in `styles/`), a page, a layout
 or a module changes; open pages swap the new one in without a reload,
 and the engine isn't restarted for it. A failed build prints its error
 and the last good stylesheet stays.
+
+### Static files: public/
+
+A `public/` folder beside `pages/` holds the app's static files — images,
+fonts, icons, a `robots.txt`, what the stylesheet's `url()`s name. Its
+files are served at the root, `public/logo.svg` at `/logo.svg`:
+
+```html
+<img src="/logo.svg" alt="Logo" />
+```
+
+The engine serves them as a Go app's static files are served: each with
+its content type and an ETag, revalidated on each use, or cached for good
+(`immutable`) when its name carries a content hash (`logo.3f9a1c2b.svg`);
+a folder is its `index.html`, never a listing; dotfiles (but
+`.well-known/`) and paths leading out of the folder are 404s. A page or an
+endpoint at the same path wins over a file. Each request reads the file
+as it is, so an edited or added file is served at once, in development or
+not: the dev loop watches nothing there and restarts nothing for it.
 
 ### Deploying: `python app.py build`
 
@@ -2325,6 +2467,13 @@ island's host element and its built chunk, a page event patching its
 props, its function prop calling the page, a `--dev` rebuild served by
 the running engine, a page checked against an edited island, and a
 broken island failing startup.
+
+`tests/test_public_e2e.py` serves a copy of the example with a `public/`
+folder, with and without `--dev`: `public/logo.svg` at `/logo.svg` with its
+type, ETag and caching, a hashed name immutable, 404s for a missing file, a
+dotfile and a path out of the folder, the page winning at `/`, and an
+edited file served at once.
+
 `tests/test_testing.py` tests `vuka.testing` with itself against the
 example and pages written for the test; it runs when the binaries are found
 as `vuka.run()` finds them (`PATH` and the Go bin dirs too), and is skipped
@@ -2490,9 +2639,9 @@ bundled binaries, and the job fails if it is skipped. The macOS x86_64
 wheel is cross-compiled on the arm64 runner and tested with an x64 Python
 under Rosetta; the Windows wheel gets the smoke check
 (`scripts/smoke_wheel.py`) only. The wheels are uploaded as workflow
-artifacts. Publishing to PyPI is a maintainer step: the workflow holds a
-commented trusted-publishing job to enable once a PyPI trusted publisher
-is set up for it.
+artifacts. `.github/workflows/release.yml` calls it on a `v*` tag, builds
+and checks the sdist beside the wheels, and publishes them all to PyPI
+with Trusted Publishing; RELEASING.md is the maintainer's checklist.
 
 ## License
 
