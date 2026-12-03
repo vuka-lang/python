@@ -19,7 +19,7 @@ import threading
 import time
 
 import pytest
-from test_e2e import AppProcess, Live, pytestmark  # noqa: F401 — the same skip
+from test_e2e import AppProcess, Live, _html, pytestmark  # noqa: F401 — the same skip
 
 if not hasattr(os, "fork"):
     pytest.skip("several processes need os.fork", allow_module_level=True)
@@ -78,6 +78,7 @@ from jobs import LOG, note, work
 class Index(vuka.Live):
     pid: int = 0
     seen: list = []
+    peeked: str = ""
 
     def mount(self):
         self.pid = os.getpid()
@@ -85,8 +86,12 @@ class Index(vuka.Live):
     def add(self, client: str, n: int):
         work()
         note(LOG, f"{client} {n} {os.getpid()}")
+        vuka.cache.set(f"{client}:{n}", os.getpid())
         self.seen = self.seen + [n]
         self.pid = os.getpid()
+
+    def peek(self, key: str):
+        self.peeked = f"{key}={vuka.cache.get(key)}"
 
     def shout(self, text: str):
         vuka.publish("feed", text)
@@ -95,6 +100,7 @@ class Index(vuka.Live):
 <main>
   <p class="pid">pid {pid}</p>
   <p class="seen">seen {len(seen)}</p>
+  <p class="peeked">peeked {peeked}</p>
 </main>
 """
 
@@ -221,6 +227,15 @@ def test_processes_end_to_end(mp_app):
         assert seq == list(range(1, 13)), f"{client}: events ran in the order {seq}"
     per_client_pids = {c: {int(r[2]) for r in rows if r[0] == c} for c in by_client}
     assert any(len(p) > 1 for p in per_client_pids.values()), "no page's events crossed processes"
+
+    # one cache for every process: each click's value, set by whichever
+    # process ran it, reads back from any
+    by_key = {f"{r[0]}:{r[1]}": r[2] for r in rows}
+    peeker = Live(a.base, "/")
+    for key in ("c0:1", "c3:6", "c7:12"):
+        m = peeker.reply(peeker.event("peek", args=[key]))
+        assert f"peeked {key}={by_key[key]}" in _html(m), m
+    peeker.ws.close()
 
     # a broadcast from any process reaches every subscribed page
     feeds = [Live(a.base, "/feed") for _ in range(4)]
