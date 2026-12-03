@@ -131,6 +131,15 @@ def _print_user_error(line: str) -> None:
 Handler = Callable[[str, Any], Any]
 
 
+class AfterReply(dict):  # type: ignore[type-arg]
+    """A result with work that starts once it is written: ``then(sent)``
+    runs right after the reply frame went out (``sent`` True), or when it
+    couldn't be (False). A streamed response's begin is one: its first
+    ``body_chunk`` must follow the reply on the wire."""
+
+    then: Callable[[bool], None] | None = None
+
+
 class Connection:
     """One end of the host protocol over a connected socket."""
 
@@ -299,8 +308,11 @@ class Connection:
             frame["err"] = {"code": err.code, "message": err.message}
         else:
             frame["r"] = result
+        then = result.then if err is None and isinstance(result, AfterReply) else None
+        sent = False
         try:
             self._write(frame)
+            sent = True
         except (ProtocolError, ValueError, TypeError) as e:
             # a result that won't encode: answer with an error instead
             traceback.print_exc(file=sys.stderr)
@@ -310,6 +322,11 @@ class Connection:
                 pass
         except OSError:
             pass  # the connection is gone; the reader notices
+        if then is not None:
+            try:
+                then(sent)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc(file=sys.stderr)
 
     def _shutdown(self, reason: BaseException | None) -> None:
         with self._plock:
