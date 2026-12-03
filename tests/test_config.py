@@ -160,7 +160,11 @@ def test_manifest_part(tmp_path, monkeypatch):
     part = cfg.manifest_part(tmp_path)
     assert part["config_file"] == str((tmp_path / "vuka.toml").resolve())
     assert part["config"] == [
-        {"section": "server", "fields": {"addr": "string", "workers": "int"}, "from": "the vuka SDK"}
+        {
+            "section": "server",
+            "fields": {"addr": "string", "workers": "int", "processes": "any"},
+            "from": "the vuka SDK",
+        }
     ]
     (tmp_path / "vuka.toml").unlink()
     vuka.config.section("pay", PayConfig)

@@ -1065,9 +1065,10 @@ pay.timeout     "30s"   default   [pay] at pages/checkout.vuka.html:12
 module file is under `vuka run`.)
 
 **`[server]`** is the SDK's own table, the documented home of the settings
-the `VUKA_*` variables set: `addr` (where the engine listens) and `workers`
-(the worker threads). `vuka.run(addr=, workers=)` and `VUKA_ADDR` /
-`VUKA_WORKERS` still win over it; a platform's `$PORT` wins over a file's
+the `VUKA_*` variables set: `addr` (where the engine listens), `workers`
+(the worker threads) and `processes` (see [Processes](#processes)).
+`vuka.run(addr=, workers=, processes=)` and `VUKA_ADDR` / `VUKA_WORKERS` /
+`VUKA_PROCESSES` still win over it; a platform's `$PORT` wins over a file's
 `addr`, not over `SERVER_ADDR`. Development stays a switch of the real
 environment (`--dev`, `VUKA_DEV`), never a file's: a `vuka.toml` deployed
 with the app can't turn development on.
@@ -1634,7 +1635,7 @@ deferring none sends the manifest an older engine knows.
 
 ## Running
 
-`vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None)`:
+`vuka.run(pages="pages", *, addr=None, dev=None, name=None, workers=None, processes=None)`:
 
 | setting | environment | default |
 |---|---|---|
@@ -1642,6 +1643,7 @@ deferring none sends the manifest an older engine knows.
 | development (the dev loop, errors in responses, verbose engine logs) | `--dev` or `VUKA_DEV=1` | off |
 | the app's name (the page title) | | the script's folder name |
 | worker threads running page calls (see [Workers](#workers)) | `VUKA_WORKERS`, else `[server] workers` (`SERVER_WORKERS`) | `min(8, os.cpu_count())` |
+| processes serving the app (see [Processes](#processes)); `"auto"` is one per core | `VUKA_PROCESSES`, else `[server] processes` (`SERVER_PROCESSES`) | `1` |
 | the engine binary | `VUKA_ENGINE_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the compiler binary | `VUKA_BIN` | the wheel's, else on `PATH`, else `$GOBIN` / `$GOPATH/bin` / `~/go/bin` |
 | the build artifact (see [Deploying](#deploying-python-apppy-build)) | `VUKA_BUILD` | `auto` |
@@ -1953,13 +1955,52 @@ Page calls run on up to `workers` threads (`vuka.run(workers=N)` or
   counter, a client that isn't thread-safe) needs a `threading.Lock`, or
   `workers=1`. The page's own fields are per call and need nothing.
 - **The GIL**: threads overlap I/O, not Python computation. CPU-bound
-  handlers run in parallel only on a free-threaded Python (3.13t and
-  later); a pool of processes, for CPU-heavy apps on a GIL build, is a
-  later step.
+  handlers run in parallel on a free-threaded Python (3.13t and later), or
+  on a GIL build across [processes](#processes).
 - `vuka.publish` from a handler is sent without waiting for the engine's
   reply (the publishing page's own `info` is ordered behind the running
   call), so it can't deadlock whatever the pool's size; from any other
   thread it waits for the reply.
+
+### Processes
+
+`vuka.run(processes=4)` (or `VUKA_PROCESSES=4`, or `processes = 4` under
+`[server]`; `"auto"` is one per core) serves the app from four processes:
+the one you started and three worker processes forked from it right after
+the app loaded, each with its own pool of `workers` threads. The engine
+schedules every call over all of them, as Go's scheduler runs goroutines:
+one queue, any free process takes the next call, and a page's calls still
+run one at a time in the order they were made — whichever process runs
+each. The page's state lives in the engine, so any process can answer any
+page. Handlers that compute (rendering a big table, crunching numbers) then
+use as many cores as there are processes. App code changes nothing.
+
+**Everything module-level is per process.** Read this before turning it on:
+
+- **Globals and caches**: each process has its own copy of what the app's
+  modules hold. A dict used as a cache is N caches; a counter is N
+  counters. Keep anything shared in the database (or another store all
+  processes reach).
+- **Singleton services** (`@vuka.provide`) are built once *per process*:
+  a database pool per process, so N processes open up to N times its
+  connections — size the pool (and the database's limit) for that.
+- **Threads** started at import run in the main process only; worker
+  processes start none. Timers and background jobs belong in a
+  [cron](#crons), which the engine runs once per tick on one process.
+- **What the engine holds is shared**: pages' state, the visitor's
+  session, the [page cache](#the-page-cache) (a `vuka.cache.purge` from any
+  process purges it for all), `vuka.publish` (a publish from any process
+  reaches every subscribed page).
+
+A worker process that dies is replaced at once and the line saying so goes
+to stderr (`vuka: worker process 4312 exited (signal 9) after 812.4s;
+starting another`); calls it was running fail as a raising handler's do
+(the page keeps its state), every other call goes to the others meanwhile.
+Ctrl-C (or SIGTERM to the main process) stops the engine, then every
+worker process. Under `--dev` the app runs as one process, with a note:
+the dev loop reloads code in place, which one process sees. `vuka.testing`
+is one process too. Windows (no `fork`) runs as one process, with a note,
+as does an engine predating the `processes` call.
 
 ### Async handlers
 
