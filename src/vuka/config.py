@@ -301,7 +301,9 @@ def section(name: str, cls: type[T]) -> Section[T]:
     if not (isinstance(cls, type) and dataclasses.is_dataclass(cls)):
         raise VukaError(f"{where}: vuka.config.section({name!r}, {cls!r}): the table's type is a @dataclass")
     if name == SERVER:
-        raise VukaError(f"{where}: [server] is the SDK's (addr, workers): name the app's table something else")
+        raise VukaError(
+            f"{where}: [server] is the SDK's (addr, workers, processes): name the app's table something else"
+        )
     fields = _fields(cls, where)
     s = Section(name, cls, fields, _defaults(cls), where)
     module = frame.f_globals.get("__name__", "")
@@ -347,7 +349,7 @@ def sections() -> list[Section[Any]]:
 
 
 #: [server]'s fields, declared by the SDK for every app reading config.
-_SERVER_FIELDS = {"addr": "string", "workers": "int"}
+_SERVER_FIELDS = {"addr": "string", "workers": "int", "processes": "any"}
 
 
 def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any]:

@@ -59,7 +59,8 @@ class App:
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
-        presence, bind (an ``on_change`` hook), the kit, deferred groups and caches, when it uses them."""
+        presence, bind (an ``on_change`` hook), the kit, deferred groups, crons and identity, when it uses them.
+        The SDK's own (``CAPS``) take the rest — ``cache`` among them, for :mod:`vuka.cache`."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -86,10 +87,6 @@ class App:
             out.append("crons")
         if _identity.loader is not None:
             out.append("identity")  # with the SDK's "session"
-        if any(p.spec.cache is not None for p in self.pages) or any(
-            e.cache is not None for e in _endpoints.endpoints()
-        ):
-            out.append("cache")
         return out
 
 

@@ -64,7 +64,7 @@ Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 READ_TIMEOUT = 60.0
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors")
+CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors", "cache")
 
 
 class Worker:

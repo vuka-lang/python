@@ -76,6 +76,7 @@ type opts struct {
 	evWarm, evDur       time.Duration
 	fanK                int
 	pubN                int
+	httpPath            string
 }
 
 func cmdRun(args []string) error {
@@ -93,6 +94,7 @@ func cmdRun(args []string) error {
 	fs.DurationVar(&o.evDur, "event-for", 8*time.Second, "event measured time")
 	fs.IntVar(&o.fanK, "fanout-publishes", 30, "publishes per fan-out row, one at a time")
 	fs.IntVar(&o.pubN, "pubrate-publishes", 500, "publishes per publish-rate row, back to back")
+	fs.StringVar(&o.httpPath, "http-path", "", "run only the HTTP row, GETting this path (the processes row: /work)")
 	fs.Parse(args)
 	if o.name == "" {
 		return errors.New("run: -name is required")
@@ -104,6 +106,14 @@ func cmdRun(args []string) error {
 		b, _ := json.Marshal(Row{Target: o.name, Run: o.run, Row: row, Order: order, M: m})
 		fmt.Println(string(b))
 		fmt.Fprintf(os.Stderr, "  %-12s %-28s %s\n", o.name, row, fmtM(m))
+	}
+	if o.httpPath != "" {
+		m, err := httpRow(ctx, o, o.httpPath)
+		if err != nil {
+			return fmt.Errorf("http %s: %w", o.httpPath, err)
+		}
+		emit(fmt.Sprintf("http %s c=%d", o.httpPath, o.httpC), m)
+		return nil
 	}
 
 	for _, ev := range []struct{ n, rate int }{{50, 10}, {100, 20}, {100, 100}} {
