@@ -45,15 +45,8 @@ def main() -> int:
     assert ready["method"] == "ready", ready
     with open(args["--manifest"]) as f:
         assert json.load(f) == ready["params"]["manifest"]
-    assert ready["params"].get("caps") == [
-        "update",
-        "resubscribe",
-        "endpoints",
-        "flash",
-        "session",
-        "config",
-        "push",
-    ], ready["params"].get("caps")
+    caps = ready["params"].get("caps")
+    assert caps == ["update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors"], caps
     addr = os.environ.get("FAKE_ENGINE_ADDR") or f"127.0.0.1:{9000 + launch}"
     s.sendall(encode_frame({"id": ready["id"], "r": {"addr": addr}}))
     _log(f"serving {ready['params']['manifest']['name']} on {addr}")

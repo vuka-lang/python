@@ -119,6 +119,7 @@ class Page(vuka.Live):
 @vuka.guard                        # a check before a page mounts
 def signed_in(ctx): ...            # None/True, vuka.Redirect(url), vuka.Refuse(code, msg)
 
+raise vuka.Invalid(email="taken")  # a form's field errors, from its submit handler
 vuka.publish(topic, data)          # broadcast, from anywhere
 vuka.run()                         # serve the app
 
@@ -1031,6 +1032,47 @@ def save(self, form: dict, notes: Notes):
     note = notes.add(form["text"])
     self.navigate(f"/notes/{note.id}")
 ```
+
+## Field errors
+
+A check only the handler can make — an email already registered — answers
+the form with `vuka.Invalid`:
+
+```python
+@dataclass
+class Signup:
+    email: str
+
+@vuka.live("/register")
+class Register(vuka.Live):
+    def save(self, form: Signup, users: Users):
+        if users.exists(form.email):
+            raise vuka.Invalid(email="That email address is already registered", _="Please fix the form")
+        users.create(form.email)
+```
+
+```html
+<form onSubmit={save}>
+  <label for="email">Email</label>
+  <input type="email" name="email" id="email"/>
+  <button>Create account</button>
+</form>
+```
+
+Each keyword names a control of the form (its `name`) with its message, a
+string or a list (the field shows the first); `_` is the form's own; a
+mapping takes names that aren't identifiers (`vuka.Invalid({"address.city":
+"Enter a city"})`). The page shows them as a Go form does: the message
+before its control, the control marked invalid, and the error summary at
+the top of the form, where focus moves. They stay until the form is
+submitted again; the next submit without errors clears them. The markup
+needs nothing for it.
+
+**The page's state doesn't change**: whatever the handler set on `self`
+before raising is dropped, and the engine keeps the state it had.
+Returning `vuka.Invalid(...)` is the same. Only a form's submit handler
+takes field errors; from any other handler (or with an engine without the
+`form_errors` cap) it fails the call with code `invalid`.
 
 ## Running
 

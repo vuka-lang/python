@@ -34,6 +34,7 @@ for a message the next page shows once (read as ``messages``);
 :mod:`vuka.config` for the app's ``vuka.toml`` settings.
 :func:`context_processor` for template variables every template reads, and
 :func:`refresh` to recompute them after an event.
+:class:`Invalid` for a form's field errors.
 
 Any of the functions the app hands over — handlers, endpoints, guards,
 providers — may be an ``async def``; it runs on the SDK's event loop.
@@ -47,7 +48,7 @@ from ._context import context_processor, refresh
 from . import config
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
-from ._errors import VukaError
+from ._errors import Invalid, VukaError
 from ._flash import flash
 from ._fields import Bind, Presence, State, Stream, Upload, Url
 from ._guard import Redirect, Refuse, guard
@@ -61,6 +62,7 @@ __all__ = [
     "Bind",
     "Context",
     "Html",
+    "Invalid",
     "Live",
     "Presence",
     "Redirect",

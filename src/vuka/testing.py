@@ -663,6 +663,7 @@ class TestApp:
                 raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
             caps = res.get("caps") if isinstance(res, dict) else None
             worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
+            worker.form_errors = isinstance(caps, list) and "form_errors" in caps
             worker.push = isinstance(caps, list) and "push" in caps
             _config.apply(res.get("config") if isinstance(res, dict) else None)
             # eager singletons, once the app's settings are resolved (vuka.config)

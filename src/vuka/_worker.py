@@ -19,6 +19,12 @@ With an engine taking pushes (``push`` in ready's caps), a reply to
 (``self.push_event``) — and an event's reply its handler's return value as
 ``result``, which a push's Success reads.
 
+With an engine taking field errors (``form_errors``), an event handler
+raising or returning :class:`vuka.Invalid` answers ``{"state", "errors"}``:
+the state the engine sent — whatever the handler changed is dropped — and
+the errors by field. Without the cap, or from any other call, it is an
+``invalid`` error of the call.
+
 Every handler runs through :meth:`Worker._call`, the injection seam: the
 container (``vuka._di``) maps the wire arguments and injects the rest.
 The call's visitor (``ctx.visitor``) rides its Context; what the handler
@@ -40,7 +46,7 @@ from typing import Any
 
 from . import _aio, _context, _di, _endpoints, _flash
 from ._visitor import with_writes
-from ._errors import HandlerError, did_you_mean
+from ._errors import HandlerError, Invalid, did_you_mean
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
 
@@ -51,7 +57,7 @@ Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 READ_TIMEOUT = 60.0
 
 #: The protocol's optional parts this SDK takes, for ready's "caps".
-CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push")
+CAPS = ("update", "resubscribe", "endpoints", "flash", "session", "config", "push", "form_errors")
 
 
 class Worker:
@@ -64,10 +70,13 @@ class Worker:
         dev: bool = False,
         guards: dict[str, GuardSpec] | None = None,
         processors: dict[str, _context.ProcessorSpec] | None = None,
+        form_errors: bool = True,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
         self.resubscribe = resubscribe
+        #: whether event replies may carry "errors": the engine listed the cap
+        self.form_errors = form_errors
         #: the services handlers are injected with
         self.container = container if container is not None else _di.Container(_di.Graph.build(components))
         #: vuka.Context.dev
@@ -264,20 +273,42 @@ class Worker:
         if not _aio.is_async(func):
             token = _context.begin()
             try:
-                inst._vuka_result = container.call(spec, inst, func, ctx, args)
+                try:
+                    result = container.call(spec, inst, func, ctx, args)
+                except Invalid as e:
+                    return self._invalid(call, params, e)
             finally:
                 names = _context.end(token)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
+            inst._vuka_result = result
             return with_writes(refreshed(reply(), names), ctx.visitor)
 
         async def run() -> dict[str, Any]:
             token = _context.begin()
             try:
-                inst._vuka_result = await container.acall(spec, inst, func, ctx, args)
+                try:
+                    result = await container.acall(spec, inst, func, ctx, args)
+                except Invalid as e:
+                    return self._invalid(call, params, e)
             finally:
                 names = _context.end(token)
+            if isinstance(result, Invalid):
+                return self._invalid(call, params, result)
+            inst._vuka_result = result
             return with_writes(refreshed(reply(), names), ctx.visitor)
 
         return _aio.submit(run())
+
+    def _invalid(self, call: str, params: dict[str, Any], inv: Invalid) -> dict[str, Any]:
+        """A handler's field errors as its reply: the state the engine sent
+        (the handler's changes dropped) and the errors."""
+        if call != "event":
+            raise HandlerError("invalid", f"vuka.Invalid answers a form's submit, not {call}: {inv.message}")
+        if not self.form_errors:
+            # an engine that can't show them: the call fails with the message
+            raise HandlerError("invalid", inv.message)
+        return {"state": self._state(params), "errors": inv.errors}
 
     def _pushes(self, spec: ComponentSpec, inst: Any, out: dict[str, Any]) -> None:
         """What the call pushed, and an event's return value as its result, into the reply ``out``."""
