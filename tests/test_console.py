@@ -431,6 +431,42 @@ def test_terminal_banner_once_restarts_silent(tmp_path):
     assert not re.search(r"\d{4}/\d\d/\d\d", shown), shown
 
 
+def test_compiling_answers_as_the_compiler(tmp_path):
+    """The counting wrapper is the compiler to load_app: the compiler's whole
+    surface passes through (vuka-lang/python#55)."""
+    from vuka._ir import CliCompiler
+
+    seen = []
+
+    class Compiler:
+        takes_context = True
+
+        def __call__(self, markup, filename, display, **kw):
+            seen.append(kw)
+            return {"d": []}
+
+        def texts(self, templates, display):
+            return [f"text {t}" for t in templates]
+
+        def head(self, markup, filename, display):
+            return {"head": markup}
+
+    surface = {n for n in dir(CliCompiler) if not n.startswith("_")}
+    assert surface == {"takes_context", "texts", "head"}  # a new attribute: pass it through and test it here
+    (tmp_path / "a.vuka.html").write_text("")
+    c = Console(io.StringIO(), ticker=False)
+    with c.compiling(tmp_path, Compiler()) as counted:
+        for name in surface:
+            assert hasattr(counted, name), name
+        assert counted.takes_context is True
+        assert counted.texts(["Home"], "a") == ["text Home"]
+        assert counted.head("<head/>", "h.vuka.html", "h") == {"head": "<head/>"}
+        counted("<div/>", "a.vuka.html", "a", signals=["x"], context="[]", state=[])
+    assert seen == [{"signals": ["x"], "context": "[]", "state": []}]
+    with c.compiling(tmp_path, lambda markup, filename, display, **kw: None) as counted:
+        assert getattr(counted, "texts", None) is None and getattr(counted, "takes_context", False) is False
+
+
 def test_compiling_keeps_the_compilers_other_calls(tmp_path, monkeypatch):
     """The startup compile's counting wrapper is still the compiler: its
     title (texts), head and template-variable support reach load_app."""

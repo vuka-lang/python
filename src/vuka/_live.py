@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di
+from . import _reads
 from . import cache as _cache
 from ._errors import HandlerError, VukaError, did_you_mean
 from ._fields import (
@@ -58,7 +59,7 @@ LIFECYCLE = frozenset(
 )
 
 #: The methods ``vuka.Live`` gives a page: never events.
-PUSHES = frozenset({"navigate", "patch", "push_event"})
+PUSHES = frozenset({"navigate", "patch", "push_event", "reread"})
 
 #: When a deferred group loads: once the page's live socket joins, or once
 #: its fallback scrolls near the viewport.
@@ -144,6 +145,26 @@ class Live:
 
     # -- pushes: what the page does in the browser once the reply is applied
 
+    def reread(self, *names: str) -> None:
+        """Have the engine run the page's queries (:func:`vuka.query`) again
+        before this call's reply renders: those named, every one when none is.
+
+        Called from an event, ``info``, ``update`` or ``on_change`` that wrote
+        what they read; in ``mount`` it is a no-op (the queries ran just before).
+        """
+        spec = type(self).__vuka__
+        if not spec.reads:
+            raise VukaError(f"{spec.name}.reread: {spec.name} has no queries (vuka.query) for the engine to run again")
+        have = [r["name"] for r in spec.reads]
+        for n in names:
+            if n not in have:
+                raise VukaError(
+                    f"{spec.name}.reread({n!r}): {spec.name} has no query {n!r}{did_you_mean(str(n), have)}"
+                )
+        for n in names or have:
+            if n not in self._vuka_reread:
+                self._vuka_reread.append(n)
+
     def navigate(self, url: str, *, replace: bool = False) -> None:
         """Move the browser to another page, ``url``, once this call's reply is applied.
 
@@ -212,6 +233,8 @@ class FieldSpec:
     #: a stream's key, limit and trim; a presence list's topic
     stream: StreamBinding | None = None
     presence: PresenceBinding | None = None
+    #: the query the engine fills it with (vuka.query); None: the app's
+    query: Any = None
 
     def manifest(self) -> dict[str, Any]:
         if self.upload is not None:
@@ -347,6 +370,10 @@ class ComponentSpec:
     signals: dict[str, Any] = field(default_factory=dict)
     #: cache=: how long the engine keeps the page's mount (vuka.cache); None: never
     cache: Any = None
+    #: the queries the engine runs for the page (vuka.query), as the manifest's reads
+    reads: list[dict[str, Any]] = field(default_factory=list)
+    #: the manifest's mount when the engine mounts the page alone; None: the app mounts it
+    engine_mount: dict[str, Any] | None = None
 
     # -- instances ----------------------------------------------------
 
@@ -359,6 +386,7 @@ class ComponentSpec:
         inst._vuka_resubscribe = resubscribe
         inst._vuka_track = []
         inst._vuka_untrack = []
+        inst._vuka_reread = []
         state = state or {}
         for f in self.fields.values():
             if f.upload is not None:
@@ -461,6 +489,10 @@ class ComponentSpec:
             out["crumbs"] = self.crumbs_ir
         if self.has_on_change:
             out["on_change"] = True
+        if self.reads:
+            out["reads"] = self.reads
+        if self.engine_mount is not None:
+            out["mount"] = self.engine_mount
         return out
 
     def texts(self) -> list[str]:
@@ -514,6 +546,7 @@ def live(
     title: str | None = None,
     crumbs: Any = (),
     cache: Any = None,
+    load: Any = None,
 ):
     """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None)``.
 
@@ -544,6 +577,9 @@ def live(
     ``ui.PageTitle(ctx)`` and ``ui.PageCrumbs(ctx)``.
     ``cache`` (a :class:`vuka.Cache`) lets the engine keep the page's mount
     and serve its loads without calling the app (:mod:`vuka.cache`).
+    ``load`` is a :func:`vuka.query` (or a tuple of them) the engine runs
+    before the page renders, its one row's columns filling the fields they
+    name; no row is the page's 404 (:mod:`vuka._reads`).
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -556,6 +592,9 @@ def live(
         spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards_)
         spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
         spec.cache = _cache.check(cache, f"@vuka.live on {spec.name}")
+        queries = {f.name: f.query for f in spec.fields.values() if f.query is not None}
+        spec.reads = _reads.build(spec, queries, _reads.loads_arg(spec.name, load))
+        spec.engine_mount = _reads.engine_mount(spec)
         spec.page = current_page.get()
         # the decorating frame's line: a page's header is compiled with the
         # .vuka.html's own lines, so this is the page file's line
@@ -957,6 +996,10 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
                 f"str, int, float or bool, not {getattr(base, '__name__', base)!r}"
             )
         default = getattr(cls, fname, None)
+        query = None
+        if isinstance(default, _reads.Query):
+            query = default
+            default = _reads.field_query(cls, fname, kind, url, deferred, bind, query)
         default, debounce = _bind_default(cls.__name__, fname, kind, base, bind, default)
         out[fname] = FieldSpec(
             name=fname,
@@ -966,6 +1009,7 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
             optional=optional,
             group=(deferred.group or fname) if deferred is not None else None,
             bind=debounce,
+            query=query,
         )
     for f in out.values():
         if f.presence is not None and f.presence.field is not None:
