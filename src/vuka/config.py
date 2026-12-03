@@ -57,7 +57,8 @@ T = TypeVar("T")
 FILE = "vuka.toml"
 #: The environment variable naming the --config file, as for a Go app.
 EXPLICIT_ENV = "VUKA_CONFIG"
-#: The SDK's own table: where the engine listens and how many workers run calls.
+#: The SDK's own table: where the engine listens, how many workers run calls,
+#: and the replicas' settings the engine reads (relay, live_key, replicas).
 SERVER = "server"
 
 
@@ -289,7 +290,9 @@ def section(name: str, cls: type[T]) -> Section[T]:
     if not (isinstance(cls, type) and dataclasses.is_dataclass(cls)):
         raise VukaError(f"{where}: vuka.config.section({name!r}, {cls!r}): the table's type is a @dataclass")
     if name == SERVER:
-        raise VukaError(f"{where}: [server] is the SDK's (addr, workers): name the app's table something else")
+        raise VukaError(
+            f"{where}: [server] is the SDK's (addr, workers, relay, live_key, replicas): name the app's table something else"
+        )
     fields = _fields(cls, where)
     s = Section(name, cls, fields, _defaults(cls), where)
     module = frame.f_globals.get("__name__", "")
@@ -334,8 +337,14 @@ def sections() -> list[Section[Any]]:
 # -- the manifest ---------------------------------------------------------------
 
 
-#: [server]'s fields, declared by the SDK for every app reading config.
-_SERVER_FIELDS = {"addr": "string", "workers": "int"}
+#: [server]'s fields, declared by the SDK for every app reading config. relay,
+#: live_key and replicas are the engine's alone (several engines serving the
+#: app, vuka-lang/web#186): the SDK declares them and the engine reads them.
+_SERVER_FIELDS = {"addr": "string", "workers": "int", "relay": "string", "live_key": "string", "replicas": "int"}
+
+#: The replicas' settings set by the environment alone still make the engine
+#: resolve the config: a deployment may set nothing else.
+_REPLICA_ENV = ("SERVER_RELAY", "SERVER_LIVE_KEY", "SERVER_REPLICAS")
 
 
 def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any]:
@@ -345,7 +354,8 @@ def manifest_part(project: Path | None, *, force: bool = False) -> dict[str, Any
     file = project / FILE if project is not None else None
     has_file = file is not None and file.is_file()
     secs = sections()
-    if not (force or has_file or secs or _explicit or os.environ.get(EXPLICIT_ENV)):
+    replicas = any(os.environ.get(v) for v in _REPLICA_ENV)
+    if not (force or has_file or secs or replicas or _explicit or os.environ.get(EXPLICIT_ENV)):
         return {}
     out: dict[str, Any] = {
         "config": [{"section": SERVER, "fields": dict(_SERVER_FIELDS), "from": "the vuka SDK"}]
