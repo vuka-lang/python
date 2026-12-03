@@ -124,8 +124,16 @@ func cmdRun(args []string) error {
 		emit(fmt.Sprintf("pubrate m=%d", subs), rate)
 	}
 	// HTTP last: every GET parks a session until its join times out, and
-	// on the engine expiring ones reach the host as unmounts.
-	m, err := httpRow(ctx, o)
+	// on the engine expiring ones reach the host as unmounts. The cached
+	// counter (/cached: the same page, its mount kept by the engine's page
+	// cache, vuka-lang/web#202; a Go page renders it as it renders /) goes
+	// first, so the uncached row's conditions are what they were.
+	m, err := httpRow(ctx, o, "/cached?step=5")
+	if err != nil {
+		return fmt.Errorf("http cached: %w", err)
+	}
+	emit(fmt.Sprintf("http cached c=%d", o.httpC), m)
+	m, err = httpRow(ctx, o, "/?step=5")
 	if err != nil {
 		return fmt.Errorf("http: %w", err)
 	}
@@ -153,8 +161,8 @@ var httpc = &http.Client{
 
 // ---- 1. HTTP render ----
 
-func httpRow(ctx context.Context, o opts) (map[string]float64, error) {
-	url := o.base + "/?step=5"
+func httpRow(ctx context.Context, o opts, path string) (map[string]float64, error) {
+	url := o.base + path
 	var errs, bytes atomic.Int64
 	measuring := atomic.Bool{}
 	lats := make([][]time.Duration, o.httpC)
