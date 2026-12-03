@@ -32,6 +32,7 @@ engine is a child process, stopped when the app closes.
 from __future__ import annotations
 
 import contextlib
+import html
 import http.cookiejar
 import json
 import os
@@ -373,6 +374,65 @@ class LivePage(_Document):
             raise EventError(url, str(reply.get("error", "")), reply)
         return reply
 
+    # -- uploads
+
+    def upload(
+        self,
+        field: str,
+        data: bytes | str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        content_type: str = "application/octet-stream",
+        timeout: float = TIMEOUT,
+    ) -> dict[str, Any]:
+        """Send a file to the upload field ``field``, as a browser's form does.
+
+        ``data`` is the file's bytes, or a path to read them from (its name
+        the file's, unless ``name`` is given). The file goes to the engine's
+        upload route as multipart, with the ticket the field's control
+        rendered. Returns the engine's answer with its ``status``:
+        ``{"status": 200, "ref", "name", "size"}``, or ``{"status": 413,
+        "error": "max"}`` for a file the field refused. The page's patches
+        follow; wait for them with :meth:`expect`.
+        """
+        if not isinstance(data, bytes):
+            path = Path(data)
+            data, name = path.read_bytes(), name or path.name
+        m = re.search(rf'name="_vk_upload\.{re.escape(field)}" value="([^"]*)"', self.html)
+        if m is None:
+            raise AssertionError(f"upload {field}: the page renders no upload control for {field}")
+        ticket = html.unescape(m.group(1))
+        boundary = "vuka-testing-" + os.urandom(8).hex()
+
+        def part(disposition: str, ctype: str | None, body: bytes) -> bytes:
+            head = f"--{boundary}\r\nContent-Disposition: form-data; {disposition}\r\n"
+            if ctype:
+                head += f"Content-Type: {ctype}\r\n"
+            return head.encode() + b"\r\n" + body + b"\r\n"
+
+        filename = (name or "file").replace('"', "%22").replace("\r", "").replace("\n", "")
+        body = (
+            part(f'name="_vk_upload.{field}"', None, ticket.encode())
+            + part(f'name="_vk_file.{field}"; filename="{filename}"', content_type, data)
+            + f"--{boundary}--\r\n".encode()
+        )
+        req = urllib.request.Request(
+            self.app.url("/_vuka/upload"),
+            data=body,
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": self.app.url("")},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read() if e.fp is not None else b"{}"
+        try:
+            answer = json.loads(raw or b"{}")
+        except ValueError:
+            answer = {"body": raw.decode("utf-8", "replace")}
+        return {"status": status, **answer}
+
     # -- waiting
 
     def expect(self, text: str, *, timeout: float = 5.0) -> LivePage:
@@ -497,6 +557,7 @@ class TestApp:
                 # a test wants to read what a handler raised: the page gets its text, as in development
                 error_message=lambda e: f"{type(e).__name__}: {e}",
             ).start()
+            worker.conn = self._conn
             try:
                 res = self._conn.call(
                     "ready", {"manifest": app.manifest, "caps": list(CAPS) + app.caps()}, timeout=_run.READY_TIMEOUT

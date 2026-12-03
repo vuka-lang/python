@@ -65,7 +65,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio, _live
+from . import _aio, _flash, _live
 from ._errors import VukaError, did_you_mean
 from ._visitor import Visitor, visitor_of
 
@@ -107,6 +107,18 @@ class Context:
     event: str | None = None
     dev: bool = False
     visitor: Visitor = field(default_factory=Visitor, compare=False)
+    _files: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def uploads(self, name: str) -> list[Any]:
+        """The completed files of the upload field ``name`` on an event call
+        (``vuka.UploadedFile``, each ``.read()``, ``.open()``, ``.chunks()``);
+        ``[]`` when it holds none. A file read in an event that succeeds is
+        consumed: the next event no longer has it."""
+        return list(self._files.get(name, ()))
+
+    def flash(self, text: str, level: str = "info") -> None:
+        """Add a message for the visitor: :func:`vuka.flash`."""
+        _flash.flash(text, level)
 
     @property
     def user(self) -> Any:
@@ -114,8 +126,13 @@ class Context:
         return self.visitor.user
 
 
-def context_of(call: str, params: Mapping[str, Any], event: str | None = None, *, dev: bool = False) -> Context:
-    """The Context of one engine call, from what its params carry."""
+def context_of(
+    call: str, params: Mapping[str, Any], event: str | None = None, *, dev: bool = False, read: Any = None
+) -> Context:
+    """The Context of one engine call, from what its params carry; ``read``
+    is the engine's read_upload, which an event's files read with."""
+    from ._uploads import files_of
+
     session, url, path = params.get("session"), params.get("url"), params.get("params")
     return Context(
         session=session if isinstance(session, str) else None,
@@ -125,6 +142,7 @@ def context_of(call: str, params: Mapping[str, Any], event: str | None = None, *
         event=event,
         dev=dev,
         visitor=visitor_of(params, call),
+        _files=files_of(params, read) if call == "event" else {},
     )
 
 
@@ -394,7 +412,7 @@ class Graph:
         g = cls(registry.snapshot())
         specs = components.values() if isinstance(components, Mapping) else components
         for spec in specs:
-            for name in ("mount", "update", "info"):
+            for name in ("mount", "update", "info", "presence_diff"):
                 if getattr(spec, f"has_{name}"):
                     g.plan(spec, spec.method(name))
             for ev in spec.events.values():
@@ -506,9 +524,14 @@ class Graph:
             wire.append(prm)
         if not _aio.is_async(func):
             self._check_sync_handler(where, owner, slots)
-        hook = {"mount": "mount(self)", "update": "update(self)", "info": "info(self, topic, data)"}.get(name)
+        hook = {
+            "mount": "mount(self)",
+            "update": "update(self)",
+            "info": "info(self, topic, data)",
+            "presence_diff": "presence_diff(self, topic, joins, leaves)",
+        }.get(name)
         if hook is not None:
-            n = 2 if name == "info" else 0
+            n = {"info": 2, "presence_diff": 3}.get(name, 0)
             positional = [p for p in wire if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
             required = [p for p in positional if p.default is p.empty]
             variadic = any(p.kind == p.VAR_POSITIONAL for p in wire)
