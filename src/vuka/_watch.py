@@ -140,11 +140,23 @@ def project_modules(app_dir: Path) -> dict[str, Path]:
 
 def watched(pages_dir: Path, app_dir: Path, extra: Iterable[Path] = ()) -> list[Path]:
     """The files the dev loop watches: every page, every layout, every
-    project module, and ``extra`` (the stylesheet's and the islands' inputs)."""
+    error page, template component, every project module, and ``extra``
+    (the stylesheet's and the islands' inputs)."""
     pages = [p.resolve() for p in discover(pages_dir)] if pages_dir.is_dir() else []
     ldir = pages_dir.parent / "layouts"
     layouts = [p.resolve() for p in discover(ldir)] if ldir.is_dir() else []
-    return pages + layouts + list(project_modules(app_dir).values()) + [Path(p).resolve() for p in extra]
+    edir = pages_dir.parent / "errors"
+    errors = [p.resolve() for p in discover(edir)] if edir.is_dir() else []
+    cdir = pages_dir.parent / "components"
+    components = [p.resolve() for p in discover(cdir)] if cdir.is_dir() else []
+    return (
+        pages
+        + layouts
+        + errors
+        + components
+        + list(project_modules(app_dir).values())
+        + [Path(p).resolve() for p in extra]
+    )
 
 
 # -- what to rebuild ----------------------------------------------------
@@ -169,6 +181,9 @@ class Plan:
     pages: frozenset[Path] = field(default_factory=frozenset)
     files: list[Path] = field(default_factory=list)
     islands: bool = False
+    #: the app's settings files changed (``vuka.toml``, the --config file):
+    #: the engine restarts to resolve them again, whatever the rebuild
+    config: bool = False
 
 
 def plan(
@@ -179,6 +194,7 @@ def plan(
     css: Collection[Path] = (),
     islands: Collection[Path] = (),
     islands_dir: Path | None = None,
+    config: Collection[Path] = (),
 ) -> Plan | None:
     """The rebuild a batch of changes needs, or None for none.
 
@@ -188,7 +204,23 @@ def plan(
     A batch changing only the stylesheet's files (``css``) is a css build;
     one changing only the islands' (``islands``, or any file under
     ``islands_dir``, which catches a deleted one) an islands build.
+    A settings file changing (``config``: ``vuka.toml``, the ``--config``
+    file) marks the plan ``config``; alone, it is a ``"config"`` plan.
     """
+    settings = frozenset(Path(p).resolve() for p in config)
+    touched = sorted(p for p in changes.added | changes.removed | changes.modified if p in settings)
+    if touched:
+        rest = Changes(changes.added - settings, changes.removed - settings, changes.modified - settings)
+        p = (
+            plan(rest, pages_dir=pages_dir, main_file=main_file, css=css, islands=islands, islands_dir=islands_dir)
+            if rest
+            else None
+        )
+        if p is None:
+            return Plan("config", files=touched, config=True)
+        p.files = sorted(p.files + touched)
+        p.config = True
+        return p
     isl = frozenset(Path(p).resolve() for p in islands)
     root = Path(islands_dir).resolve() if islands_dir is not None else None
 
@@ -219,11 +251,16 @@ def plan(
         return p
     pages_dir = pages_dir.resolve()
     layouts_dir = pages_dir.parent / "layouts"
+    errors_dir = pages_dir.parent / "errors"
+    components_dir = pages_dir.parent / "components"
 
     def is_page(p: Path) -> bool:
-        # a layout rebuilds as a page does: the app's layouts compile again
-        # with the pages it rebuilds
-        return p.name.endswith(SUFFIX) and (p.is_relative_to(pages_dir) or p.is_relative_to(layouts_dir))
+        # a layout, an error page or a template component rebuilds as a page
+        # does: they compile again with the pages it rebuilds (a component's
+        # callers too)
+        return p.name.endswith(SUFFIX) and any(
+            p.is_relative_to(d) for d in (pages_dir, layouts_dir, errors_dir, components_dir)
+        )
 
     pages = frozenset(p for p in changes.added | changes.removed | changes.modified if is_page(p))
     modules = sorted(p for p in changes.removed | changes.modified if not is_page(p))

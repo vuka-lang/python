@@ -23,14 +23,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _aio, _css, _di, _islands
+from . import _aio, _build, _css, _di, _islands
+from . import config as _config
 from ._app import App, load_app
 from ._console import Console
 from ._dev import DevLoop, Rebuild, describe, dev_requested
 from ._errors import RemoteError, VukaError
 from ._ir import CliCompiler
 from ._live import to_json
-from ._pool import DEFAULT_WORKERS, resolve_workers
+from ._pool import DEFAULT_WORKERS, WORKERS_ENV, resolve_workers
 from ._protocol import Connection, ConnectionClosed
 from ._watch import INTERVAL
 from ._worker import CAPS, Worker
@@ -142,6 +143,15 @@ def _binary(env: str, given: str | None, what: str) -> str:
     )
 
 
+def _binary_or_exit(env: str, what: str) -> str:
+    """:func:`_binary`, or the problem printed and exit status 1."""
+    try:
+        return _binary(env, None, what)
+    except VukaError as e:
+        print(f"vuka: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
+
+
 def _go_bins() -> list[Path]:
     """Where ``go install`` puts binaries: $GOBIN, else $GOPATH/bin, else ~/go/bin."""
     gobin = os.environ.get("GOBIN")
@@ -169,6 +179,11 @@ LIVE_KEY_ENV = "VUKA_DEV_LIVE_KEY"
 _PINNED_ADDR_ENV = "_VUKA_DEV_ADDR"
 
 
+#: Set by the dev loop when it trial-runs an edited app.py: run() exits at once,
+#: so only the script's imports and top-level code are checked.
+CHECK_ENV = "VUKA_DEV_CHECK"
+
+
 def run(
     pages: str | os.PathLike[str] = "pages",
     *,
@@ -190,7 +205,16 @@ def run(
     sessions side by side. Startup problems print with their file and
     line and exit with status 1 (in development the app waits for a fix
     instead); Ctrl-C stops the engine and returns.
+
+    Without ``addr`` and ``workers`` (and ``$VUKA_ADDR``, ``$VUKA_WORKERS``),
+    ``[server]`` of the app's ``vuka.toml`` sets them, through the same layers
+    as any setting (``SERVER_ADDR``, ``SERVER_WORKERS``; see
+    :mod:`vuka.config`). ``python app.py --config-dump`` prints every
+    setting, its value and where it came from, and exits.
     """
+    if os.environ.get(CHECK_ENV) == "1":
+        # the dev loop's trial run of an edited app.py: it imported cleanly
+        raise SystemExit(0)
     base = _app_dir()
     pages_dir = Path(pages)
     if not pages_dir.is_absolute():
@@ -198,22 +222,34 @@ def run(
     if dev is None:
         dev = dev_requested() or _truthy(os.environ.get("VUKA_DEV"))
     addr = addr or os.environ.get("VUKA_ADDR") or None
+    workers_given = workers is not None or bool(os.environ.get(WORKERS_ENV, "").strip())
     if dev:
         addr = os.environ.get(_PINNED_ADDR_ENV) or addr
         if len(os.environ.get(LIVE_KEY_ENV, "")) < 32:
             os.environ[LIVE_KEY_ENV] = secrets.token_hex(32)  # the engines inherit it
     name = name or base.name or "app"
+    if _build.requested():
+        _build.main(base, pages_dir, name, _binary_or_exit(VUKA_ENV, "vuka"))
+        return
     try:
         n_workers = resolve_workers(workers)
         engine = _binary(ENGINE_ENV, None, "vuka-engine")
-        vuka_bin = _binary(VUKA_ENV, None, "vuka")
+        prebuilt = None if dev else _build.prebuilt(base, pages_dir)
     except VukaError as e:
         print(f"vuka: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
-    islands = _islands.Islands.of(pages_dir, base, vuka_bin, dev=dev)
-    compiler = CliCompiler(vuka_bin, islands=islands.source if islands is not None else None)
     console = Console(dev=dev)
-    css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
+    islands = None
+    if prebuilt is not None:
+        compiler: Any = prebuilt
+        css = None
+    else:
+        vuka_bin = _binary_or_exit(VUKA_ENV, "vuka")
+        islands = _islands.Islands.of(pages_dir, base, vuka_bin, dev=dev)
+        compiler = CliCompiler(vuka_bin, islands=islands.source if islands is not None else None)
+        css = _css.Stylesheet.of(base, pages_dir, vuka_bin, minify=not dev)
+    if _config.dump_requested():
+        raise SystemExit(_dump_config(pages_dir, base, compiler, name, engine))
     loop = (
         DevLoop(pages_dir, base, compiler, name, main_file=_main_file(), console=console, css=css, islands=islands)
         if dev
@@ -234,13 +270,16 @@ def run(
             print(f"vuka: {e}", file=sys.stderr, flush=True)
             raise SystemExit(1) from None
     try:
-        with console.compiling(pages_dir, compiler) as counted:
+        verb = "loading" if prebuilt is not None else "compiling"
+        with console.compiling(pages_dir, compiler, verb) as counted:
+            sheet = prebuilt.css if prebuilt is not None else css.output if css is not None else None
             app = load_app(
                 pages_dir,
                 counted,
                 name,
-                css=css.output if css is not None else None,
+                css=sheet,
                 islands=islands.manifest() if islands is not None else None,
+                project=base,
             )
     except Exception as e:
         if loop is None:
@@ -258,7 +297,9 @@ def run(
             _reexec()
         assert r.app is not None
         app = r.app
-    sup = Supervisor(app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers, console=console)
+    sup = Supervisor(
+        app, engine, addr=addr, dev=dev, loop=loop, workers=n_workers, console=console, workers_given=workers_given
+    )
     code = sup.run()
     if code == REEXEC:
         if sup.pinned:
@@ -271,6 +312,61 @@ def run(
 def _main_file() -> Path | None:
     f = getattr(sys.modules.get("__main__"), "__file__", None)
     return Path(f).resolve() if f else None
+
+
+def _dump_config(pages_dir: Path, base: Path, compiler: CliCompiler, name: str, engine: str) -> int:
+    """``--config-dump``: the engine resolves the app's settings, prints each
+    with its value, layer and source (a Go app's dump), and exits; its status."""
+    try:
+        app = load_app(pages_dir, compiler, name, project=base)
+    except VukaError as e:
+        print(f"vuka: {e}", file=sys.stderr, flush=True)
+        return 1
+    manifest = dict(app.manifest)
+    manifest.update(_config.manifest_part(base, force=True))
+    tmp = Path(tempfile.mkdtemp(prefix="vk", dir="/tmp" if len(tempfile.gettempdir()) > 60 else None))
+    sock_path = tmp / "host.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(sock_path))
+        listener.listen(1)
+        listener.settimeout(0.2)
+        proc = subprocess.Popen([engine, "--host-sock", str(sock_path), *_config_args(), "--config-dump"])
+        try:
+            sock = _accept(listener, proc)
+            conn = Connection(sock, None).start()
+            conn.send_request("ready", {"manifest": manifest, "caps": ["config"]})
+            try:
+                return proc.wait(timeout=READY_TIMEOUT)
+            finally:
+                conn.close()
+        finally:
+            _kill_proc(proc)
+    finally:
+        listener.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _config_args() -> list[str]:
+    """The engine's ``--config``: the file the script was started with."""
+    f = _config.explicit_file()
+    return ["--config", f] if f else []
+
+
+def _accept(listener: socket.socket, proc: subprocess.Popen[bytes]) -> socket.socket:
+    """The engine's connection to the host socket."""
+    deadline = time.monotonic() + CONNECT_TIMEOUT
+    while True:
+        try:
+            sock, _ = listener.accept()
+            sock.settimeout(None)
+            return sock
+        except TimeoutError:
+            pass
+        if proc.poll() is not None:
+            raise VukaError(f"the engine exited ({proc.returncode}) before connecting to the host socket")
+        if time.monotonic() > deadline:
+            raise VukaError(f"the engine didn't connect to the host socket in {CONNECT_TIMEOUT:.0f}s")
 
 
 def _reexec() -> None:
@@ -305,21 +401,31 @@ class Supervisor:
         loop: DevLoop | None = None,
         workers: int = DEFAULT_WORKERS,
         console: Console | None = None,
+        workers_given: bool = True,
     ):
         self.console = console or Console(dev=dev)
+        #: whether ``workers`` was chosen (an argument, $VUKA_WORKERS): else [server] workers sets it
+        self.workers_given = workers_given
         self.app = app
         self.engine = engine
         self.addr = addr
         self.dev = dev
         self.loop = loop
         self.workers = workers
-        self.worker = Worker(app.components, container=_container(app), dev=dev, guards=getattr(app, "guards", None))
+        self.worker = Worker(
+            app.components,
+            container=_container(app),
+            dev=dev,
+            guards=getattr(app, "guards", None),
+            processors=getattr(app, "processors", None),
+        )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
         self.pinned: str | None = None
         self._tmp: Path | None = None
         self._gen = 0
+        self._services_started = False
 
     def _error_message(self, e: BaseException) -> str:
         # what the engine shows the page for a raising handler: the exception
@@ -331,7 +437,6 @@ class Supervisor:
         """Serve until stopped; the services are torn down on the way out,
         whatever the way (stop, a fatal error, the dev loop's restart)."""
         try:
-            self.worker.container.start()
             return self._serve()
         finally:
             self.worker.container.close()
@@ -356,6 +461,14 @@ class Supervisor:
                 started = time.monotonic()
                 with self.console.heartbeat("starting", "engine"):
                     served = self._start(listener, sock_path)
+                if not self._services_started:
+                    # eager singletons, once the app's settings are resolved (vuka.config)
+                    self._services_started = True
+                    try:
+                        self.worker.container.start()
+                    except BaseException:
+                        self._stop()
+                        raise
                 self.console.serving(self.app.name, served, len(self.app.pages))
                 rc = self._wait(listener, sock_path)
                 _set_conn(None)
@@ -377,6 +490,15 @@ class Supervisor:
         except _Reexec as e:
             self._stop()
             print(f"vuka: {e}; restarting the process", flush=True)
+            return REEXEC
+        except _Refused as e:
+            self._kill()
+            if self.loop is None:
+                print(f"vuka: {e}", file=sys.stderr, flush=True)
+                return 1
+            # development: the settings (or the app) are fixed by a save
+            self.loop.console.error(f"vuka: {e}")
+            self.loop.wait_change()
             return REEXEC
         except KeyboardInterrupt:
             self._stop()
@@ -417,7 +539,7 @@ class Supervisor:
         self, listener: socket.socket, sock_path: Path, manifest_path: Path
     ) -> tuple[subprocess.Popen[bytes], socket.socket]:
         """An engine started and connected to the host socket, not yet ready."""
-        args = [self.engine, "--host-sock", str(sock_path), "--manifest", str(manifest_path)]
+        args = [self.engine, "--host-sock", str(sock_path), "--manifest", str(manifest_path), *_config_args()]
         if self.addr:
             args += ["--addr", self.addr]
         if self.dev:
@@ -454,13 +576,24 @@ class Supervisor:
             error_message=self._error_message,
             workers=self.workers,
         ).start()
+        self.worker.conn = self.conn
         try:
             # guards and layouts are declared only by an app using them, so an
             # app without either works with an engine predating them
             caps = list(CAPS) + (self.app.caps() if hasattr(self.app, "caps") else [])
-            res = self.conn.call("ready", {"manifest": self.app.manifest, "caps": caps}, timeout=READY_TIMEOUT)
+            conn = self.conn
+            # the settings and [server] workers apply on the reader thread,
+            # before it reads the engine's first call
+            pending = conn.send_request(
+                "ready", {"manifest": self.app.manifest, "caps": caps}, callback=self._on_ready(conn)
+            )
+            if not pending.done.wait(READY_TIMEOUT):
+                raise TimeoutError(f"ready: no reply from the engine in {READY_TIMEOUT}s")
+            if pending.error is not None:
+                raise pending.error
+            res = pending.result
         except RemoteError as e:
-            raise VukaError(f"the engine refused the app ({e.code}): {e.message}") from None
+            raise _Refused(f"the engine refused the app ({e.code}): {e.message}") from None
         except Exception as e:  # noqa: BLE001
             raise VukaError(f"ready: {e}") from None
         addr = res.get("addr") if isinstance(res, dict) else None
@@ -469,11 +602,50 @@ class Supervisor:
         # an engine predating caps lists none: replies then carry no topics
         caps = res.get("caps")
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
-        if self.addr and self.addr.rsplit(":", 1)[-1] == "0":
+        asked = self.addr or _config.server().get("addr")
+        if isinstance(asked, str) and asked.rsplit(":", 1)[-1] == "0":
             # a free port, once bound, is the app's: a restarted engine binds it again
             self.addr = self.pinned = addr
         _set_conn(self.conn)
         return addr
+
+    def _on_ready(self, conn: Connection):
+        def applied(res: Any, err: BaseException | None) -> None:
+            if err is not None or not isinstance(res, dict):
+                return
+            _config.apply(res.get("config"))
+            n = _config.server().get("workers")
+            if not self.workers_given and isinstance(n, int) and not isinstance(n, bool) and n >= 1:
+                conn.set_workers(n)
+                self.workers = n
+
+        return applied
+
+    def _check_config(self, listener: socket.socket, sock_path: Path, app: App) -> str | None:
+        """The rebuilt app's settings resolved by a throwaway engine (its
+        --config-dump), while the running one serves: None when they resolve,
+        else the errors."""
+        args = [self.engine, "--host-sock", str(sock_path), *_config_args(), "--config-dump"]
+        proc = subprocess.Popen(
+            args, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+        )
+        try:
+            conn = Connection(_accept(listener, proc), None).start()
+            conn.send_request("ready", {"manifest": app.manifest, "caps": ["config"]})
+            try:
+                _, err = proc.communicate(timeout=READY_TIMEOUT)
+            finally:
+                conn.close()
+        except (VukaError, subprocess.TimeoutExpired) as e:
+            return str(e)
+        finally:
+            _kill_proc(proc)
+        if proc.returncode == 0:
+            return None
+        return (
+            "\n".join(line for line in (err or "").splitlines() if line.strip())
+            or f"the engine exited ({proc.returncode})"
+        )
 
     def _wait(self, listener: socket.socket, sock_path: Path) -> int:
         assert self.proc is not None
@@ -507,6 +679,7 @@ class Supervisor:
             container = _container(r.app, previous=self.worker.container)
             self.worker.components, self.worker.container = r.app.components, container
             self.worker.guards = getattr(r.app, "guards", {})
+            self.worker.processors = getattr(r.app, "processors", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -522,6 +695,12 @@ class Supervisor:
         ``ready``.
         """
         assert r.app is not None
+        configured = getattr(r, "config", False) or self.app.manifest.get("config") != r.app.manifest.get("config")
+        if configured and "config" in r.app.manifest:
+            # settings that don't resolve keep the running build serving
+            problems = self._check_config(listener, sock_path, r.app)
+            if problems is not None:
+                raise _SwapFailed(f"{problems}\nvuka: the previous build keeps serving")
         try:
             proc, sock = self._spawn(listener, sock_path, self._write_manifest(r.app))
         except VukaError as e:
@@ -537,14 +716,18 @@ class Supervisor:
                 sock.close()
                 raise
             self.app = r.app
+            old = self.worker.container
+            if configured:
+                old.close()  # services built from the old settings go: built afresh on first use
             self.worker = Worker(
                 r.app.components,
-                container=_container(r.app, previous=self.worker.container),
+                container=_container(r.app, previous=None if configured else old),
                 dev=self.dev,
                 guards=getattr(r.app, "guards", None),
+                processors=getattr(r.app, "processors", None),
             )
-            self.worker.container.start()
             self._ready(sock)
+            self.worker.container.start()
 
     def _stop(self) -> None:
         """stop, then wait for the engine; a second Ctrl-C kills it."""
@@ -564,6 +747,10 @@ def _container(app: App, previous: _di.Container | None = None) -> _di.Container
     """The app's services; a rebuilt app's container keeps the values its
     providers still build the same way and tears the others down."""
     return _di.Container(getattr(app, "graph", None) or _di.Graph.build(app.components), previous=previous)
+
+
+class _Refused(VukaError):
+    """The engine refused ready: the app's manifest or its settings."""
 
 
 class _SwapFailed(Exception):

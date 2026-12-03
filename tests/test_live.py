@@ -160,13 +160,87 @@ def test_url_field_needs_a_scalar_kind():
             ids: vuka.Url[list] = []
 
 
-def test_state_and_prop_are_reserved():
-    with pytest.raises(VukaError, match="milestone 2 engine support"):
-        vuka.State[int]
-    with pytest.raises(VukaError, match="milestone 2 engine support"):
-        from vuka import State  # noqa: F401
+def test_prop_is_reserved():
     with pytest.raises(VukaError, match="embedded live components"):
         vuka.Prop[int]
+    with pytest.raises(VukaError, match="embedded live components"):
+        from vuka import Prop  # noqa: F401
+
+
+def test_state_is_a_signal():
+    from vuka import State  # importable now
+
+    @vuka.live("/panel")
+    class Panel(vuka.Live):
+        count: int = 0
+        open: State[bool] = False
+        tab: vuka.State[str] = "home"
+        draft: vuka.State[dict] = {"title": ""}
+
+        def inc(self):
+            self.count += 1
+
+    s = spec_of(Panel)
+    assert set(s.fields) == {"count"}
+    assert s.signals == {"open": False, "tab": "home", "draft": {"title": ""}}
+    assert s.manifest()["state"] == {
+        "count": {"kind": "int"},
+        "open": {"kind": "signal", "initial": False},
+        "tab": {"kind": "signal", "initial": "home"},
+        "draft": {"kind": "signal", "initial": {"title": ""}},
+    }
+    assert s.events.keys() == {"inc"}
+    inst = s.new({"count": 2}, "event")
+    assert s.dump(inst) == {"count": 2}  # a signal is never in the host's state
+    with pytest.raises(
+        VukaError, match="Panel.open is a vuka.State signal: the browser keeps it, so a handler can't read it"
+    ):
+        _ = inst.open
+    with pytest.raises(VukaError, match="can't write it"):
+        inst.open = True
+    assert isinstance(Panel.open, vuka._fields.SignalField)
+
+
+def test_state_handler_reading_a_signal_raises_clearly():
+    @vuka.live("/peek")
+    class Peek(vuka.Live):
+        open: vuka.State[bool] = False
+
+        def look(self):
+            return self.open
+
+    s = spec_of(Peek)
+    with pytest.raises(VukaError, match="Peek.open is a vuka.State signal"):
+        s.event("look")(s.new({}, "event"))
+
+
+def test_state_errors():
+    with pytest.raises(VukaError, match="binds from no URL"):
+
+        @vuka.live("/a")
+        class A(vuka.Live):
+            tab: vuka.State[vuka.Url[str]] = "x"
+
+    with pytest.raises(VukaError, match="initial value in the browser, so it is JSON"):
+
+        @vuka.live("/b")
+        class B(vuka.Live):
+            when: vuka.State[object] = object()
+
+    with pytest.raises(VukaError, match="both a field and a method"):
+
+        @vuka.live("/c")
+        class C(vuka.Live):
+            open: vuka.State[bool] = False
+
+            def open(self):  # noqa: F811
+                pass
+
+    with pytest.raises(VukaError, match="isn't a field of D"):
+
+        @vuka.live("/d", subscribe="room:{open}")
+        class D(vuka.Live):
+            open: vuka.State[bool] = False
 
 
 def test_must_inherit_live():

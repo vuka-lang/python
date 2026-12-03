@@ -1,0 +1,30 @@
+<script lang="python">
+import os
+
+import vuka
+
+
+def note(what: str) -> None:
+    with open(os.environ["CALLS_FILE"], "a") as f:
+        f.write(what + "\n")
+
+
+@vuka.live(key="")
+class Panel(vuka.Live):
+    count: int = 0
+    open: vuka.State[bool] = False
+
+    def mount(self):
+        note("mount")
+
+    def inc(self):
+        note("inc " + ",".join(sorted(k for k in vars(self) if not k.startswith("_"))))
+        self.count += 1
+</script>
+
+<main class="panel">
+  <button class="toggle" aria-expanded={open} onClick={open = !open}>menu</button>
+  <button class="tone" onClick={ui.JS.ToggleClass(ui.Ref("box"), "warm")}>tone</button>
+  <section ref="box" class="box" hidden={!open}><p class="count">{count}</p></section>
+  <button class="inc" onClick={inc}>+1</button>
+</main>

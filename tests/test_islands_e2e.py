@@ -140,7 +140,7 @@ def test_island_dev_rebuild(islands):
     page = islands.root / "pages" / "index.vuka.html"
     good = page.read_text()
     page.write_text(good.replace('label="Clicks"', 'lable="Clicks"'))
-    wait_err(a, r"error\[E0380\]: <Counter> has no prop lable")
+    wait_err(a, r"error\[E0389\]: <Counter> has no prop lable")
     wait_err(a, r"did you mean label\?")
     status, _, html = fetch(a.base + "/")
     assert status == 200 and "label&#34;:&#34;Clicks" in html

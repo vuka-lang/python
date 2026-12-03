@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -148,10 +149,11 @@ def test_ir_reads_an_island():
     assert list(_ir.events(tree)) == ["pick"]
     assert sorted(map(tuple, _ir.paths(tree))) == [("count",), ("note",)]
     spec = ComponentSpec.__new__(ComponentSpec)
-    spec.name, spec.events, spec.fields = "Index", {"pick"}, {"count"}
+    field = types.SimpleNamespace(kind="int", upload=None)
+    spec.name, spec.events, spec.fields, spec.signals = "Index", {"pick"}, {"count": field}, {}
     with pytest.raises(VukaError, match="the markup reads note, but note isn't a field of Index"):
         _ir.check(spec, tree, "pages/index.vuka.html", "<Counter/>")
-    spec.fields = {"count", "note"}
+    spec.fields = {"count": field, "note": field}
     spec.events = set()
     with pytest.raises(VukaError, match="binds the event pick, but Index has no method pick"):
         _ir.check(spec, tree, "pages/index.vuka.html", "<Counter onPick={pick}/>")
