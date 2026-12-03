@@ -25,6 +25,7 @@ from typing import Any
 
 from . import _ir
 from ._errors import VukaError, did_you_mean
+from ._context import BUILTINS
 from ._pages import SUFFIX, discover, display_path
 
 #: A page without layout= renders in this layout, when the app has it.
@@ -123,9 +124,10 @@ def check_reads(
     """Every field a page's layouts read is one of the page's; their reads
     of ``variables`` (_context.variables) name what the variables give."""
     for n in chain:
-        if variables:
-            _ir.check_vars(layouts[n].ir, variables, layouts[n].display, layouts[n].source, shadow=())
-        for f in layouts[n].reads(variables or ()):
+        if variables is None:
+            variables = BUILTINS
+        _ir.check_vars(layouts[n].ir, variables, layouts[n].display, layouts[n].source, shadow=())
+        for f in layouts[n].reads(variables):
             if f not in spec.fields:
                 raise VukaError(
                     f"{layouts[n].display}: the layout reads {f}, but {f} isn't a field of {spec.name} "

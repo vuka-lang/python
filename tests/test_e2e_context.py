@@ -203,3 +203,69 @@ def test_a_processor_named_like_a_built_in():
             ),
             {},
         )
+
+
+CART_PAGE = """\
+<script lang="python">
+import vuka
+import carts
+
+
+@vuka.live("/")
+class Shop(vuka.Live):
+    def add(self, ctx: vuka.Context):
+        carts.items[ctx.visitor.id] = carts.items.get(ctx.visitor.id, 0) + 1
+        vuka.flash("Added")
+        vuka.refresh("cart")
+</script>
+
+<main><button onClick={add}>add</button></main>
+"""
+
+CART_LAYOUT = """\
+<div class="site">
+  <ul class="flash">
+    for _, m := range messages {
+      <li>{m.text}</li>
+    }
+  </ul>
+  <span class="cart">{cart.count}</span>
+  {children}
+</div>
+"""
+
+
+def test_messages_and_the_visitor(tmp_path):
+    """A layout reads the engine's messages beside a personal variable the
+    processor computes from ctx.visitor: an event's one reply carries its
+    flash and the refreshed cart, and two visitors' carts stay apart."""
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "layouts").mkdir()
+    (tmp_path / "pages" / "index.vuka.html").write_text(CART_PAGE)
+    (tmp_path / "layouts" / "default.vuka.html").write_text(CART_LAYOUT)
+    (tmp_path / "carts.py").write_text("items = {}\n")
+
+    @vuka.context_processor
+    def cart(ctx: vuka.Context) -> dict:
+        import carts
+
+        return {"count": carts.items.get(ctx.visitor.id, 0)}
+
+    assert _context.registry["cart"].personal  # it reads ctx.visitor
+    with vuka.testing.start(tmp_path, name="carts") as app:
+        assert app.get("/").find("span.cart").text == "0"
+        with app.join("/") as live:
+            live.click("add")
+            assert live.find("span.cart").text == "1"
+            assert [li.text for li in live.find_all("ul.flash li")] == ["Added"]
+        a = list(app.cookies)
+
+        app.cookies.clear()  # another browser
+        page = app.get("/")
+        assert page.find("span.cart").text == "0", page.html
+        assert not page.find_all("ul.flash li")
+
+        app.cookies.clear()
+        for c in a:
+            app.cookies.set_cookie(c)
+        assert app.get("/").find("span.cart").text == "1"

@@ -8,14 +8,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _context, _di, _endpoints, _guard, _ir, _layouts, _pages
+from . import _context, _di, _endpoints, _errorpages, _guard, _ir, _layouts, _pages, _templates
+from . import config as _config
 from ._errors import VukaError
 from ._live import ComponentSpec
 
 #: The manifest version this SDK writes (host protocol v0).
 MANIFEST_VERSION = 0
 
-#: compile(markup, filename, display) -> IR tree; a layout's with layout=True
+#: compile(markup, filename, display) -> IR tree; a layout's with layout=True,
+#: a page's with signals=[names] when it declares vuka.State fields
 Compiler = Callable[..., Any]
 
 
@@ -35,10 +37,14 @@ class App:
     chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: the context processors, by the variable each gives
     processors: dict[str, _context.ProcessorSpec] = field(default_factory=dict)
+    #: the error pages under errors/, by name ("404", "default")
+    errors: dict[str, _errorpages.ErrorPage] = field(default_factory=dict)
+    #: the template components under components/
+    templates: _templates.Templates = field(default_factory=_templates.Templates)
 
     def caps(self) -> list[str]:
-        """The caps the app needs beyond the SDK's own: guards, layouts and
-        context, when it uses them."""
+        """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams and
+        presence, when it uses them."""
         out = []
         if any(p.spec.guards for p in self.pages):
             out.append("guards")
@@ -46,6 +52,15 @@ class App:
             out.append("layouts")
         if self.processors:
             out.append("context")
+        if self.errors:
+            out.append("errors")
+        if any(f.upload is not None for c in self.components.values() for f in c.fields.values()):
+            out.append("uploads")
+        kinds = {f.kind for p in self.pages for f in p.spec.fields.values()}
+        if "stream" in kinds:
+            out.append("streams")
+        if "presence" in kinds or any(p.spec.has_presence_diff for p in self.pages):
+            out.append("presence")
         return out
 
 
@@ -57,6 +72,7 @@ def load_app(
     previous: App | None = None,
     changed: Collection[Path] = (),
     css: Path | str | None = None,
+    project: Path | None = None,
 ) -> App:
     """Load every page under ``pages_dir`` and derive the app's manifest.
 
@@ -76,6 +92,9 @@ def load_app(
 
     ``css``, the built stylesheet's path (``_css.Stylesheet.output``), is
     the manifest's ``css``: the engine links it from every page.
+
+    ``project`` is the app's folder, where its ``vuka.toml`` is: the
+    manifest declares the config sections (``vuka.config``) and the file.
     """
     pages_dir = Path(pages_dir)
     if not pages_dir.is_dir():
@@ -89,6 +108,12 @@ def load_app(
     for path, gone in kept.items():
         if path not in {f.resolve() for f in files}:
             _endpoints.forget(gone.module.__name__)
+    templates = _templates.load_templates(
+        _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
+    )
+    comp_kw = {"components": templates.dir} if templates.decls else {}
+    # a kept page calling a component whose declaration changed compiles again
+    stale = _templates.affected(previous.templates, templates) if previous is not None else set()
     pages: list[_pages.Page] = []
     components: dict[str, ComponentSpec] = {}
     routes: dict[str, _pages.Page] = {}
@@ -100,7 +125,7 @@ def load_app(
     by_context = bool(processors) and getattr(compile_ir, "takes_context", False)
     for f in files:
         page = kept.get(f.resolve()) if f.resolve() not in fresh else None
-        reused = page is not None
+        reused = page is not None and not (stale & set(_templates.calls(page.spec.ir)))
         if page is None:
             if f.resolve() in kept:
                 _endpoints.forget(kept[f.resolve()].module.__name__)
@@ -119,14 +144,16 @@ def load_app(
         if reused and by_context and getattr(spec, "_vuka_context", None) != context:
             reused = False  # compiled with other template variables
         if not reused:
+            kw = dict(comp_kw)
+            if spec.signals:
+                kw["signals"] = sorted(spec.signals)
             if by_context:
-                spec.ir = compile_ir(
-                    page.header.markup, page.path.name, page.display, context=context, state=list(spec.fields)
-                )
+                kw.update(context=context, state=list(spec.fields))
+            spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)
+            if by_context:
                 spec._vuka_context = context  # type: ignore[attr-defined]
-            else:
-                spec.ir = compile_ir(page.header.markup, page.path.name, page.display)
         _ir.check(spec, spec.ir, page.display, page.header.markup, variables)
+        _templates.check(spec, spec.ir, templates, page.display, page.header.markup)
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
@@ -149,6 +176,10 @@ def load_app(
         for g in spec.guards:
             guards[g] = _guard.registry[g]
 
+    errors = _errorpages.load_error_pages(
+        _errorpages.errors_dir(pages_dir), compile_ir, previous=previous.errors if previous is not None else None
+    )
+
     _endpoints.check_routes(routes)
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
@@ -156,12 +187,24 @@ def load_app(
         name=name,
         pages=pages,
         components=components,
-        manifest=manifest_of(name, pages, layouts, chains, css=css, processors=processors),
+        manifest=manifest_of(
+            name,
+            pages,
+            layouts,
+            chains,
+            css=css,
+            processors=processors,
+            errors=errors,
+            templates=templates.manifest(),
+            config=_config.manifest_part(project),
+        ),
         layouts=layouts,
         guards=guards,
         chains=chains,
         graph=graph,
         processors=processors,
+        errors=errors,
+        templates=templates,
     )
 
 
@@ -173,10 +216,14 @@ def manifest_of(
     *,
     css: Path | str | None = None,
     processors: dict[str, _context.ProcessorSpec] | None = None,
+    config: dict[str, Any] | None = None,
+    errors: dict[str, _errorpages.ErrorPage] | None = None,
+    templates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
-    layouts, the endpoints and the stylesheet, when there are any."""
+    layouts, the endpoints, the stylesheet and the error pages, when there
+    are any."""
     routes = []
     for p in pages:
         r: dict[str, Any] = {"path": p.spec.route, "component": p.spec.name}
@@ -198,8 +245,14 @@ def manifest_of(
         m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
     if endpoints := _endpoints.manifest():
         m["endpoints"] = endpoints
+    if templates:
+        m["templates"] = templates
     if css is not None:
         m["css"] = str(css)
     if processors:
         m["context"] = _context.manifest(processors)
+    if config:
+        m.update(config)  # "config" and "config_file" (vuka.config)
+    if errors:
+        m["errors"] = _errorpages.manifest(errors)
     return m

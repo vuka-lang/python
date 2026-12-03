@@ -9,7 +9,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 EXAMPLE = ROOT / "examples" / "counter"
 
 
-def fixture_compiler(markup: str, filename: str, display: str):
+def fixture_compiler(markup: str, filename: str, display: str, **_):
     """IR from tests/fixtures/ir/<page>.ir.json: unit tests never need the vuka binary."""
     name = filename[: -len(".vuka.html")]
     return json.loads((FIXTURES / "ir" / f"{name}.ir.json").read_text())
@@ -18,7 +18,7 @@ def fixture_compiler(markup: str, filename: str, display: str):
 def stub_compiler(ir):
     """A compiler answering every page with ``ir``."""
 
-    def compile_ir(markup, filename, display):
+    def compile_ir(markup, filename, display, **_):
         return ir
 
     return compile_ir

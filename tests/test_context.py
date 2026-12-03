@@ -345,3 +345,14 @@ def test_refresh_in_a_result(write_page, tmp_path):
         w.handle("event", {"component": "Index", "session": "s", "state": {}, "event": "builtin", "args": []})
     with pytest.raises(VukaError, match=r"vuka.refresh is called in a page's handler"):
         vuka.refresh("cart")
+
+
+def test_messages_is_a_built_in():
+    """The engine's flash messages are a built-in variable: every page and
+    layout reads them, and no processor takes the name."""
+    assert "messages" in _context.BUILTINS and _context.BUILTINS["messages"] is None
+    with pytest.raises(VukaError, match=r"messages is a built-in variable"):
+
+        @vuka.context_processor
+        def messages() -> dict:
+            return {}

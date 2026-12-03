@@ -16,7 +16,8 @@ The engine routes each hit and makes one ``request`` call (the
 ``endpoints`` capability of the host protocol). Arguments come from the
 request by parameter: a path parameter by its name (its annotation gives
 the manifest its kind), a parameter annotated :class:`Request` the request
-itself, a parameter named ``body`` or annotated with a dataclass the
+itself, one annotated :class:`vuka.Visitor` the browser sending it (its
+session, ``vuka._visitor``), a parameter named ``body`` or annotated with a dataclass the
 request's body, and any other parameter a query parameter (a
 ``list[...]`` annotation takes every value). A value that doesn't convert
 answers 422. The return value is the response: a :class:`Response`, else
@@ -46,6 +47,7 @@ from typing import Annotated, Any
 from . import _aio
 from ._errors import HandlerError, VukaError
 from ._live import KINDS, coerce, to_json
+from ._visitor import Visitor, visitor_of, with_writes
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
@@ -79,7 +81,9 @@ class Request:
     parameters, ``query`` the query's values by name, ``headers`` the
     allowlisted request headers by lower-case name, and ``body`` the body:
     a JSON value (``kind`` "json"), a ``str`` ("text"), ``bytes``
-    ("base64"), or ``None`` when the request has none.
+    ("base64"), or ``None`` when the request has none. ``visitor`` is the
+    browser sending it (:class:`vuka.Visitor`): its session, which the
+    endpoint writes and may cycle (a sign-in).
     """
 
     def __init__(
@@ -92,6 +96,7 @@ class Request:
         headers: dict[str, str],
         body: Any = None,
         kind: str | None = None,
+        visitor: Visitor | None = None,
     ):
         self.method = method
         self.endpoint = endpoint
@@ -101,6 +106,7 @@ class Request:
         self.headers = headers
         self.body = body
         self.kind = kind
+        self.visitor = visitor if visitor is not None else Visitor(call="request")
 
     def __repr__(self) -> str:
         return f"<vuka.Request {self.method} {self.url}>"
@@ -137,7 +143,7 @@ class Response:
 @dataclass
 class _Arg:
     name: str
-    source: str  # "path", "query", "body", "request"
+    source: str  # "path", "query", "body", "request", "visitor"
     annotation: Any
     default: Any
     many: bool = False  # a query parameter taking every value
@@ -283,6 +289,8 @@ def _spec(method: str, path: str, names: list[str], fn: Callable[..., Any], wher
             spec.args.append(_Arg(p.name, "path", tp, p.default))
         elif base is Request:
             spec.args.append(_Arg(p.name, "request", tp, p.default))
+        elif base is Visitor:
+            spec.args.append(_Arg(p.name, "visitor", tp, p.default))
         elif p.name == "body" or (
             dataclasses.is_dataclass(_optional_of(base)) and isinstance(_optional_of(base), type)
         ):
@@ -350,10 +358,10 @@ def handle(params: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future
         fn = spec.fn
 
         async def run() -> dict[str, Any]:
-            return _response(await fn(**kwargs))
+            return with_writes(_response(await fn(**kwargs)), req.visitor)
 
         return _aio.submit(run())
-    return _response(spec.fn(**kwargs))
+    return with_writes(_response(spec.fn(**kwargs)), req.visitor)
 
 
 _OMIT = object()
@@ -394,6 +402,7 @@ def _request(params: dict[str, Any]) -> Request:
         headers=obj("headers"),
         body=body,
         kind=kind,
+        visitor=visitor_of(params, "request"),
     )
 
 
@@ -405,6 +414,8 @@ def _arg(spec: EndpointSpec, a: _Arg, req: Request) -> Any:
     where = f"{spec.fn.__qualname__}({a.name})"
     if a.source == "request":
         return req
+    if a.source == "visitor":
+        return req.visitor
     if a.source == "path":
         if a.name not in req.params:
             raise HandlerError("bad_params", f"request: no path parameter {a.name}")

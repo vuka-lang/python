@@ -62,10 +62,10 @@ from . import _aio
 from ._errors import HandlerError, VukaError, did_you_mean
 
 #: The engine's built-in variables and their fields (``()``: a value with no
-#: members). The table grows with the engine: ``messages`` (flash messages)
-#: and the visitor's variables join it as the engine gives them.
+#: members; ``None``: members unchecked). The table grows with the engine.
 BUILTINS: dict[str, tuple[str, ...] | None] = {
     "csrfToken": (),
+    "messages": None,  # the visitor's flash messages (vuka.flash): a list of {level, text}
     "page": ("component", "route", "title"),
     "request": ("params", "path", "query"),
 }
