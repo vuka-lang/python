@@ -37,6 +37,9 @@ from ._live import ComponentSpec
 #: A call's reply: built, or a future of it (an async handler's, on the event loop).
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
 
+#: How long one read_upload call may take, in seconds.
+READ_TIMEOUT = 60.0
+
 #: The protocol's optional parts this SDK takes, for ready's "caps".
 CAPS = ("update", "resubscribe", "endpoints", "flash")
 
@@ -60,6 +63,16 @@ class Worker:
         self.dev = dev
         #: the guards the guard call runs, by name
         self.guards = guards or {}
+        #: the engine's connection, which an event's uploaded files are read over
+        self.conn: Any = None
+
+    def read_upload(self, params: dict[str, Any]) -> Any:
+        """The engine's read_upload: a chunk of an event's uploaded file."""
+        if self.conn is None:
+            from ._uploads import UploadError
+
+            raise UploadError("no_engine", "no engine connection to read the file over")
+        return self.conn.call("read_upload", params, timeout=READ_TIMEOUT)
 
     def handle(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -101,7 +114,7 @@ class Worker:
         inst = spec.new(self._state(params), "mount")
 
         def reply() -> dict[str, Any]:
-            return {"state": spec.dump(inst), "subscribe": spec.topics(inst)}
+            return {"state": spec.dump(inst), "subscribe": spec.topics(inst), **spec.extras(inst)}
 
         if spec.has_mount:
             return self._call(spec, inst, spec.method("mount"), "mount", params, reply)
@@ -123,6 +136,23 @@ class Worker:
     def info(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
         state = self._state(params)
+        diff = params.get("presence")
+        if diff is not None:
+            # a presence diff on a topic the page subscribes to
+            if not spec.has_presence_diff:
+                return {"state": state}
+            if not isinstance(diff, dict):
+                raise HandlerError("bad_params", "presence must be an object")
+            inst = self._new(spec, state, "info")
+            return self._call(
+                spec,
+                inst,
+                spec.method("presence_diff"),
+                "info",
+                params,
+                lambda: self._result(spec, inst, state),
+                [params.get("topic"), diff.get("joins") or {}, diff.get("leaves") or {}],
+            )
         if not spec.has_info:
             return {"state": state}
         inst = self._new(spec, state, "info")
@@ -172,7 +202,7 @@ class Worker:
         """Run a handler — wire ``args`` in order, services and the call's
         Context injected — then build its ``reply``: here for a plain
         handler, on the event loop for an ``async def`` one (a future)."""
-        ctx = _di.context_of(call, params, event, dev=self.dev)
+        ctx = _di.context_of(call, params, event, dev=self.dev, read=self.read_upload)
         container = self.container
         if not _aio.is_async(func):
             container.call(spec, inst, func, ctx, args)
@@ -191,7 +221,7 @@ class Worker:
         """A call's reply: the new state, and the topics when they changed
         from those of ``before`` (the state the engine sent; None: always,
         when the page has topics templates)."""
-        out: dict[str, Any] = {"state": spec.dump(inst)}
+        out: dict[str, Any] = {"state": spec.dump(inst), **spec.extras(inst)}
         if not self.resubscribe:
             return out
         changed = bool(inst._vuka_topics)
