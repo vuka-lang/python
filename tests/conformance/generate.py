@@ -365,6 +365,8 @@ def page_source(p: dict[str, Any]) -> str:
         deco.append(f"crumbs={crumbs!r}")
     if p.get("cache"):
         deco.append(f"cache={cache(p['cache'])}")
+    if p.get("limit"):
+        deco.append(f"limit={limit(p['limit'])}")
     lines = [
         '<script lang="python">',
         "from dataclasses import dataclass",
@@ -425,6 +427,31 @@ def cache(c: dict[str, Any]) -> str:
     return f"vuka.Cache({', '.join(args)})"
 
 
+def limit(ltd: dict[str, Any]) -> str:
+    args = [f"{ltd['rate']!r}"]
+    if ltd.get("per"):
+        args.append(f"per={_per_seconds(ltd['per'])!r}")
+    if ltd.get("burst"):
+        args.append(f"burst={ltd['burst']!r}")
+    if ltd.get("key"):
+        args.append(f"key={ltd['key']!r}")
+    if ltd.get("events"):
+        args.append("events=True")
+    return f"vuka.Limit({', '.join(args)})"
+
+
+def _per_seconds(per: str) -> float:
+    """A Go duration string from the corpus as seconds for vuka.Limit(per=)."""
+    import re as _re
+
+    total, n = 0.0, 0.0
+    for num, unit in _re.findall(r"([0-9.]+)([a-zµ]+)", per):
+        n = float(num)
+        total += n * {"h": 3600, "m": 60, "s": 1, "ms": 0.001}.get(unit, 1)
+    out = total or n
+    return int(out) if out == int(out) else out
+
+
 def module_source(app: dict[str, Any]) -> str:
     lines = ["from dataclasses import dataclass, field", "", "import vuka", "import conf_rt as rt", ""]
     for sec in app.get("config") or []:
@@ -435,7 +462,11 @@ def module_source(app: dict[str, Any]) -> str:
             lines.append(f"    {ident(name)}: {KINDS.get(kind, 'object')} = {lit(d)}")
         lines += ["", f"{cls}_section = vuka.config.section({sec['section']!r}, {cls})"]
     for a in app.get("api") or []:
-        lines += ["", f"vuka.api({a['prefix']!r}, cors={a.get('cors')!r}, token_only={bool(a.get('token_only'))!r})"]
+        extra = f", limit={limit(a['limit'])}" if a.get("limit") else ""
+        lines += [
+            "",
+            f"vuka.api({a['prefix']!r}, cors={a.get('cors')!r}, token_only={bool(a.get('token_only'))!r}{extra})",
+        ]
     for g in app.get("guards") or []:
         c = Ctx("guard")
         body = ops(g["do"], c, "    ") or ["    pass"]
@@ -448,6 +479,8 @@ def module_source(app: dict[str, Any]) -> str:
             kw += f", auth={gate(ep['auth'])}"
         if ep.get("cache"):
             kw += f", cache={cache(ep['cache'])}"
+        if ep.get("limit"):
+            kw += f", limit={limit(ep['limit'])}"
         kinds = ep.get("params") or {}
         path_params = [
             f"{ident(n)}: {KINDS.get(kinds.get(n, 'string'), 'str')}"
@@ -458,7 +491,8 @@ def module_source(app: dict[str, Any]) -> str:
     for i, r in enumerate(app.get("raw") or []):
         c = Ctx("raw")
         body = ops(r["do"], c, "    ") or ["    return None"]
-        lines += ["", "", f"@vuka.raw({r['prefix']!r})", f"def raw_{i}(req: vuka.RawRequest):", *body]
+        extra = f", limit={limit(r['limit'])}" if r.get("limit") else ""
+        lines += ["", "", f"@vuka.raw({r['prefix']!r}{extra})", f"def raw_{i}(req: vuka.RawRequest):", *body]
     for v in app.get("context") or []:
         c = Ctx("context")
         value = expr(v["value"], c)

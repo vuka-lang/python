@@ -308,6 +308,8 @@ def manifest_of(
             r["auth"] = p.spec.auth.manifest()
         if (c := p.spec.cache_manifest()) is not None:
             r["cache"] = c
+        if p.spec.limit is not None:
+            r["limit"] = p.spec.limit
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,

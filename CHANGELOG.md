@@ -9,6 +9,16 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- Rate limits (vuka-lang/web#229): `vuka.Limit(rate, per=, burst=, key=,
+  events=)` on `@vuka.live`, `@vuka.get`/`post`/`…`, `vuka.api` and
+  `@vuka.raw` (`limit=`), and an app-wide `[server.ratelimit]`
+  (`rate`, `burst`, `per`). The engine admits `rate` (+ `burst`) requests
+  of one client per window — the signed-in user, else the client address,
+  or the address alone with `key="ip"` — and refuses the rest with 429 and
+  Retry-After before the app runs; a page's `events=True` counts its live
+  events too. Counters ride `[server] store`, so limits hold across
+  replicas on a shared store.
+
 - `@vuka.on_error`: the exceptions the app's code raises while serving
   (mount, events, endpoints, crons) reach the app's hooks with a
   `vuka.ErrorContext`, after the call is answered and off its path; a

@@ -85,7 +85,8 @@ def export(kind: str = "dog"):
 
 `GET /api/pets/4?full=true` answers `{"id": 4, "full": true}`.
 `vuka.route(method, path)` is the same decorator with the method as an
-argument.
+argument. Pass `limit=vuka.Limit(…)` to any of them to rate-limit the
+endpoint (see [Rate Limits](/guide/limits)).
 
 ### Where arguments come from
 
@@ -251,8 +252,10 @@ but the connection's own, a list for one sent several times
 value, or a stream. `/hooks/` covers `/hooks` and every path under it,
 `/` everything; the longest prefix takes a path. What the engine does
 before routing applies to raw requests too (CORS, a token-only API
-prefix, the cross-origin check). A raw handler writes no session and
-flashes nothing. Handlers may be `async def`.
+prefix, the cross-origin check, a rate limit). A raw handler writes no
+session and flashes nothing. Handlers may be `async def`.
+`@vuka.raw(prefix, limit=vuka.Limit(…))` rate-limits the prefix (see
+[Rate Limits](/guide/limits)).
 
 ## Token APIs and CORS
 
@@ -307,7 +310,10 @@ $ curl https://shop.example/api/v1/orders -H 'Authorization: Bearer vka_…'
 
 ### `vuka.api`
 
-`vuka.api(prefix, cors=None, token_only=True)` declares a prefix an API.
+`vuka.api(prefix, cors=None, token_only=True, limit=None)` declares a
+prefix an API. Pass `limit=vuka.Limit(…)` to rate-limit the whole prefix —
+one budget shared by every endpoint and raw request under it (see
+[Rate Limits](/guide/limits)).
 Under a token-only prefix the engine strips the request's cookies and
 drops any `Set-Cookie` from the answer, so a browser's session never signs
 a request in and a cross-site script can't ride it; for the same reason

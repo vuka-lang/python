@@ -90,6 +90,7 @@ from ._identity import (
     sign_out,
     users,
 )
+from ._limit import Limit
 from ._live import Live, live, loads
 from ._onerror import ErrorContext, on_error
 from ._raw import BodyError, RawRequest, RawResponse, raw
@@ -115,6 +116,7 @@ __all__ = [
     "Gate",
     "Html",
     "Invalid",
+    "Limit",
     "Live",
     "Presence",
     "RawRequest",
