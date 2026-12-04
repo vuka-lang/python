@@ -615,6 +615,7 @@ class TestApp:
         self._conn: Connection | None = None
         self._tmp: Path | None = None
         self._listener: socket.socket | None = None
+        self._transport: _run.Transport | None = None
         self._lives: list[LivePage] = []
         self._added_path = False
         self._previous_conn: Connection | None = None
@@ -655,11 +656,12 @@ class TestApp:
                 project=self.app_dir,
             )
             self._tmp = Path(tempfile.mkdtemp(prefix="vkt"))
-            sock_path = self._tmp / "host.sock"
-            if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
+            transport = _run.Transport(self._tmp)
+            if transport.path is not None and len(str(transport.path)) > 100:  # sun_path is ~104 bytes on macOS
                 shutil.rmtree(self._tmp, ignore_errors=True)
                 self._tmp = Path(tempfile.mkdtemp(prefix="vkt", dir="/tmp"))
-                sock_path = self._tmp / "host.sock"
+                transport = _run.Transport(self._tmp)
+            self._transport = transport
             if _identity.loader is not None:
                 # the test sign-in endpoint (as_user): the app's manifest plus it
                 app.manifest = {
@@ -668,15 +670,14 @@ class TestApp:
                 }
             manifest = self._tmp / "manifest.json"
             manifest.write_text(json.dumps(app.manifest), encoding="utf-8")
-            self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self._listener.bind(str(sock_path))
-            self._listener.listen(1)
-            self._listener.settimeout(0.2)
+            self._listener = transport.listen()
 
-            args = [engine, "--host-sock", str(sock_path), "--manifest", str(manifest), "--addr", "127.0.0.1:0"]
+            args = [engine, *transport.args(), "--manifest", str(manifest), "--addr", "127.0.0.1:0"]
             if self.dev:
                 args.append("--dev")
-            self._proc = subprocess.Popen(args, start_new_session=True, env={**os.environ, **self.env})
+            self._proc = subprocess.Popen(
+                args, start_new_session=True, env={**(transport.env() or os.environ), **self.env}
+            )
             sock = self._accept()
             # the app's services, as vuka.run builds them: eager singletons now, torn down at close
             worker = Worker(
@@ -724,19 +725,8 @@ class TestApp:
         return self
 
     def _accept(self) -> socket.socket:
-        assert self._listener is not None and self._proc is not None
-        deadline = time.monotonic() + _run.CONNECT_TIMEOUT
-        while True:
-            try:
-                sock, _ = self._listener.accept()
-                sock.settimeout(None)
-                return sock
-            except TimeoutError:
-                pass
-            if self._proc.poll() is not None:
-                raise VukaError(f"the engine exited ({self._proc.returncode}) before connecting to the host socket")
-            if time.monotonic() > deadline:
-                raise VukaError(f"the engine didn't connect to the host socket in {_run.CONNECT_TIMEOUT:.0f}s")
+        assert self._listener is not None and self._proc is not None and self._transport is not None
+        return _run._accept(self._listener, self._proc, self._transport)
 
     def close(self) -> None:
         """Close the live pages, stop the engine (the protocol's ``stop``), and clean up."""

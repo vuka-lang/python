@@ -33,8 +33,9 @@ jobs:
           - { name: macos-x86_64, target: darwin/amd64, os: macos-15, arch: x64, check: pytest, as: arch -x86_64 }
           - { name: linux-x86_64, target: linux/amd64, os: ubuntu-24.04, arch: x64, check: pytest }
           - { name: linux-arm64, target: linux/arm64, os: ubuntu-24.04-arm, arch: arm64, check: pytest }
-          # the SDK talks to the engine over a unix socket, which CPython
-          # doesn't offer on Windows: the wheel is checked without serving
+          # Windows serves over the loopback TCP transport (CPython has no
+          # unix sockets there); the serve step below is its end-to-end
+          # proof, while the posix-flavoured test suite stays off it
           - { name: windows-amd64, target: windows/amd64, os: windows-2022, arch: x64, check: smoke }
     defaults:
       run:
@@ -65,6 +66,8 @@ jobs:
           ${{ matrix.as }} "$PY" -m pip install dist/*.whl pytest websockets
       - name: smoke (the bundled binaries, no environment overrides)
         run: env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" scripts/smoke_wheel.py
+      - name: serve a page and fetch it (vuka.run() on the bundled binaries)
+        run: env -u VUKA_ENGINE_BIN -u VUKA_BIN ${{ matrix.as }} "$PY" scripts/serve_wheel.py
       - name: the test suite against the installed wheel
         if: matrix.check == 'pytest'
         run: |
