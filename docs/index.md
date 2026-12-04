@@ -96,21 +96,16 @@ step of the ladder buys.
 
 ## What you write
 
-- **[Pages](/guide/pages)** are a class and markup. Fields are state,
-  public methods are events, `vuka.Url` fields come from the URL.
-- **[Forms](/guide/forms)** are dataclasses. The engine validates them as
-  the visitor types and runs your submit handler only with valid values.
-- **[Services](/guide/services)** are injected by annotation: a database
-  pool, an API client, your own classes.
-- **[Databases](/guide/databases)**: SQLite, PostgreSQL and MySQL through
-  Python's own drivers, a transaction per call, Alembic for migrations.
-- **[Users](/guide/users)**: sessions, sign-in, permissions and guards,
-  with the engine holding the cookie.
-- **[APIs](/guide/apis)**: JSON endpoints beside the pages, bearer
-  tokens, JWTs and CORS.
-- **[Testing](/guide/testing)**: `vuka.testing` runs your pages against
-  the real engine, clicks included.
+<HomeFeatures />
 
 The same engine serves vuka's Go pages, and the same markup language and
 [ui kit](https://vuka-lang.github.io/ui/components) work on both. The Go
 side has [its own documentation](https://vuka-lang.github.io/).
+
+<div class="vk-cta">
+<p>One <code>pip install</code> is the whole setup: the package and the compiled engine, no Go toolchain, no Node.</p>
+<div class="vk-cta-actions">
+<a class="brand" href="/python/guide/getting-started">Get started</a>
+<a class="alt" href="/python/guide/how-it-works">How it works</a>
+</div>
+</div>
