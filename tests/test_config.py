@@ -180,6 +180,8 @@ def test_manifest_part(tmp_path, monkeypatch):
                 "headers.csp": "string",
                 "headers.hsts": "duration",
                 "headers.hsts_subdomains": "bool",
+                "health": "any",
+                "metrics": "any",
             },
             "from": "the vuka SDK",
         }

@@ -109,6 +109,7 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.cache.aget`, `aset`, `adelete`, `aremember` | the same, awaited, for `async def` code ([The shared cache](/guide/performance#the-shared-cache)) |
 | `vuka.VukaError` | the package's errors: startup problems, misuse of its API ([Startup checks](/guide/errors#startup-checks)) |
 | `vuka.UserError` | a `VukaError` for a mistake in app code caught while serving, printed as one located line ([vuka.UserError](/guide/errors#mistakes-caught-while-serving-vuka-usererror)) |
+| `@vuka.on_error`, `vuka.ErrorContext` | hands the exceptions raised while serving to a function of yours, for an error tracker ([Error reports](/guide/errors#error-reports-vuka-on-error)) |
 
 ## Databases: `vuka.db`
 
