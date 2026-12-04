@@ -73,6 +73,20 @@ def length(v):
 
 def read_uploads(files):
     return ";".join(f"{f.name}:{len(d)}:{d.decode()}" for f in files for d in [f.read()])
+
+
+def job(name):
+    """The @vuka.job handle conf_app holds for the corpus's job ``name``."""
+    import conf_app
+
+    return getattr(conf_app, "job_" + name)
+
+
+def job_state(id):
+    import vuka
+
+    j = vuka.jobs.get(id)
+    return j.get("state") if j else None
 '''
 
 
@@ -148,6 +162,12 @@ def expr(x: Any, c: Ctx) -> str:
         return f"{v}.user_id" if a == "" else f"rt.member({v}.user, {a!r})"
     if k == "config":
         return f"vuka.config.get({a!r})"
+    if k == "attempt":
+        if c.where != "job":
+            raise ValueError(f"{{'attempt'}} is a job run's: not in a {c.where}")
+        return "_job.attempt"
+    if k == "job_state":
+        return f"rt.job_state(rt.s({expr(a, c)}))"
     if k == "concat":
         return "(" + " + ".join(f"rt.s({expr(y, c)})" for y in a) + ")" if a else "''"
     if k == "add":
@@ -186,7 +206,7 @@ OPS = [
     "session_delete", "cycle", "navigate", "patch", "push_event", "result",
     "refresh", "stream_insert", "stream_delete", "track", "sign_in",
     "sign_out", "if", "redirect", "refuse", "respond", "read_uploads",
-    "stream", "echo",
+    "stream", "echo", "enqueue", "cancel_job", "permanent",
 ]  # fmt: skip
 
 
@@ -279,6 +299,21 @@ def stmt(op: dict[str, Any], c: Ctx, ind: str) -> list[str]:
         ct = "req.headers.get('content-type') or 'application/octet-stream'"
         body = f"vuka.stream(req.chunks(), content_type={ct})"
         return [f"{ind}return vuka.RawResponse({r.get('status', 200)}, {body}, {headers_of(r, c)})"]
+    if name == "enqueue":
+        parts = [expr(a, c) for a in op.get("args") or []]
+        if "delay" in op:
+            parts.append(f"delay={op['delay']!r}")
+        out = [f"{ind}_jid = rt.job({op['enqueue']!r}).enqueue({', '.join(parts)})"]
+        if op.get("into"):
+            out.append(f"{ind}rt.put({op['into']!r}, _jid)")
+        return out
+    if name == "cancel_job":
+        out = [f"{ind}_jc = vuka.jobs.cancel(rt.s({e('cancel_job')}))"]
+        if op.get("into"):
+            out.append(f"{ind}rt.put({op['into']!r}, _jc)")
+        return out
+    if name == "permanent":
+        return [f"{ind}raise vuka.jobs.Permanent({op['permanent']!r})"]
     if name == "read_uploads":
         c.uses_ctx = True
         return [f"{ind}self.{op['into']} = rt.read_uploads(ctx.uploads({op['read_uploads']!r}))"]
@@ -477,6 +512,16 @@ def module_source(app: dict[str, Any]) -> str:
         c = Ctx("cron")
         body = ops(cr["do"], c, "    ") or ["    pass"]
         lines += ["", "", f"@vuka.cron({cr['spec']!r}, name={cr['name']!r})", f"def cron_{ident(cr['name'])}():", *body]
+    for j in app.get("jobs") or []:
+        c = Ctx("job", {a["name"]: ident(a["name"]) for a in j.get("params") or []})
+        body = ops(j["do"], c, "    ") or ["    pass"]
+        params = [f"{ident(a['name'])}: {KINDS.get(a['kind'], 'object')}" for a in j.get("params") or []]
+        sig = ", ".join([*params, "_job: vuka.jobs.Job"])
+        kw = f"name={j['name']!r}"
+        for opt in ("queue", "retries", "timeout", "unique"):
+            if j.get(opt):
+                kw += f", {opt}={j[opt]!r}"
+        lines += ["", "", f"@vuka.job({kw})", f"def job_{ident(j['name'])}({sig}):", *body]
     if app.get("users") is not None:
         ident_kw = ", ".join(f"{k}={v!r}" for k, v in (app.get("identity") or {}).items())
         lines += [

@@ -452,6 +452,7 @@ def worker_serve(
                 guards=getattr(app, "guards", None),
                 processors=getattr(app, "processors", None),
                 crons=getattr(app, "crons", None),
+                jobs=getattr(app, "jobs", None),
             )
         conn = Connection(
             sock, worker.handle, immediate=worker.immediate(), error_message=error_message, workers=threads

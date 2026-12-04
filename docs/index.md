@@ -71,7 +71,7 @@ process answers only what only your app can answer.
 - `mount`: fill a page's state when it opens
 - events: the methods your markup binds
 - `info`: a broadcast reached a subscribed page
-- endpoints, crons, guards and providers
+- endpoints, crons, background jobs, guards and providers
 - everything else your app does: databases, APIs, your own libraries
 
 </div>

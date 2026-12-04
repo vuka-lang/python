@@ -328,11 +328,11 @@ runs it in `tests/test_conformance.py`:
 - `tests/test_conformance.py` runs the corpus through
   `vuka-conformance`, one failure per failing case with the runner's diff.
 
-The SDK passes all 61 cases: pages 6, protocol 3, broadcasts 3, endpoints
+The SDK passes all 86 cases: pages 6, protocol 3, broadcasts 3, endpoints
 5, layouts 2, guards 2, components 2, kit 1, signals 2, bind 2,
 form_errors 1, deferred 2, streams 1, presence 1, uploads 2, flash 4,
 error_pages 2, sessions 3, context 3, config 1, titles 2, push 4, crons
-1, identity 3, cache 3.
+1, identity 7, cache 3, api 4, routes 2, streamed 4, raw 6, jobs 5.
 
 It runs when `VUKA_CONFORMANCE_BIN` points at the runner and the engine
 and compiler are found; otherwise it is skipped. `VUKA_CONFORMANCE_RUN`
