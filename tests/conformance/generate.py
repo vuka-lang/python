@@ -5,7 +5,8 @@ app in a language-neutral form: pages with their fields, handlers as a few
 operations, layouts, guards, endpoints. ``generate(app, out)`` writes that
 app as a Python app — ``pages/*.vuka.html`` with ``<script lang="python">``
 headers, ``layouts/``, ``components/``, ``errors/``, a module holding the
-guards, endpoints, processors, crons and the users loader, and ``app.py``.
+guards, endpoints, raw handlers, processors, crons and the users loader,
+and ``app.py``.
 The markup is the corpus's, unchanged; only the declarations and the
 operations are spelled in Python.
 """
@@ -77,16 +78,19 @@ def read_uploads(files):
 
 class Ctx:
     """Where an expression is spelled: a page's method (``self``, its
-    arguments, ``ctx``), a guard (``ctx``), an endpoint (``req``), a cron,
-    a processor (``ctx``)."""
+    arguments, ``ctx``), a guard (``ctx``), an endpoint (``req``), a raw
+    handler (``req``, a vuka.RawRequest), a cron, a processor (``ctx``)."""
 
     def __init__(self, where: str, args: dict[str, str] | None = None):
         self.where = where
         self.args = args or {}
         self.uses_ctx = False
 
+    def request(self) -> bool:
+        return self.where in ("endpoint", "raw")
+
     def visitor(self) -> str:
-        if self.where == "endpoint":
+        if self.request():
             return "req.visitor"
         self.uses_ctx = True
         return "ctx.visitor"
@@ -124,7 +128,17 @@ def expr(x: Any, c: Ctx) -> str:
             return f"ctx['query'].get({a!r})"
         return f"rt.first(req.query, {a!r})"
     if k == "body":
+        if c.where == "raw":
+            return "req.text()" if a == "" else f"rt.member(req.json(), {a!r})"
         return "req.body" if a == "" else f"rt.member(req.body, {a!r})"
+    if k == "method":
+        if not c.request():
+            raise ValueError(f"{{'method'}} is a request's: not in a {c.where}")
+        return "req.method"
+    if k == "header":
+        if not c.request():
+            raise ValueError(f"{{'header'}} is a request's: not in a {c.where}")
+        return f"req.headers.get({a.lower()!r})"
     if k == "session":
         return f"{c.visitor()}.get({a!r})"
     if k == "visitor_id":
@@ -172,6 +186,7 @@ OPS = [
     "session_delete", "cycle", "navigate", "patch", "push_event", "result",
     "refresh", "stream_insert", "stream_delete", "track", "sign_in",
     "sign_out", "if", "redirect", "refuse", "respond", "read_uploads",
+    "stream", "echo",
 ]  # fmt: skip
 
 
@@ -242,12 +257,36 @@ def stmt(op: dict[str, Any], c: Ctx, ind: str) -> list[str]:
             body = expr(r["json"], c)
         elif "text" in r:
             body = f"rt.s({expr(r['text'], c)})"
-        headers = "{" + ", ".join(f"{k!r}: rt.s({expr(v, c)})" for k, v in (r.get("headers") or {}).items()) + "}"
-        return [f"{ind}return vuka.Response({r.get('status', 200)}, {body}, {headers})"]
+        response = "vuka.RawResponse" if c.where == "raw" else "vuka.Response"
+        return [f"{ind}return {response}({r.get('status', 200)}, {body}, {headers_of(r, c)})"]
+    if name == "stream":
+        r = op["stream"]
+        out = [f"{ind}def _chunks():"]
+        out += [f"{ind}    yield rt.s({expr(x, c)})" for x in r.get("chunks") or []] or [f"{ind}    yield from ()"]
+        if r.get("sse"):
+            body = f"vuka.sse(_chunks(), headers={headers_of(r, c)})"
+            if "status" in r:
+                response = "vuka.RawResponse" if c.where == "raw" else "vuka.Response"
+                body = f"{response}({r['status']}, {body})"
+        else:
+            kw = f", status={r['status']}" if "status" in r else ""
+            body = f"vuka.stream(_chunks(), content_type=rt.s({expr(r['type'], c)}), headers={headers_of(r, c)}{kw})"
+        return [*out, f"{ind}return {body}"]
+    if name == "echo":
+        if c.where != "raw":
+            raise ValueError("echo is a raw handler's")
+        r = op["echo"]
+        ct = "req.headers.get('content-type') or 'application/octet-stream'"
+        body = f"vuka.stream(req.chunks(), content_type={ct})"
+        return [f"{ind}return vuka.RawResponse({r.get('status', 200)}, {body}, {headers_of(r, c)})"]
     if name == "read_uploads":
         c.uses_ctx = True
         return [f"{ind}self.{op['into']} = rt.read_uploads(ctx.uploads({op['read_uploads']!r}))"]
     raise ValueError(op)
+
+
+def headers_of(r: dict[str, Any], c: Ctx) -> str:
+    return "{" + ", ".join(f"{k!r}: rt.s({expr(v, c)})" for k, v in (r.get("headers") or {}).items()) + "}"
 
 
 def returns_result(body: list[dict[str, Any]]) -> bool:
@@ -416,6 +455,10 @@ def module_source(app: dict[str, Any]) -> str:
         ]
         sig = ", ".join(["req: vuka.Request", *path_params])
         lines += ["", "", f"@vuka.{ep['method'].lower()}({ep['path']!r}{kw})", f"def endpoint_{i}({sig}):", *body]
+    for i, r in enumerate(app.get("raw") or []):
+        c = Ctx("raw")
+        body = ops(r["do"], c, "    ") or ["    return None"]
+        lines += ["", "", f"@vuka.raw({r['prefix']!r})", f"def raw_{i}(req: vuka.RawRequest):", *body]
     for v in app.get("context") or []:
         c = Ctx("context")
         value = expr(v["value"], c)

@@ -27,6 +27,7 @@ A page with a field named ``messages`` reads its own field instead.
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -88,5 +89,6 @@ def run(call: Callable[[], Any]) -> Any:
 
 def _add(reply: Any, sink: list[dict[str, str]]) -> Any:
     if sink and isinstance(reply, dict):
-        reply = {**reply, "flash": list(sink)}
+        reply = copy.copy(reply)  # keeps the reply's kind: a streamed response's begin stays one
+        reply["flash"] = list(sink)
     return reply

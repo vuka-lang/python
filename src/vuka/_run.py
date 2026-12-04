@@ -682,7 +682,7 @@ class Supervisor:
         self.conn = Connection(
             sock,
             self.worker.handle,
-            immediate={"unmount": lambda _p: {}},  # fire-and-forget: answered off the worker
+            immediate=self.worker.immediate(),  # unmount, stream_cancel: answered off the workers
             error_message=self._error_message,
             user_error=self.console.user_error,
             workers=self.workers,
@@ -716,6 +716,7 @@ class Supervisor:
         self.worker.resubscribe = isinstance(caps, list) and "resubscribe" in caps
         self.worker.form_errors = isinstance(caps, list) and "form_errors" in caps
         self.worker.push = isinstance(caps, list) and "push" in caps
+        self.worker.stream = isinstance(caps, list) and "stream" in caps
         asked = self.addr or _config.server().get("addr")
         if isinstance(asked, str) and asked.rsplit(":", 1)[-1] == "0":
             # a free port, once bound, is the app's: a restarted engine binds it again

@@ -75,6 +75,8 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `@vuka.route(method, path, *, auth=None, cache=None, name=None)` | an endpoint for any method ([Endpoints](/guide/apis#endpoints)) |
 | `vuka.Request` | an endpoint's request: `method`, `url`, `params`, `query`, `headers`, `body`, `kind`, `visitor` ([Where arguments come from](/guide/apis#where-arguments-come-from)) |
 | `vuka.Response(status, body=None, headers=None)` | a response with its status and headers ([What a function returns](/guide/apis#what-a-function-returns)) |
+| `vuka.stream(source, *, content_type=…, headers=…, status=200)`, `vuka.sse(source, *, heartbeat=…)`, `vuka.Event` | an endpoint's body sent as it is produced ([Streamed responses](/guide/apis#streamed-responses)) |
+| `@vuka.raw(prefix)`, `vuka.RawRequest`, `vuka.RawResponse`, `vuka.BodyError` | every request under a path prefix, answered whole ([Raw prefixes](/guide/apis#raw-prefixes)) |
 | `vuka.api(prefix, *, cors=None, token_only=True)` | declares an API prefix: bearer tokens, no cookies ([vuka.api](/guide/apis#vuka-api)) |
 | `vuka.CORS(origins, *, methods=…, headers=…, expose_headers=…, credentials=False, max_age=…)` | which other origins may call the API ([vuka.CORS](/guide/apis#vuka-cors)) |
 | `vuka.tokens.issue(user_id, *, name="", ttl=None)` | a bearer token for a user, shown once; returns a `vuka.tokens.Token` ([Tokens](/guide/apis#tokens)) |

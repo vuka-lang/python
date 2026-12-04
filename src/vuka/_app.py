@@ -21,6 +21,7 @@ from . import (
     _ir,
     _layouts,
     _pages,
+    _raw,
     _reads,
     _routes,
     _templates,
@@ -144,6 +145,7 @@ def load_app(
     for path, gone in kept.items():
         if path not in {f.resolve() for f in files}:
             _endpoints.forget(gone.module.__name__)
+            _raw.forget([gone.module.__name__])
             _crons.registry.forget([gone.module.__name__])
     templates = _templates.load_templates(
         _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
@@ -166,6 +168,7 @@ def load_app(
         if page is None:
             if f.resolve() in kept:
                 _endpoints.forget(kept[f.resolve()].module.__name__)
+                _raw.forget([kept[f.resolve()].module.__name__])
                 _crons.registry.forget([kept[f.resolve()].module.__name__])
             page = _pages.load(f, pages_dir)
         spec = page.spec
@@ -334,6 +337,8 @@ def manifest_of(
         m["identity"] = _identity.loader.manifest()
     if apis := _api.manifest():
         m["api"] = apis
+    if raws := _raw.manifest():
+        m["raw"] = raws
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)

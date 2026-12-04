@@ -16,6 +16,22 @@ release may change the API while the SDK is in beta.
 - `[server] health` and `[server] metrics`: the engine's health endpoint
   (`/healthz`, readiness and liveness) and Prometheus metrics; the SDK
   answers the engine's `ping` on the reader thread (vuka-lang/web#227).
+- `[server] store` (vuka-lang/web#226): `memory` (the default), `redis`
+  (the relay's Redis) or `db` (the app's `[db]` database) keeps the
+  visitors' sessions and sign-ins, `vuka.tokens`' tokens, the login
+  throttle and cron claims across restarts and replicas.
+- Streamed responses (vuka-lang/web#192): `vuka.stream(source, content_type=,
+  headers=, status=)` from an endpoint or a raw handler sends a generator's
+  or an async generator's pieces as they are produced, with backpressure (a
+  window of 4 chunks of at most 1 MiB) and the source closed when the client
+  goes away; `vuka.sse(source, heartbeat=)` and `vuka.Event` for
+  server-sent events.
+- Raw prefixes (vuka-lang/web#192): `@vuka.raw(prefix)` answers every
+  request under a path that no page or endpoint takes with a
+  `vuka.RawRequest` (any method, every header, the body read as it arrives:
+  `chunks()`, `achunks()`, `body()`, `text()`, `json()`) and a
+  `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
+- The SDK declares the `stream` and `raw` caps.
 
 ## [0.1.0] - 2026-12-04
 

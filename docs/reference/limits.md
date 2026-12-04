@@ -42,9 +42,11 @@ serving.
   provider you call yourself. A guard takes `ctx` first and its URL
   parameters by name; injected services can join later without changing
   existing guards.
-- **Endpoint bodies are capped at 1 MiB each way** and nothing streams. A
-  larger request is a 413 before the function runs; a larger response is
-  an error. Uploads to a page's upload field are not endpoint bodies and
+- **Endpoint bodies are capped at 1 MiB each way** unless the response
+  is [streamed](/guide/apis#streamed-responses). A larger request is a 413
+  before the function runs; a larger response is an error; a [raw
+  prefix](/guide/apis#raw-prefixes) reads a body of any size up to
+  `server.max_body`. Uploads to a page's upload field are not endpoint bodies and
   keep their own `max_size`.
 - **Endpoint headers are an allowlist.** A function sees Accept,
   Accept-Language, Content-Type, the If-\* conditionals, Referer,

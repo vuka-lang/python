@@ -25,7 +25,10 @@ Services come from providers, injected by parameter annotation::
 The surface: :func:`live`, :class:`Live`, :class:`Url`, :class:`State`, :class:`Bind`, :class:`Html`, :func:`publish`,
 :func:`run`, :func:`provide`, :class:`Context`, :class:`override`. Plain
 request/response endpoints beside the pages: :func:`get`, :func:`post`,
-:func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`).
+:func:`put`, :func:`patch`, :func:`delete` (:class:`Request`, :class:`Response`);
+:func:`stream` and :func:`sse` (:class:`Event`) for a body sent as it is produced;
+:func:`raw` for path prefixes the app answers whole (:class:`RawRequest`,
+:class:`RawResponse`, :class:`BodyError`).
 :func:`guard` with :class:`Redirect` and :class:`Refuse` for guarded pages;
 ``layouts/`` beside ``pages/`` for the markup around them; :func:`flash`
 for a message the next page shows once (read as ``messages``);
@@ -89,19 +92,23 @@ from ._identity import (
 )
 from ._live import Live, live, loads
 from ._onerror import ErrorContext, on_error
+from ._raw import BodyError, RawRequest, RawResponse, raw
 from ._reads import From, query
 from ._routes import url, url_path
 from ._run import publish, run
+from ._stream import Event, sse, stream
 from ._uploads import UploadedFile, UploadError
 from ._visitor import Visitor
 
 __all__ = [
     "Bind",
+    "BodyError",
     "CORS",
     "Cache",
     "Context",
     "Deferred",
     "ErrorContext",
+    "Event",
     "Form",
     "FormState",
     "From",
@@ -110,6 +117,8 @@ __all__ = [
     "Invalid",
     "Live",
     "Presence",
+    "RawRequest",
+    "RawResponse",
     "Redirect",
     "Refuse",
     "Request",
@@ -148,6 +157,7 @@ __all__ = [
     "publish",
     "put",
     "query",
+    "raw",
     "refresh",
     "refresh_user",
     "require_user",
@@ -157,6 +167,8 @@ __all__ = [
     "run",
     "sign_in",
     "sign_out",
+    "sse",
+    "stream",
     "tokens",
     "url",
     "url_path",
