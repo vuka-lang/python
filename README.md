@@ -79,8 +79,9 @@ database, sign-in and an island), use the `vuka` command:
 ## Platform notes
 
 The SDK runs two Go binaries: the engine (`vuka-engine`) and the compiler
-(`vuka`). The platform wheels bundle both, so installing the wheel is the
-whole setup.
+(`vuka`). The platform wheels bundle both, and the install puts both on
+`PATH` as the `vuka` and `vuka-engine` commands, so installing the wheel
+is the whole setup.
 
 - Wheels: macOS (arm64, x86_64; macOS 12 or newer), Linux (x86_64,
   arm64; glibc and musl) and Windows (amd64). Python 3.11 or newer.

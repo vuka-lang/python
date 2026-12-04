@@ -32,6 +32,12 @@ release may change the API while the SDK is in beta.
   `chunks()`, `achunks()`, `body()`, `text()`, `json()`) and a
   `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
 - The SDK declares the `stream` and `raw` caps.
+- `pip install vuka` puts the `vuka` and `vuka-engine` commands on
+  `PATH` (#88): console scripts that exec the wheel's bundled binaries,
+  passing argv through untouched — `os.execv` on POSIX, `subprocess` on
+  Windows. Without bundled binaries (the sdist, `pip install -e .`) a
+  command prints the SDK's usual pointer at the wheels and `go install`
+  and exits 1.
 
 ## [0.1.0] - 2026-12-04
 
