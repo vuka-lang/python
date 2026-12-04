@@ -9,6 +9,17 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- `@vuka.on_error`: the exceptions the app's code raises while serving
+  (mount, events, endpoints, crons) reach the app's hooks with a
+  `vuka.ErrorContext`, after the call is answered and off its path; a
+  failing hook is logged and dropped (vuka-lang/web#227).
+- `[server] health` and `[server] metrics`: the engine's health endpoint
+  (`/healthz`, readiness and liveness) and Prometheus metrics; the SDK
+  answers the engine's `ping` on the reader thread (vuka-lang/web#227).
+- `[server] store` (vuka-lang/web#226): `memory` (the default), `redis`
+  (the relay's Redis) or `db` (the app's `[db]` database) keeps the
+  visitors' sessions and sign-ins, `vuka.tokens`' tokens, the login
+  throttle and cron claims across restarts and replicas.
 - Streamed responses (vuka-lang/web#192): `vuka.stream(source, content_type=,
   headers=, status=)` from an endpoint or a raw handler sends a generator's
   or an async generator's pieces as they are produced, with backpressure (a
@@ -22,7 +33,7 @@ release may change the API while the SDK is in beta.
   `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
 - The SDK declares the `stream` and `raw` caps.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-04
 
 The first release on PyPI.
 
@@ -48,6 +59,10 @@ The first release on PyPI.
 - Page titles, crumbs and the document head; `navigate`, `patch` and
   `push_event` from handlers.
 - Flash messages and `errors/` error pages.
+- `ctx` in markup: `{ctx.user.name}`, `if ctx.user` and `ctx.can("perm")`,
+  answered by the engine with no Python call.
+- Named routes: `name=` on pages and endpoints, `vuka.url(...)` and
+  `route(...)` links, moves by name.
 
 ### Application structure
 
@@ -57,6 +72,8 @@ The first release on PyPI.
 - `@vuka.context_processor` and `vuka.refresh`: template variables for every
   page, layout and component.
 - Endpoints: `@vuka.get`, `post`, `put`, `patch` and `delete` beside the pages.
+- APIs: `vuka.api` token-only prefixes, bearer tokens with `vuka.tokens`, JWTs,
+  and `vuka.CORS`.
 - Dependency injection: `@vuka.provide`, `vuka.Context`, `vuka.override`.
 - Crons: `@vuka.cron`.
 - `async def` handlers, endpoints, guards and providers.
@@ -78,6 +95,10 @@ The first release on PyPI.
   pages the engine fills from the database itself, with no Python call.
 - `vuka.toml` settings: `vuka.config`, `[server]`, `--config` and
   `--config-dump`.
+- Production settings in `[server]`: `trusted_proxies`, `compression`,
+  `max_body` and response `headers`.
+- Several replicas of one app behind a load balancer: `[server]` `relay`,
+  `live_key` and `replicas`.
 
 ### Frontend
 

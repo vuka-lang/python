@@ -33,6 +33,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
+from . import _onerror
 from ._errors import HandlerError, ProtocolError, RemoteError, UserError, locate
 from ._pool import Deferred, Pool, session_key
 
@@ -156,7 +157,10 @@ class Connection:
         self._sock = sock
         self._rfile = sock.makefile("rb")
         self._handler = handler
-        self._immediate = immediate or {}
+        # ping is the engine's readiness check (its health endpoint): answered
+        # on the reader thread, so a process whose workers are all busy is
+        # still a process answering
+        self._immediate = {"ping": lambda _p: {}, **(immediate or {})}
         self._error_message = error_message or (lambda e: f"{type(e).__name__}: {e}")
         self._user_error = user_error or _print_user_error
         self._wlock = threading.Lock()
@@ -265,11 +269,15 @@ class Connection:
         if handler is None:
             self._send_reply(fid, None, HandlerError("unknown_method", f"no method {method}"))
             return None
-        return self._answer(fid, lambda: handler(method, params))
+        return self._answer(fid, lambda: handler(method, params), method, params)
 
-    def _answer(self, fid: int, run: Callable[[], Any]) -> Deferred | None:
+    def _answer(
+        self, fid: int, run: Callable[[], Any], method: str | None = None, params: Any = None
+    ) -> Deferred | None:
         """Reply with ``run()``'s result; a future result is replied to when it
-        completes, the returned Deferred finishing after the reply."""
+        completes, the returned Deferred finishing after the reply. An
+        exception of the app's is reported to ``@vuka.on_error`` hooks
+        (``_onerror``) once its reply is sent."""
         try:
             result = run()
         except HandlerError as e:
@@ -284,18 +292,21 @@ class Connection:
         except Exception as e:  # noqa: BLE001 — a handler's exception is an internal err frame
             traceback.print_exc(file=sys.stderr)
             self._send_reply(fid, None, HandlerError("internal", self._error_message(e)))
+            _onerror.report(e, method, params, fid)
             return None
         if isinstance(result, concurrent.futures.Future):
-            return self._later(fid, result)
+            return self._later(fid, result, method, params)
         self._send_reply(fid, {} if result is None else result, None)
         return None
 
-    def _later(self, fid: int, fut: concurrent.futures.Future[Any]) -> Deferred:
+    def _later(
+        self, fid: int, fut: concurrent.futures.Future[Any], method: str | None = None, params: Any = None
+    ) -> Deferred:
         deferred = Deferred()
 
         def done(f: concurrent.futures.Future[Any]) -> None:
             try:
-                self._answer(fid, f.result)
+                self._answer(fid, f.result, method, params)
             finally:
                 deferred.finish()
 

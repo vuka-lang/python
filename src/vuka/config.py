@@ -58,7 +58,8 @@ FILE = "vuka.toml"
 #: The environment variable naming the --config file, as for a Go app.
 EXPLICIT_ENV = "VUKA_CONFIG"
 #: The SDK's own table: where the engine listens, how many workers run calls,
-#: and the replicas' settings the engine reads (relay, live_key, replicas).
+#: and the replicas' settings the engine reads (relay, live_key, replicas,
+#: store).
 SERVER = "server"
 
 
@@ -354,6 +355,9 @@ def sections() -> list[Section[Any]]:
 #: [server]'s fields, declared by the SDK for every app reading config. relay,
 #: live_key and replicas are the engine's alone (several engines serving the
 #: app, vuka-lang/web#186): the SDK declares them and the engine reads them.
+#: So is store (vuka-lang/web#226): where the engine keeps sessions, sign-ins,
+#: tokens, the login throttle and cron claims — memory, redis (the relay's)
+#: or db (the app's [db]).
 _SERVER_FIELDS = {
     "addr": "string",
     "workers": "int",
@@ -361,11 +365,12 @@ _SERVER_FIELDS = {
     "relay": "string",
     "live_key": "string",
     "replicas": "int",
+    "store": "string",
 }
 
 #: The replicas' settings set by the environment alone still make the engine
 #: resolve the config: a deployment may set nothing else.
-_REPLICA_ENV = ("SERVER_RELAY", "SERVER_LIVE_KEY", "SERVER_REPLICAS")
+_REPLICA_ENV = ("SERVER_RELAY", "SERVER_LIVE_KEY", "SERVER_REPLICAS", "SERVER_STORE")
 
 #: [server]'s production settings, the engine's alone (vuka-lang/web#193): the
 #: SDK declares them without defaults (unset, the engine's are a Go app's) and
@@ -382,6 +387,9 @@ _SERVER_SETTINGS = {
     "headers.csp": "string",
     "headers.hsts": "duration",
     "headers.hsts_subdomains": "bool",
+    # the health endpoint and the metrics (vuka-lang/web#227)
+    "health": "any",
+    "metrics": "any",
 }
 _SERVER_FIELDS.update(_SERVER_SETTINGS)
 

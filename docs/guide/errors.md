@@ -112,6 +112,42 @@ fails on every page load), it prints once; the count follows as
 seconds after the first repeat. Outside development every occurrence
 prints.
 
+## Error reports: `@vuka.on_error`
+
+`@vuka.on_error` hands the exceptions your code raises while serving — a
+page's `mount`, an event handler, an endpoint, a cron — to a function of
+yours, for an error tracker:
+
+```python
+import sentry_sdk
+import vuka
+
+
+@vuka.on_error
+def report(exc: BaseException, ctx: vuka.ErrorContext) -> None:
+    with sentry_sdk.new_scope() as scope:
+        scope.set_tag("vuka.kind", ctx.kind)  # mount, event, endpoint, cron, …
+        scope.set_tag("vuka.page", ctx.component or ctx.route)
+        scope.set_user({"id": ctx.visitor_id})
+        sentry_sdk.capture_exception(exc)
+```
+
+- The exception is the one your code raised, its traceback intact.
+  `ctx` holds the call's `kind` and `method`, the page's `component`, the
+  `route` (an endpoint's pattern), the `url`, the `event` or `cron` name,
+  the visitor's id (the engine's digest of the session, never its cookie)
+  and the `call_id` on the process (`pid`).
+- The visitor gets what they get without a hook — the error page, the
+  event's error, the endpoint's 500. The hook runs afterwards on a thread
+  of its own: it never delays or changes a response.
+- `vuka.UserError` (the mistakes the SDK points out on one line),
+  `vuka.Invalid` and a guard's `Redirect` or `Refuse` aren't reported.
+- A hook that raises is logged and its report dropped; what it raised is
+  never reported. Reports arriving faster than the hooks take them are
+  dropped past 1,000 waiting, and the drop logged. Several hooks run in
+  the order they were marked; an `async def` hook runs on the event loop.
+  Each process reports its own calls.
+
 ## The dev loop recovers
 
 Under `python app.py --dev`, a save that breaks the app — a Python error

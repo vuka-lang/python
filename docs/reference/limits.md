@@ -61,15 +61,15 @@ serving.
 These are kept by the engine and end when it exits; replicas don't share
 them, even with a relay:
 
-- visitors' **sessions and sign-ins** (a session lasts 14 days);
-- **bearer tokens** issued with `vuka.tokens` — use JWTs signed by
-  another service when tokens must survive a restart
-  ([APIs](/guide/apis));
+- with the default store, visitors' **sessions and sign-ins** (a session
+  lasts 14 days) and **bearer tokens** issued with `vuka.tokens` — a
+  shared `store` keeps them across restarts and replicas
+  ([Configuration](/guide/configuration#sign-ins-that-survive-a-restart));
 - the **page cache** and the **shared cache** (`vuka.cache`);
 - **uploads** in progress.
 
-Several replicas therefore need load-balancer affinity
-([Configuration](/guide/configuration#replicas)).
+Several replicas on the default store therefore need load-balancer
+affinity ([Configuration](/guide/configuration#replicas)).
 
 ## Processes and async
 

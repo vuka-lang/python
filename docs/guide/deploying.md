@@ -127,9 +127,10 @@ would see); `vuka.testing` is one process too; Windows, which has no
 To serve from several machines, run several copies of the app — each
 `python app.py` with its own engine — behind a load balancer, connected
 by a Redis relay so broadcasts, purges, presence and crons work across
-them. The load balancer must keep a page's socket on its replica and send
-each visitor to one replica. The settings and the affinity requirements
-are in [Configuration](/guide/configuration#replicas).
+them. The load balancer must keep a page's socket on its replica, and —
+unless a shared [`store`](/guide/configuration#sign-ins-that-survive-a-restart)
+keeps sign-ins — send each visitor to one replica. The settings and the
+affinity requirements are in [Configuration](/guide/configuration#replicas).
 
 ## Behind a load balancer
 
@@ -139,6 +140,41 @@ headers. Without it, every visitor appears to come from the balancer's
 address, and the login throttle locks everyone out together. The
 compression, body-size and security-header settings sit beside it
 ([Production settings](/guide/configuration#production-settings-in-server)).
+
+## Health and metrics
+
+The engine answers a load balancer's probe itself, at `/healthz` unless
+`[server] health` moves it (`false` turns it off):
+
+- `GET /healthz` is readiness: `{"status": "ok", "host": {"processes": 1,
+  "answering": 1}}` (200) when the engine serves and your Python process
+  answers its ping within 750ms; `"degraded"` (200) when some of several
+  processes don't; `"down"` (503) when none does. The ping is answered on
+  the process's reader thread, so a process whose workers are all busy
+  still answers: only a process that stopped reading its socket is down.
+- `GET /healthz/live` is liveness: 200 while the engine serves, with no
+  call to Python.
+
+Neither sets a cookie, is cached or logged, or counts in the metrics.
+
+`[server] metrics` turns on Prometheus metrics (off by default); an
+address of their own keeps them off the public port:
+
+```toml
+[server]
+health  = "/healthz"  # the default; SERVER_HEALTH
+metrics = ":9100"     # served at http://…:9100/metrics; or "/metrics" (true) on the app's port; SERVER_METRICS
+```
+
+The engine counts requests by route pattern and their latency, calls to
+your app by kind (`mount`, `event`, `request`, `cron`…) with their latency
+and errors, each process's calls in flight and the calls waiting for one,
+the page and shared caches' hits and misses, live connections,
+broadcasts and their fan-out, and cron runs — once for the app, however
+many processes serve it. Labels are route patterns (`/items/{id}`), never
+a visitor's path or query. The full list is in the engine's README,
+"Health and metrics". Exceptions your code raises can go to an error
+tracker with [`@vuka.on_error`](/guide/errors#error-reports-vuka-on-error).
 
 ## Platforms
 
@@ -184,8 +220,8 @@ compiler, built against one set of dependencies. To move the pins:
 
 ```console
 $ cd scripts/gopins
-$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@main   # or @vX.Y.Z
-$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@main
+$ go get -tool github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0   # or @main
+$ go get -tool github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
 $ go mod tidy
 ```
 
