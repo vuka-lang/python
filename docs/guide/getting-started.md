@@ -40,8 +40,8 @@ run an app.
   commands below. Install both binaries with Go (1.25 or newer):
 
   ```console
-  $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@main
-  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
+  $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0
+  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
   ```
 
 The package looks for each binary in this order: the `VUKA_ENGINE_BIN` /

@@ -42,6 +42,19 @@ def _chrome():
 
 
 CHROME = _chrome()
+
+
+def _native(cmd):
+    """cmd as the machine runs it: from a Python under Rosetta (the x86_64 wheel's
+    tests on an arm64 Mac), Chrome would start translated too, and take a minute
+    to open its DevTools port."""
+    if sys.platform == "darwin":
+        r = subprocess.run(["sysctl", "-n", "sysctl.proc_translated"], check=False, capture_output=True, text=True)
+        if r.stdout.strip() == "1":
+            return ["arch", "-arm64", *cmd]
+    return cmd
+
+
 websockets = pytest.importorskip("websockets")
 
 
@@ -114,14 +127,16 @@ def _browse(base, check):
     """Opens base in headless Chrome and runs check(page) on it."""
     profile = tempfile.mkdtemp(prefix="vkchrome")
     chrome = subprocess.Popen(
-        [
-            CHROME,
-            "--headless=new",
-            "--remote-debugging-port=0",
-            f"--user-data-dir={profile}",
-            "--no-first-run",
-            "about:blank",
-        ],
+        _native(
+            [
+                CHROME,
+                "--headless=new",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={profile}",
+                "--no-first-run",
+                "about:blank",
+            ]
+        ),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

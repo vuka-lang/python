@@ -22,7 +22,7 @@ $ python -c "import pathlib, vuka; print(pathlib.Path(vuka.__file__).parent / '_
 For the command on your `PATH`, install it with Go (1.25 or newer):
 
 ```console
-$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@main
+$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
 ```
 
 When both exist, the SDK keeps using the wheel's own copy (or the one
