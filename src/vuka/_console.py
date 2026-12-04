@@ -412,8 +412,11 @@ class Console:
         if LISTEN.match(line) or STOPPED.match(line):
             return None
         said = self._user_error_said
-        if said and line.endswith(f": {said}"):
-            return None  # the engine's answer to a user error the console said already
+        if said and said in line:
+            # the engine's echo of a user error the console said already:
+            # its answer line, the request log of the failing render, the
+            # live page's error line
+            return None
         if self.dev:
             return _LEAD_STAMP.sub(r"\1", line, count=1)
         return line

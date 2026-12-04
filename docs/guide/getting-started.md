@@ -149,7 +149,8 @@ Three things to notice:
   the row's id, converted to the `int` the parameter is annotated with.
 - **The markup reads fields by name.** `{done}` is the field, and `for _,
   item := range items` loops over a list, each row keyed by its id so the
-  engine can patch one row without redrawing the list.
+  engine can patch one row without redrawing the list (a list of strings
+  or numbers keys each item by itself, `key={item}`).
 
 [Pages and Live State](/guide/pages) covers fields, events, URL-bound
 state and the state the browser keeps by itself.

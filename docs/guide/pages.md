@@ -39,8 +39,9 @@ class Pets(vuka.Live):
 
 Three things happen here. The plain annotated fields (`pets`, `adopted`)
 are server state: the engine keeps them for every open copy of the page.
-In a loop, each element's `key` is a field of the row (`p.id`), so the
-engine can patch rows in place.
+In a loop, each element's `key` names the row's identity — a field of the
+row (`p.id`), or the item itself (`key={tag}`) when the list holds strings
+or numbers — so the engine can patch rows in place.
 `filter` is bound from the URL (`/?filter=r`). And `adopt` is an event: the
 button sends it over the page's live socket, the engine calls the method
 with the page's current state, renders the page again and patches the
