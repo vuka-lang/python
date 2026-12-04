@@ -441,6 +441,7 @@ class Supervisor:
             guards=getattr(app, "guards", None),
             processors=getattr(app, "processors", None),
             crons=getattr(app, "crons", None),
+            jobs=getattr(app, "jobs", None),
         )
         self.proc: subprocess.Popen[bytes] | None = None
         self.conn: Connection | None = None
@@ -796,6 +797,7 @@ class Supervisor:
             self.worker.guards = getattr(r.app, "guards", {})
             self.worker.processors = getattr(r.app, "processors", {})
             self.worker.crons = getattr(r.app, "crons", {})
+            self.worker.jobs = getattr(r.app, "jobs", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -842,6 +844,7 @@ class Supervisor:
                 guards=getattr(r.app, "guards", None),
                 processors=getattr(r.app, "processors", None),
                 crons=getattr(r.app, "crons", None),
+                jobs=getattr(r.app, "jobs", None),
             )
             self._ready(sock)
             self.worker.container.start()

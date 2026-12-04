@@ -283,7 +283,8 @@ server settings, setting only the environment variables is enough.
 ## Sign-ins that survive a restart
 
 The engine keeps the visitors' sessions and sign-ins, the tokens
-`vuka.tokens` issues, the login throttle's counts and cron claims in its
+`vuka.tokens` issues, the login throttle's counts, cron claims and the
+[background jobs](/guide/jobs) queue in its
 **store** — by default its memory, so a restart (every deploy) signs
 everyone out and ends every token. Name a shared store and they survive
 restarts and every replica shares them:

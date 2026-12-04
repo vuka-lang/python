@@ -71,6 +71,7 @@ export default defineConfig({
           { text: 'Sessions, Users and Sign-in', link: '/guide/users' },
           { text: 'APIs', link: '/guide/apis' },
           { text: 'Crons', link: '/guide/crons' },
+          { text: 'Background Jobs', link: '/guide/jobs' },
         ],
       },
       {
