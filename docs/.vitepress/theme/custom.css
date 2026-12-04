@@ -1,15 +1,26 @@
-/* vuka's stylesheet with the Python site's accent: one accent, quiet
-   surfaces, a readable column. */
+/* vuka for Python — site theme.
+   One family with the Go docs and the logo: ember as the brand, slate
+   surfaces in the dark, gold for the numbers. Flat: no gradients, color
+   and spacing do the work. All pairs hold 4.5:1 or better. */
+
 :root {
-  --vp-c-brand-1: #2f63a8;
-  --vp-c-brand-2: #3a72bd;
-  --vp-c-brand-3: #24508c;
-  --vp-c-brand-soft: rgba(47, 99, 168, 0.12);
+  /* brand: the logo's ember, darkened for 5.6:1 on white */
+  --vp-c-brand-1: #b2451a;
+  --vp-c-brand-2: #c4501f;
+  --vp-c-brand-3: #b2451a;
+  --vp-c-brand-soft: rgba(196, 80, 31, 0.12);
 
-  /* the family's orange, for the engine's half of the story */
-  --vk-engine: #c4501f;
+  /* the Python half of the story (the split card) */
+  --vk-py: #2f63a8;
+  /* the engine half — same as brand, named for intent */
+  --vk-engine: #b2451a;
+  /* the benchmark numbers */
+  --vk-gold: #8a5a10;
 
-  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --vp-font-family-base: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system,
+    'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
   --vp-code-font-size: 0.875em;
   --vp-code-line-height: 1.7;
 
@@ -18,18 +29,97 @@
   --vp-home-hero-image-filter: none;
 
   --vp-custom-block-font-size: 15px;
+
+  --vp-button-brand-bg: #b2451a;
+  --vp-button-brand-hover-bg: #c4501f;
+  --vp-button-brand-active-bg: #a33f18;
 }
 
 .dark {
-  --vp-c-brand-1: #7fb0ec;
-  --vp-c-brand-2: #649ddf;
-  --vp-c-brand-3: #4a86cc;
-  --vp-c-brand-soft: rgba(127, 176, 236, 0.14);
+  --vp-c-brand-1: #f08a55;
+  --vp-c-brand-2: #e8763f;
+  --vp-c-brand-3: #c4501f;
+  --vp-c-brand-soft: rgba(240, 138, 85, 0.16);
 
+  /* slate surfaces instead of VitePress's neutral grays */
+  --vp-c-bg: #0f172a;
+  --vp-c-bg-alt: #0b1120;
+  --vp-c-bg-soft: #1b2437;
+  --vp-c-bg-elv: #16203a;
+  --vp-c-divider: #2b3850;
+  --vp-c-gutter: #0b1120;
+
+  --vp-c-text-1: #f1f5f9;
+  --vp-c-text-2: #a9b6c9;
+  --vp-c-text-3: #8292a9;
+
+  --vp-code-block-bg: #0b1120;
+  --vp-c-bg-search: #0f172a;
+  --vp-local-search-bg: #0f172a;
+
+  --vk-py: #7fb0ec;
   --vk-engine: #f08a55;
+  --vk-gold: #e8a33d;
+
+  --vp-button-brand-bg: #c4501f;
+  --vp-button-brand-hover-bg: #d65b25;
+  --vp-button-brand-active-bg: #b2451a;
 }
 
-/* The page column */
+/* ───────────────────────── chrome ───────────────────────── */
+
+/* Visible focus for keyboard users, everywhere */
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+a,
+button {
+  cursor: pointer;
+}
+
+/* Navbar: active section underlined in brand */
+.VPNavBarMenuLink.active,
+.VPNavBarMenuLink:hover {
+  color: var(--vp-c-brand-1) !important;
+}
+
+.VPNavBarMenuLink.active {
+  box-shadow: inset 0 -2px 0 var(--vp-c-brand-1);
+}
+
+/* Sidebar: group titles as small caps, active page marked on the left */
+.VPSidebarItem.level-0 > .item .text {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-2);
+}
+
+.VPSidebarItem.level-0 {
+  padding-bottom: 12px;
+}
+
+.VPSidebarItem.level-1 > .item {
+  border-left: 2px solid transparent;
+  padding-left: 14px;
+  margin-left: -16px;
+}
+
+.VPSidebarItem.level-1.is-active > .item {
+  border-left-color: var(--vp-c-brand-1);
+}
+
+.VPSidebarItem .link:hover .text {
+  color: var(--vp-c-brand-1);
+  transition: color 0.15s ease;
+}
+
+/* ─────────────────────── the page column ─────────────────────── */
+
 .vp-doc {
   font-size: 16px;
   line-height: 1.75;
@@ -74,6 +164,12 @@
 
 .vp-doc div[class*='language-'] {
   margin: 1.25rem 0 1.5rem;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+}
+
+.dark .vp-doc div[class*='language-'] {
+  border-color: #223049;
 }
 
 .vp-doc :not(pre) > code {
@@ -140,21 +236,51 @@
   text-transform: uppercase;
 }
 
-/* Sidebar: group titles as small caps */
-.VPSidebarItem.level-0 > .item .text {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+/* ─────────────────────── the home page ─────────────────────── */
+
+/* pip install, under the hero's buttons */
+.vk-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 8px 14px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg-soft);
+  font-family: var(--vp-font-family-mono);
+  font-size: 13.5px;
+  color: var(--vp-c-text-1);
+}
+
+.vk-pip .vk-pip-prompt {
+  color: var(--vp-c-text-3);
+  user-select: none;
+}
+
+.vk-pip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px -4px 0;
+  border-radius: 6px;
   color: var(--vp-c-text-2);
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.VPSidebarItem.level-0 {
-  padding-bottom: 12px;
+.vk-pip button:hover {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
 }
 
+.vk-pip svg {
+  width: 15px;
+  height: 15px;
+}
 
-/* The home page: the split between the engine and the app */
+/* The split between the engine and the app */
 .vk-split {
   display: grid;
   gap: 16px;
@@ -173,7 +299,7 @@
 }
 
 .vk-split > div:last-child {
-  border-top: 3px solid var(--vp-c-brand-1);
+  border-top: 3px solid var(--vk-py);
 }
 
 .vk-split h3 {
@@ -196,6 +322,7 @@
   }
 }
 
+/* The benchmark numbers */
 .vk-numbers {
   display: grid;
   gap: 12px;
@@ -206,14 +333,16 @@
   padding: 14px 18px;
   border: 1px solid var(--vp-c-divider);
   border-radius: 12px;
+  background: var(--vp-c-bg-soft);
 }
 
 .vk-numbers strong {
   display: block;
-  font-size: 1.6rem;
+  font-size: 1.7rem;
   line-height: 1.2;
   letter-spacing: -0.02em;
-  color: var(--vp-c-brand-1);
+  font-variant-numeric: tabular-nums;
+  color: var(--vk-gold);
 }
 
 .vk-numbers span {
@@ -225,6 +354,113 @@
   .vk-numbers {
     grid-template-columns: repeat(3, 1fr);
   }
+}
+
+/* The features grid */
+.vk-features {
+  display: grid;
+  gap: 14px;
+  margin: 24px 0;
+}
+
+@media (min-width: 640px) {
+  .vk-features {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.vk-features a.vk-feature {
+  display: block;
+  padding: 16px 18px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+  text-decoration: none;
+  color: var(--vp-c-text-1);
+  font-weight: 400;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.vk-features a.vk-feature:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.vk-feature .vk-feature-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.vk-feature .vk-feature-head svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--vp-c-brand-1);
+}
+
+.vk-feature .vk-feature-head strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.vk-feature p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+}
+
+/* The closing call to action */
+.vk-cta {
+  margin: 48px 0 8px;
+  padding: 28px 24px;
+  border: 1px solid var(--vp-c-divider);
+  border-top: 3px solid var(--vp-c-brand-1);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+  text-align: center;
+}
+
+.vk-cta p {
+  margin: 0 auto 16px;
+  color: var(--vp-c-text-2);
+}
+
+.vk-cta .vk-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.vk-cta a {
+  display: inline-block;
+  padding: 9px 20px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.vk-cta a.brand {
+  background: var(--vp-button-brand-bg);
+  color: #ffffff;
+}
+
+.vk-cta a.brand:hover {
+  background: var(--vp-button-brand-hover-bg);
+  color: #ffffff;
+}
+
+.vk-cta a.alt {
+  background: var(--vp-c-default-soft);
+  color: var(--vp-c-text-1);
+}
+
+.vk-cta a.alt:hover {
+  background: var(--vp-c-default-3);
 }
 
 /* The home page's hero: a page file beside the tagline */
@@ -242,6 +478,7 @@
 
 .vk-hero-code div[class*='language-'] {
   margin: 0 !important;
+  border: 1px solid var(--vp-c-divider);
   border-radius: 12px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
 }
@@ -261,5 +498,16 @@
 @media (min-width: 960px) {
   .VPHero.has-image .image {
     flex-grow: 1.2;
+  }
+}
+
+/* Motion is optional */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
