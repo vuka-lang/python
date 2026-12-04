@@ -9,6 +9,16 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- A call timeout and a stuck-process watchdog (vuka-lang/web#241):
+  `[server] call_timeout` (`SERVER_CALL_TIMEOUT`, default 60 seconds,
+  `"0s"` for none) bounds every call into the app's code — mounts, events,
+  endpoints, cron ticks; jobs keep their own per-job `timeout`. A call
+  past it fails with an error naming the handler, and a worker process
+  that then answers nothing — not even the engine's ping — has its
+  connection closed and replaced like a crash; calls lost with it fail
+  and are never retried. The limits page's "nothing ends a process that
+  hangs" is retired.
+
 - `@vuka.on_error`: the exceptions the app's code raises while serving
   (mount, events, endpoints, crons) reach the app's hooks with a
   `vuka.ErrorContext`, after the call is answered and off its path; a

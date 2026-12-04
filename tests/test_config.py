@@ -182,6 +182,7 @@ def test_manifest_part(tmp_path, monkeypatch):
                 "headers.hsts_subdomains": "bool",
                 "health": "any",
                 "metrics": "any",
+                "call_timeout": "duration",
             },
             "from": "the vuka SDK",
         }

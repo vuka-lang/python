@@ -170,6 +170,7 @@ in `[server]` too. Unset, each has the default shown:
 trusted_proxies = ["10.0.0.0/8"]  # SERVER_TRUSTED_PROXIES="10.0.0.0/8,10.1.2.3"; default none
 compression     = 5               # 1 (fastest) to 11 (smallest), or "off"; SERVER_COMPRESSION; default 5
 max_body        = 67108864        # bytes, negative for no limit; SERVER_MAX_BODY; default 32 MiB
+call_timeout    = "60s"           # how long one handler call may run, "0s" for no limit; SERVER_CALL_TIMEOUT
 
 [server.headers]                  # SERVER_HEADERS_CSP, SERVER_HEADERS_HSTS, …
 enabled              = true       # false: none of the security headers (a proxy sets them)
@@ -196,6 +197,14 @@ hsts_subdomains      = false
   also capped at 1 MiB whatever `max_body` allows, and upload fields keep
   their own `max_size`: `max_body` doesn't cut a file an upload field
   takes.
+- **`call_timeout`** bounds every call into the app's code — a page's
+  mount, an event, an endpoint, a cron tick — at 60 seconds unless set
+  (`"0s"` for none; jobs keep their own per-job `timeout`). A call past it
+  fails with an error naming the handler (an endpoint answers 504; an
+  event is an error reply, the page keeping its state), and a process
+  that then answers nothing at all is replaced like a crashed one
+  ([Limits](/reference/limits#processes-and-async)). Work that
+  legitimately runs longer belongs in a background job.
 - **`[server.headers]`** sets the security headers every response carries.
 
 A value the engine can't serve — an entry of `trusted_proxies` that is

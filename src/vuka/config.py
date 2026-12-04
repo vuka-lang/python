@@ -390,6 +390,8 @@ _SERVER_SETTINGS = {
     # the health endpoint and the metrics (vuka-lang/web#227)
     "health": "any",
     "metrics": "any",
+    # the call timeout and the stuck-process watchdog (vuka-lang/web#241)
+    "call_timeout": "duration",
 }
 _SERVER_FIELDS.update(_SERVER_SETTINGS)
 

@@ -79,10 +79,18 @@ affinity ([Configuration](/guide/configuration#replicas)).
 - **Several processes need `fork`.** `vuka.run(processes=N)` runs one
   process under `--dev`, in `vuka.testing`, on Windows, and with an engine
   that predates it, each with a note.
-- **Stuck worker processes aren't killed.** A process that crashes is
-  replaced, and new calls route around a busy one, but nothing ends a
-  process that hangs. Calls in flight on a process that crashes fail;
-  they are not retried, since a handler might not be safe to run twice.
+- **A stuck process lingers until the app restarts.** A handler that
+  never returns fails its call at `[server] call_timeout` (60 seconds
+  unset; [Configuration](/guide/configuration#production-settings-in-server)),
+  and a process that then answers nothing — not even the engine's ping —
+  has its connection closed and replaced like a crash. The engine holds
+  only the socket, though: the worker's operating-system process isn't
+  killed. One that merely ran a long handler rejoins when it finishes; one
+  wedged for good (native code that never returns) lingers until the app
+  restarts. The main process is never cut off — the engine reports it and
+  the health endpoint shows the host unhealthy. Calls in flight on a
+  process that crashes, or that the watchdog cuts off, fail; they are not
+  retried, since a handler might not be safe to run twice.
 
 ## Platforms
 
