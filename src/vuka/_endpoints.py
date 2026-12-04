@@ -18,9 +18,11 @@ request by parameter: a path parameter by its name (its annotation gives
 the manifest its kind), a parameter annotated :class:`Request` the request
 itself, one annotated :class:`vuka.Visitor` the browser sending it (its
 session, ``vuka._visitor``), a parameter named ``body`` or annotated with a dataclass the
-request's body, and any other parameter a query parameter (a
-``list[...]`` annotation takes every value). A value that doesn't convert
-answers 422. The return value is the response: a :class:`Response`, else
+request's body, a parameter annotated with a provided type or
+``vuka.Context`` injected (the page handlers' rule, ``vuka._di``;
+:func:`plan` checks every endpoint at startup), and any other parameter a
+query parameter (a ``list[...]`` annotation takes every value). A value
+that doesn't convert answers 422. The return value is the response: a :class:`Response`, else
 ``None`` (204), ``bytes`` (application/octet-stream), ``str``
 (text/plain) or any JSON value (application/json), or :func:`vuka.stream`
 (:func:`vuka.sse`) for a body sent as it is produced (``vuka._stream``).
@@ -45,7 +47,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from . import _aio, _routes, _stream
+from . import _aio, _di, _routes, _stream
 from . import cache as _cache
 from ._errors import HandlerError, UserError, VukaError, site
 from ._live import KINDS, coerce, to_json
@@ -147,7 +149,7 @@ class Response:
 @dataclass
 class _Arg:
     name: str
-    source: str  # "path", "query", "body", "request", "visitor"
+    source: str  # "path", "query", "body", "request", "visitor", "service"
     annotation: Any
     default: Any
     many: bool = False  # a query parameter taking every value
@@ -331,10 +333,16 @@ def _spec(method: str, path: str, names: list[str], fn: Callable[..., Any], wher
             spec.args.append(_Arg(p.name, "request", tp, p.default))
         elif base is Visitor:
             spec.args.append(_Arg(p.name, "visitor", tp, p.default))
+        elif base is _di.Context:
+            spec.args.append(_Arg(p.name, "service", tp, p.default))
         elif p.name == "body" or (
             dataclasses.is_dataclass(_optional_of(base)) and isinstance(_optional_of(base), type)
         ):
             spec.args.append(_Arg(p.name, "body", tp, p.default))
+        elif base is not inspect.Parameter.empty and _di.maybe_injected(base):
+            # a class nothing converts a request value into: a provided type
+            # (or a missing provider), checked against the graph by plan()
+            spec.args.append(_Arg(p.name, "service", tp, p.default))
         else:
             inner = _optional_of(base)
             many = inner in (list, tuple) or typing.get_origin(inner) in (list, tuple)
@@ -381,13 +389,51 @@ def check_routes(routes: dict[str, Any]) -> None:
             raise VukaError(f"{e.where}: GET {e.path} takes the requests of the page route {shapes[_shape(e.path)]}")
 
 
+# -- dependency injection ------------------------------------------------
+
+
+def plan(graph: Any) -> None:
+    """Each endpoint's injected parameters checked against the providers —
+    the page handlers' rule (``vuka._di``): a parameter whose annotation is
+    a provided type or ``vuka.Context`` is injected, a class annotation
+    nothing converts a request value into and no provider gives is a
+    startup error, and a provided type that would also read as the body is
+    an ambiguity reported here rather than guessed at."""
+    for e in _registry.values():
+        label = f"{e.where}: {e.method} {e.path}"
+        owner = e.fn.__qualname__
+        slots: list[tuple[inspect.Parameter, Any]] = []
+        for a in e.args:
+            tp = _strip(a.annotation)
+            if a.source == "service":
+                if tp is not _di.Context and tp not in graph.providers:
+                    raise VukaError(f"{label}: {owner}'s parameter {a.name}: {graph._missing(tp)}")
+                slots.append((inspect.Parameter(a.name, inspect.Parameter.POSITIONAL_OR_KEYWORD), tp))
+            elif a.source == "body":
+                base = _optional_of(tp)
+                if isinstance(base, type) and base in graph.providers:
+                    p = graph.providers[base]
+                    raise VukaError(
+                        f"{label}: {owner}'s parameter {a.name} reads as the request's body, but its type "
+                        f"{base.__name__} is provided by {p.label()}; rename the parameter and annotate it "
+                        f"{base.__name__} to inject the service, or take the body as a type nothing provides"
+                    )
+        if slots and not _aio.is_async(e.fn):
+            graph._check_sync_handler(e.where, f"the endpoint {e.method} {e.path}", slots)
+
+
 # -- the request call -----------------------------------------------------
 
 
 def handle(
-    params: dict[str, Any], start: Starter | None = None
+    params: dict[str, Any],
+    start: Starter | None = None,
+    container: _di.Container | None = None,
+    *,
+    dev: bool = False,
 ) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
-    """The engine's ``request`` call: run the endpoint, answer its response
+    """The engine's ``request`` call: run the endpoint — services injected
+    from ``container``, the rest from the request — and answer its response
     (an ``async def`` endpoint's on the event loop: a future of it).
     ``start`` begins a streamed response; None when the engine takes none."""
     method, path = params.get("method"), params.get("endpoint")
@@ -398,18 +444,45 @@ def handle(
         raise HandlerError("not_found", f"no endpoint {method} {path}")
     req = _request(params)
     kwargs: dict[str, Any] = {}
+    services: list[_Arg] = []
     for a in spec.args:
+        if a.source == "service":
+            services.append(a)
+            continue
         v = _arg(spec, a, req)
         if v is not _OMIT:
             kwargs[a.name] = v
-    if _aio.is_async(spec.fn):
-        fn = spec.fn
+    if services and container is None:
+        raise HandlerError(
+            "bad_params", f"request: {spec.fn.__qualname__} takes injected services, but the call has no container"
+        )
+    ctx = _di.Context(call="request", url=req.url or None, params=dict(req.params), dev=dev, visitor=req.visitor)
+    fn = spec.fn
+    if _aio.is_async(fn):
 
         async def run() -> dict[str, Any]:
-            return with_writes(_response(await fn(**kwargs), spec, start), req.visitor)
+            scope = _di.CallScope(ctx)
+            try:
+                for a in services:
+                    kwargs[a.name] = await container._aresolve(_strip(a.annotation), scope)
+                out = _response(await fn(**kwargs), spec, start)
+            except BaseException as e:
+                await scope.aclose(e)
+                raise
+            await scope.aclose(None)
+            return with_writes(out, req.visitor)
 
         return _aio.submit(run())
-    return with_writes(_response(spec.fn(**kwargs), spec, start), req.visitor)
+    scope = _di.CallScope(ctx)
+    try:
+        for a in services:
+            kwargs[a.name] = container._resolve(_strip(a.annotation), scope)
+        out = _response(fn(**kwargs), spec, start)
+    except BaseException as e:
+        scope.close(e)
+        raise
+    scope.close(None)
+    return with_writes(out, req.visitor)
 
 
 _OMIT = object()

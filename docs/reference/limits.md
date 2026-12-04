@@ -34,14 +34,6 @@ serving.
 
 ## Endpoints and guards
 
-- **No dependency injection in endpoints or guards.** Services are
-  injected into page handlers, providers, context processors, crons,
-  deferred loaders and the user loader. An endpoint's parameters come from
-  the request only (path, query, body, `vuka.Request`, `vuka.Visitor`);
-  reach a service from an endpoint through a module-level object or a
-  provider you call yourself. A guard takes `ctx` first and its URL
-  parameters by name; injected services can join later without changing
-  existing guards.
 - **Endpoint bodies are capped at 1 MiB each way** unless the response
   is [streamed](/guide/apis#streamed-responses). A larger request is a 413
   before the function runs; a larger response is an error; a [raw

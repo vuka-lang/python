@@ -97,11 +97,48 @@ Each parameter is filled from the request by what it is:
 | annotated `vuka.Request` | the request: `method`, `url`, `params`, `query`, `headers`, `body`, `kind`, `visitor` |
 | annotated `vuka.Visitor` | the visitor's session ([Sessions](/guide/users#sessions)) |
 | named `body`, or annotated with a dataclass | the request's body: a JSON value, a `str` for text, `bytes` for anything else (a `bytes` annotation takes any body) |
+| annotated with a [provided type](/guide/services), or `vuka.Context` | injected — see [Services in endpoints](#services-in-endpoints) |
 | anything else | a query parameter; `list[...]` takes every value |
 
 A value that doesn't convert, or a missing required one, is answered 422.
-Endpoints don't take [services](/guide/services) in this version: reach
-your objects through modules, as `STORE` above.
+
+### Services in endpoints
+
+A parameter whose annotation is a provided type (`@vuka.provide`) is
+injected, exactly as in a page's handlers — the
+[injection rule](/guide/services#the-injection-rule) is the same one:
+
+```python
+import vuka
+
+
+class Catalog:
+    def pets(self, kind: str) -> list[dict]: ...
+
+
+@vuka.provide
+def catalog() -> Catalog:
+    return Catalog()
+
+
+@vuka.get("/api/pets/{id}")
+def pet(id: int, catalog: Catalog, full: bool = False):
+    return catalog.pets("dog")[id]
+```
+
+`id` and `full` still come from the request; `catalog` comes from the
+container. `vuka.Context` injects too (`call` is `"request"`; its
+`visitor` is the request's). A `scope="call"` provider is built per
+request and torn down when the function returns; an `async def` endpoint
+resolves its services on the event loop; `vuka.override` replaces a
+service here as anywhere ([Testing](/guide/testing)).
+
+Mistakes surface at startup, not at the first request: a class annotation
+that is neither provided, a dataclass, `vuka.Request` nor `vuka.Visitor`
+is a startup error naming the missing provider, and a provided type that
+would also read as the body — a provided dataclass annotation, or a
+provider-typed parameter named `body` — is a startup error asking you to
+disambiguate.
 
 ### What a function returns
 

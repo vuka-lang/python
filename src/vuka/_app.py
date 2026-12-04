@@ -244,6 +244,8 @@ def load_app(
     jobs = _jobs.registry.snapshot()
     _jobs.plan(graph, jobs)
     _identity.plan(graph)
+    _endpoints.plan(graph)
+    _guard.plan(graph, guards)
     _identity.check_app(pages)
     return App(
         name=name,

@@ -283,7 +283,20 @@ class AccountView(vuka.Live):
   `ctx["url"]` and `ctx.url` are the same. `ctx.user` is the signed-in
   user.
 - **Parameters after `ctx`** bind by name from `state`, then `params`:
-  `owner(ctx, id: int)` gets the page's `id`.
+  `owner(ctx, id: int)` gets the page's `id`. A parameter whose annotation
+  is a [provided type](/guide/services) is **injected** instead — the page
+  handlers' rule — so a guard can ask the data it checks against:
+
+  ```python
+  @vuka.guard
+  def owner(ctx, id: int, accounts: Accounts):
+      if ctx.user is None or not accounts.owned_by(id, ctx.user.id):
+          raise vuka.Refuse("forbidden", "not your account")
+  ```
+
+  A class annotation that no provider gives (and that isn't a dataclass)
+  is a startup error naming the missing provider; `vuka.override`
+  replaces a guard's service as anywhere.
 - **The answer.** Returning `None` or `True` passes. `vuka.Redirect(url)`
   (returned or raised) sends the visitor there. `vuka.Refuse(code, message)`
   refuses the page with an error page — `not_found` 404, `unauthorized`
@@ -291,9 +304,9 @@ class AccountView(vuka.Live):
   `Refuse("forbidden")`. Anything else a guard raises is the page's error.
 - Guards are listed in order and asked in order; a page names them by
   function or by name. Guard names are app-wide.
-- A guard may be an `async def`. Guards don't take services in this
-  version; `ctx` stays the first parameter so they can later without
-  changing existing guards.
+- A guard may be an `async def`; it resolves its services on the event
+  loop. `ctx` stays the first parameter, so guards written before
+  injection keep working unchanged.
 
 ## The visitor in markup
 

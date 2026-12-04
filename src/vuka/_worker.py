@@ -170,7 +170,7 @@ class Worker:
         if method == "unmount":
             return {}
         if method == "request":
-            return _flash.run(lambda: _endpoints.handle(params, self._starter(params)))
+            return _flash.run(lambda: _endpoints.handle(params, self._starter(params), self.container, dev=self.dev))
         if method == "request_raw":
             # a raw request writes no session and flashes nothing
             return _raw.handle(params, self.conn, self._starter(params))
@@ -313,7 +313,7 @@ class Worker:
             raise HandlerError("unknown_guard", f"no guard {name!r}{did_you_mean(str(name), self.guards)}")
         if not isinstance(params.get("state") or {}, dict) or not isinstance(params.get("params") or {}, dict):
             raise HandlerError("bad_params", "guard: state and params must be objects")
-        return g.call(params)
+        return g.call(params, self.container, dev=self.dev)
 
     def context(self, params: dict[str, Any]) -> Reply:
         """A template variable's values: ``{"values": {…}}`` (_context.call)."""

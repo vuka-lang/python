@@ -100,9 +100,11 @@ from `onClick={pay(i.id)}` and `billing` from the provider.
   argument (a form's fields, for example).
 - Every parameter of a provider is a dependency.
 
-Crons, context processors, the user loader and deferred loaders take
-services the same way. Endpoint functions and guards don't, in this
-version.
+Crons, context processors, the user loader, deferred loaders,
+[endpoints](/guide/apis#services-in-endpoints) and
+[guards](/guide/users#guards) take services the same way: a parameter
+whose annotation is a provided type is injected, and the rest keep their
+own binding (an endpoint's from the request, a guard's from the URL).
 
 ## Scopes
 
@@ -112,7 +114,7 @@ A provider has a scope: how long one value lives.
 |---|---|---|---|
 | `"singleton"` (default) | process, built on first use | singletons | at shutdown, last built first |
 | `"worker"` | worker thread | singletons, worker values | at shutdown, last built first |
-| `"call"` | `mount` / event / `info` / `update` call | anything, `vuka.Context` | when the call ends, last built first |
+| `"call"` | `mount` / event / `info` / `update` / endpoint / guard call | anything, `vuka.Context` | when the call ends, last built first |
 
 ```python
 import vuka
