@@ -127,9 +127,10 @@ would see); `vuka.testing` is one process too; Windows, which has no
 To serve from several machines, run several copies of the app — each
 `python app.py` with its own engine — behind a load balancer, connected
 by a Redis relay so broadcasts, purges, presence and crons work across
-them. The load balancer must keep a page's socket on its replica and send
-each visitor to one replica. The settings and the affinity requirements
-are in [Configuration](/guide/configuration#replicas).
+them. The load balancer must keep a page's socket on its replica, and —
+unless a shared [`store`](/guide/configuration#sign-ins-that-survive-a-restart)
+keeps sign-ins — send each visitor to one replica. The settings and the
+affinity requirements are in [Configuration](/guide/configuration#replicas).
 
 ## Behind a load balancer
 

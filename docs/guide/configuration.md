@@ -261,21 +261,52 @@ With a relay, the replicas share:
 - **Reconnects.** A page one replica rendered can reconnect to another,
   because every replica signs live pages with the same `live_key`.
 
-Each replica keeps its own live pages, visitors' sessions and sign-ins,
-uploads, workers and shared cache.
+Each replica keeps its own live pages, uploads, workers and shared cache.
+With the default store each also keeps its own visitors' sessions and
+sign-ins and API tokens; set [`store`](#sign-ins-that-survive-a-restart)
+and they are shared.
 
-::: warning The load balancer must keep visitors on one replica
+::: warning The load balancer must keep sockets on their replica
 - **Sockets stay where they landed.** A page's live socket stays on the
   replica that accepted it; the balancer must not move an open WebSocket.
-- **Visitors need affinity.** Sessions and sign-ins live in the engine
-  that created them. Send each visitor to one replica — by cookie or by
-  client address — or a visitor who signed in on one replica is anonymous
-  on the next.
+- **Visitors need affinity on the default store.** Sessions and sign-ins
+  then live in the engine that created them. Send each visitor to one
+  replica — by cookie or by client address — or a visitor who signed in
+  on one replica is anonymous on the next. With a shared `store` they
+  need none.
 :::
 
 `replicas` above 1 without a `relay`, or a `relay` without a `live_key`,
 stops the app at startup with the engine's message. As with the other
 server settings, setting only the environment variables is enough.
+
+## Sign-ins that survive a restart
+
+The engine keeps the visitors' sessions and sign-ins, the tokens
+`vuka.tokens` issues, the login throttle's counts and cron claims in its
+**store** — by default its memory, so a restart (every deploy) signs
+everyone out and ends every token. Name a shared store and they survive
+restarts and every replica shares them:
+
+```toml
+[server]
+store    = "redis"                             # SERVER_STORE: memory (default) | redis | db
+relay    = "redis://cache.internal:6379/0"
+live_key = "replace-me-with-at-least-32-bytes-shared-by-all"
+```
+
+- `redis` keeps them on the `relay`'s Redis (a relay needs a `live_key`).
+- `db` keeps them in a table `vuka_store` of the app's `[db]` database
+  (SQLite, PostgreSQL or MySQL), made on the first start.
+
+Nothing in the app changes: `vuka.sign_in`, `vuka.sign_out`,
+`ctx.visitor`, `vuka.refresh_user` and the tokens work as before. With a
+shared store a sign-out, `refresh_user` or a revoked user on one replica
+reaches the next request on every replica, and visitors need no
+affinity — only a live page's socket stays on its replica. Cached pages
+and `vuka.cache` values stay each replica's own. `store = "redis"`
+without a `relay`, or `"db"` without a `[db]` url, stops the app at
+startup with the engine's message.
 
 ## The `vuka` command reads it too
 
