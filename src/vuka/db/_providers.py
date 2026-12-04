@@ -91,3 +91,6 @@ def declare() -> None:
         sa = sys.modules.get("vuka.db.sqlalchemy")
         if sa is not None:
             sa.register()
+        to = sys.modules.get("vuka.db.tortoise")
+        if to is not None:
+            to.register()

@@ -32,6 +32,13 @@ release may change the API while the SDK is in beta.
   `chunks()`, `achunks()`, `body()`, `text()`, `json()`) and a
   `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
 - The SDK declares the `stream` and `raw` caps.
+- Tortoise ORM, the default ORM (`pip install 'vuka[tortoise]'`):
+  `vuka.db.tortoise` starts Tortoise over the app's one `[db]` at startup
+  and closes it at shutdown; `models("app.models")` names the model
+  modules; an `Atomic` handler parameter gives the call `vuka.AsyncDb`'s
+  transaction semantics (without it Tortoise's queries autocommit);
+  `config(aerich=True)` hands Aerich the resolved `[db]`; `db_truncate`
+  leaves Aerich's `aerich` table alone (vuka-lang/python#92).
 
 ## [0.1.0] - 2026-12-04
 

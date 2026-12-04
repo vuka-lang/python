@@ -277,8 +277,9 @@ def app():
 It covers the sync `Db` and SQLAlchemy's sync `Session` on SQLite,
 PostgreSQL and MySQL. It can't cover:
 
-- an `AsyncDb` or `AsyncSession` call, whose connection can't join the
-  transaction (the call fails);
+- an `AsyncDb`, `AsyncSession` or Tortoise `Atomic` call, whose connection
+  can't join the transaction (the call fails) — an async ORM's models in
+  general;
 - code that commits for itself (`db.raw.commit()`, its own
   `Database.transaction()`), or a DDL statement on MySQL, which commits
   implicitly;
@@ -286,7 +287,8 @@ PostgreSQL and MySQL. It can't cover:
   rows.
 
 For those, `vuka.testing.db_truncate()` empties every table between tests
-(except Alembic's `alembic_version`): `TRUNCATE … RESTART IDENTITY CASCADE`
+(except the migration tools' bookkeeping, Alembic's `alembic_version` and
+Aerich's `aerich`): `TRUNCATE … RESTART IDENTITY CASCADE`
 on PostgreSQL, `TRUNCATE` with foreign-key checks off on MySQL, `DELETE`
 and the `AUTOINCREMENT` counters reset on SQLite. `db_truncate("notes")`
 names the tables. See [Databases](/guide/databases) for the connection

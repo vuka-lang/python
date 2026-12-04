@@ -748,3 +748,170 @@ def test_alembic_upgrade_against_sqlite(tmp_path, monkeypatch):
     with sqlite3.connect(tmp_path / "app.db") as c:
         assert c.execute("select version_num from alembic_version").fetchone() == ("0001",)
         assert c.execute("select count(*) from notes").fetchone() == (0,)
+
+
+# -- Tortoise ORM ---------------------------------------------------------------------
+
+
+def test_tortoise_url_mapping():
+    assert parse("sqlite://:memory:").tortoise() == "sqlite://:memory:"
+    assert parse("sqlite:///a.db", "/x").tortoise() == "sqlite:///x/a.db"
+    u = parse("postgres://ann:s%40cret@db.example:6543/shop").tortoise()
+    assert u == "psycopg://ann:s%40cret@db.example:6543/shop"
+    m = parse("mysql://ann:pw@db/shop").tortoise()
+    assert m.startswith("mysql://ann:pw@db/shop?") and m.endswith("charset=utf8mb4")
+
+
+def test_tortoise_url_and_config(tmp_path, monkeypatch, clean_providers):
+    pytest.importorskip("tortoise")
+    import vuka.db.tortoise as vto
+
+    cfg._state.values = None
+    monkeypatch.delenv("DB_URL", raising=False)
+    (tmp_path / "vuka.toml").write_text('[db]\nurl = "postgres://ann:pw@db/shop"\npool_size = 7\n')
+    assert vto.url(project=tmp_path) == "psycopg://ann:pw@db/shop?minsize=1&maxsize=7"
+    c = vto.config(project=tmp_path, models=["app.models"], aerich=True)
+    assert c["connections"]["default"] == "psycopg://ann:pw@db/shop?minsize=1&maxsize=7"
+    assert c["apps"]["models"] == {"models": ["app.models", "aerich.models"], "default_connection": "default"}
+    with pytest.raises(VukaError, match="no model modules named"):
+        vto.config(project=tmp_path, models=[])
+    monkeypatch.setenv("DB_URL", "sqlite:///app.db")
+    assert vto.url(project=tmp_path) == f"sqlite://{tmp_path}/app.db?busy_timeout=5000"
+
+
+def _tortoise_models(monkeypatch, name):
+    """A models module for Tortoise to load, in sys.modules for the test."""
+    from tortoise import fields
+    from tortoise.models import Model
+
+    import vuka.db.tortoise as vto
+
+    table = f"vuka_tort_{uuid.uuid4().hex[:8]}"
+    mod = types.ModuleType(name)
+
+    class Note(Model):
+        id = fields.IntField(primary_key=True)
+        text = fields.TextField()
+
+        Meta = type("Meta", (), {"table": table})  # a class body can't read the function's variable
+
+    mod.Note = Note
+    monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(vto, "_models", [name])
+    return Note, table
+
+
+@pytest.fixture
+def clean_providers():
+    """The providers a test registers end with it — vuka.db.tortoise unloaded
+    too, or declare() would re-add its eager Orm to every later app."""
+    snap = _di.registry.snapshot()
+    yield
+    _di.registry.restore(snap)
+    sys.modules.pop("vuka.db.tortoise", None)
+
+
+def _tortoise_page(Note, table):
+    from tortoise import Tortoise, connections
+
+    import vuka.db.tortoise as vto
+
+    @vuka.live(f"/tort-{uuid.uuid4().hex[:8]}")
+    class T(vuka.Live):
+        async def setup(self, orm: vto.Orm):
+            await Tortoise.generate_schemas()
+
+        async def add(self, v: str, orm: vto.Orm):  # no Atomic: each query commits on its own
+            await Note.create(text=v)
+
+        async def add_atomic(self, v: str, tx: vto.Atomic):
+            await Note.create(text=v)
+
+        async def fail(self, v: str, tx: vto.Atomic):
+            await Note.create(text=v)
+            raise ValueError("nope")
+
+        async def rows(self, orm: vto.Orm):
+            return [n.text for n in await Note.all().order_by("id")]
+
+        async def drop(self, orm: vto.Orm):
+            await connections.get("default").execute_script(f"drop table if exists {table}")
+
+    return T
+
+
+def test_tortoise_orm_and_atomic_sqlite(tmp_path, monkeypatch, clean_providers):
+    """Startup init, models used directly (autocommit), and Atomic's call transaction."""
+    pytest.importorskip("tortoise")
+    import vuka.db.tortoise as vto
+
+    Note, table = _tortoise_models(monkeypatch, "t_tortoise_models")
+    vuka.db.use(f"sqlite:///{tmp_path}/tort.db")
+    vto.register()
+    T = _tortoise_page(Note, table)
+    c = _container(T)
+    c.start()  # the eager Orm: Tortoise.init at startup
+    try:
+        _acall(c, T, "setup")
+        _acall(c, T, "add", "a")
+        _acall(c, T, "add_atomic", "b")
+        with pytest.raises(ValueError):
+            _acall(c, T, "fail", "x")  # Atomic rolls the call's writes back
+        assert _acall(c, T, "rows") == ["a", "b"]
+        with vuka.testing.db_rollback(), pytest.raises(VukaError, match="db_truncate"):
+            _acall(c, T, "add_atomic", "z")
+    finally:
+        c.close()  # Tortoise.close_connections at shutdown
+
+
+def test_tortoise_init_without_models_fails(tmp_path, monkeypatch, clean_providers):
+    pytest.importorskip("tortoise")
+    import vuka.db.tortoise as vto
+
+    monkeypatch.setattr(vto, "_models", [])
+    vuka.db.use(f"sqlite:///{tmp_path}/none.db")
+    vto.register()
+    c = _di.Container(_di.Graph.build([]))
+    with pytest.raises(VukaError, match="vuka.db.tortoise.models"):
+        c.start()
+    c.close()
+
+
+@pytest.mark.parametrize("server", ["postgres", "mysql"])
+def test_tortoise_server_roundtrip(server, monkeypatch, clean_providers):
+    url_ = PG if server == "postgres" else MYSQL
+    if url_ is None:
+        pytest.skip(f"no {server} reachable (VUKA_TEST_{server.upper()}_URL)")
+    pytest.importorskip("tortoise")
+    if server == "mysql":
+        pytest.importorskip("aiomysql")
+    import vuka.db.tortoise as vto
+
+    Note, table = _tortoise_models(monkeypatch, f"t_tortoise_{server}_models")
+    vuka.db.use(url_)
+    vto.register()
+    T = _tortoise_page(Note, table)
+    c = _container(T)
+    c.start()
+    try:
+        _acall(c, T, "setup")
+        _acall(c, T, "add_atomic", "a")
+        with pytest.raises(ValueError):
+            _acall(c, T, "fail", "b")
+        assert _acall(c, T, "rows") == ["a"]
+    finally:
+        try:
+            _acall(c, T, "drop")
+        finally:
+            c.close()
+
+
+def test_db_truncate_keeps_aerich(tmp_path):
+    vuka.db.use(f"sqlite:///{tmp_path}/a.db")
+    with Database() as d, d.transaction() as db:
+        db.execute("create table aerich (id integer primary key)")
+        db.execute("create table notes (id integer primary key)")
+        db.execute("insert into aerich (id) values (1)")
+    assert vuka.testing.db_truncate() == ["notes"]
+    with Database() as d, d.transaction() as db:
+        assert db.scalar("select count(*) from aerich") == 1
