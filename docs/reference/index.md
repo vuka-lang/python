@@ -11,7 +11,7 @@ database, cache, config, tokens and testing modules are reached as
 
 | name | what it is |
 |---|---|
-| `@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, crumbs=(), cache=None, load=None, name=None)` | declares a page's class: its route, broadcast key, topics, layout chain, guards, title, cache, engine-run reads and route name ([Pages](/guide/pages#files-and-routes)) |
+| `@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, crumbs=(), cache=None, load=None, name=None, limit=None)` | declares a page's class: its route, broadcast key, topics, layout chain, guards, title, cache, engine-run reads, route name and rate limit ([Pages](/guide/pages#files-and-routes)) |
 | `vuka.Live` | the base class of a page; its annotated fields are state, its public methods events ([Fields](/guide/pages#fields), [Events](/guide/pages#events)) |
 | `vuka.Url[T]` | a field bound from the URL: a path parameter of its name, else a query parameter; `vuka.Url("other")[T]` names another ([URL fields](/guide/pages#url-fields-vuka-url-t)) |
 | `vuka.State[T]` | a signal: state the browser keeps and changes without calling Python ([Signals](/guide/pages#browser-state-signals)) |
@@ -71,13 +71,14 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 
 | name | what it is |
 |---|---|
-| `@vuka.get(path, *, auth=None, cache=None, name=None)` | a GET endpoint; `@vuka.post`, `@vuka.put`, `@vuka.patch` and `@vuka.delete` take the same, without `cache` ([Endpoints](/guide/apis#endpoints)) |
-| `@vuka.route(method, path, *, auth=None, cache=None, name=None)` | an endpoint for any method ([Endpoints](/guide/apis#endpoints)) |
+| `@vuka.get(path, *, auth=None, cache=None, name=None, limit=None)` | a GET endpoint; `@vuka.post`, `@vuka.put`, `@vuka.patch` and `@vuka.delete` take the same, without `cache` ([Endpoints](/guide/apis#endpoints)) |
+| `@vuka.route(method, path, *, auth=None, cache=None, name=None, limit=None)` | an endpoint for any method ([Endpoints](/guide/apis#endpoints)) |
 | `vuka.Request` | an endpoint's request: `method`, `url`, `params`, `query`, `headers`, `body`, `kind`, `visitor` ([Where arguments come from](/guide/apis#where-arguments-come-from)) |
 | `vuka.Response(status, body=None, headers=None)` | a response with its status and headers ([What a function returns](/guide/apis#what-a-function-returns)) |
 | `vuka.stream(source, *, content_type=…, headers=…, status=200)`, `vuka.sse(source, *, heartbeat=…)`, `vuka.Event` | an endpoint's body sent as it is produced ([Streamed responses](/guide/apis#streamed-responses)) |
-| `@vuka.raw(prefix)`, `vuka.RawRequest`, `vuka.RawResponse`, `vuka.BodyError` | every request under a path prefix, answered whole ([Raw prefixes](/guide/apis#raw-prefixes)) |
-| `vuka.api(prefix, *, cors=None, token_only=True)` | declares an API prefix: bearer tokens, no cookies ([vuka.api](/guide/apis#vuka-api)) |
+| `@vuka.raw(prefix, *, limit=None)`, `vuka.RawRequest`, `vuka.RawResponse`, `vuka.BodyError` | every request under a path prefix, answered whole ([Raw prefixes](/guide/apis#raw-prefixes)) |
+| `vuka.api(prefix, *, cors=None, token_only=True, limit=None)` | declares an API prefix: bearer tokens, no cookies ([vuka.api](/guide/apis#vuka-api)) |
+| `vuka.Limit(rate, *, per=None, burst=0, key="user", events=False)` | a rate limit for a page, endpoint, API/raw prefix (`limit=`) or `[server.ratelimit]`; 429 + Retry-After ([Rate Limits](/guide/limits)) |
 | `vuka.CORS(origins, *, methods=…, headers=…, expose_headers=…, credentials=False, max_age=…)` | which other origins may call the API ([vuka.CORS](/guide/apis#vuka-cors)) |
 | `vuka.tokens.issue(user_id, *, name="", ttl=None)` | a bearer token for a user, shown once; returns a `vuka.tokens.Token` ([Tokens](/guide/apis#tokens)) |
 | `vuka.tokens.revoke(token)`, `vuka.tokens.revoke_user(user_id)` | ends one token, or every token and session of a user ([Tokens](/guide/apis#tokens)) |
@@ -100,11 +101,15 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.Redirect(url)` | a guard's answer: send the visitor elsewhere ([Guards](/guide/users#guards)) |
 | `vuka.Refuse(code="forbidden", message="")` | a guard's answer: refuse with the engine's error page ([Guards](/guide/users#guards)) |
 
-## Crons, caches and errors
+## Crons, jobs, caches and errors
 
 | name | what it is |
 |---|---|
 | `@vuka.cron(spec, *, name=None)` | runs a module function on a schedule, by the engine ([Crons](/guide/crons)) |
+| `@vuka.job(name=None, queue="default", retries=0, timeout=None, unique=None, schedule=None)` | makes a module function a background job the engine queues; it gains `.enqueue(*args, delay=None, at=None)` and `.aenqueue(…)` ([Background Jobs](/guide/jobs)) |
+| `vuka.jobs.get(id)`, `vuka.jobs.cancel(id)`, `vuka.jobs.list(queue=None, limit=0)` | read, cancel and list the engine's queued jobs ([Reading the queue](/guide/jobs#reading-the-queue)) |
+| `vuka.jobs.progress(done, total=0, message=None)`, `vuka.jobs.aprogress(…)` | report a run's progress; raises `vuka.jobs.Cancelled` once the run should stop ([Failing, retrying, cancelling](/guide/jobs#failing-retrying-cancelling)) |
+| `vuka.jobs.Permanent`, `vuka.jobs.Cancelled`, `vuka.jobs.Job` | a failure no retry mends; the stop signal; the run itself, injectable by annotation ([Background Jobs](/guide/jobs)) |
 | `vuka.Cache(ttl=60, tags=(), personal=None)` | lets the engine keep a page's mount or a GET endpoint's response ([The page cache](/guide/performance#the-page-cache)) |
 | `vuka.cache.purge(*tags)` | drops cached pages, responses and values by tag, or all of them ([The page cache](/guide/performance#the-page-cache)) |
 | `vuka.cache.get`, `set`, `delete`, `remember`, `memo` | the engine's shared cache for your own values ([The shared cache](/guide/performance#the-shared-cache)) |
@@ -127,6 +132,7 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.db.settings()`, `vuka.db.Settings` | the `[db]` settings as resolved without the engine ([Naming the database](/guide/databases#naming-the-database)) |
 | `vuka.query(sql, *, one=False, params=None, name=None)` | a query the engine runs to fill a page's field ([Engine-run reads](/guide/databases#engine-run-reads)) |
 | `vuka.From.url(field)`, `vuka.From.visitor(path)`, `vuka.From.config(key)` | where a query's parameter comes from ([Engine-run reads](/guide/databases#engine-run-reads)) |
+| `vuka.db.tortoise` | the default ORM: importing it starts Tortoise ORM over `[db]`; `models(*modules)`, `Orm`, the call-scoped `Atomic` transaction, `url()` and `config(aerich=…)` ([Tortoise ORM](/guide/databases#tortoise-orm)) |
 | `vuka.db.sqlalchemy` | importing it provides SQLAlchemy's `Engine`, `Session`, `AsyncEngine` and `AsyncSession` ([SQLAlchemy](/guide/databases#sqlalchemy)) |
 | `vuka.db.alembic.configure(config, *, project=None, asynchronous=False)` | hands Alembic's `env.py` the app's database URL; `url()` returns it ([Migrations](/guide/databases#migrations-with-alembic)) |
 
@@ -169,6 +175,12 @@ Names every page, layout and component can read without a field:
 | `VUKA_CONFIG` | a settings file over `vuka.toml`, as `--config` ([Where a value comes from](/guide/configuration#where-a-value-comes-from)) |
 | `<SECTION>_<KEY>` | any setting: `PAY_RETRIES`, `SERVER_ADDR`, `DB_URL`, `JWT_KEY` ([Where a value comes from](/guide/configuration#where-a-value-comes-from)) |
 | `NO_COLOR` | plain console output ([The console](/guide/errors#the-console)) |
+
+## Installed commands
+
+| command | what it is |
+|---|---|
+| `vuka`, `vuka-engine` | the bundled compiler/project tool and engine, on `PATH` with the package; each passes argv through to the binary untouched ([The vuka Command](/guide/cli#getting-the-command)) |
 
 ## Reserved names
 

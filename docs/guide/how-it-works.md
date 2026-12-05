@@ -32,6 +32,7 @@ can give:
 | an endpoint | a request to one of your `@vuka.get`/`@vuka.post` routes |
 | a guard, a context processor, the user loader | a page or request needs them |
 | a cron | a scheduled tick |
+| a job | a queued run is due ([Background Jobs](/guide/jobs)) |
 
 Everything else happens in the engine without a call: rendering, diffing,
 patching the browser, holding state, sessions and sign-ins, validation of

@@ -390,6 +390,14 @@ _SERVER_SETTINGS = {
     # the health endpoint and the metrics (vuka-lang/web#227)
     "health": "any",
     "metrics": "any",
+    # the call timeout and the stuck-process watchdog (vuka-lang/web#241)
+    "call_timeout": "duration",
+    # the app-wide rate limit (vuka-lang/web#229): the engine admits
+    # rate (+ burst) requests of one client per window and refuses the
+    # rest with 429
+    "ratelimit.rate": "int",
+    "ratelimit.burst": "int",
+    "ratelimit.per": "duration",
 }
 _SERVER_FIELDS.update(_SERVER_SETTINGS)
 

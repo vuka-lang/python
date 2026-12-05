@@ -381,6 +381,8 @@ class ComponentSpec:
     signals: dict[str, Any] = field(default_factory=dict)
     #: cache=: how long the engine keeps the page's mount (vuka.cache); None: never
     cache: Any = None
+    #: limit=: the page's rate limit (vuka._limit), as the manifest carries it; None: the app's, if any
+    limit: dict[str, Any] | None = None
     #: the queries the engine runs for the page (vuka.query), as the manifest's reads
     reads: list[dict[str, Any]] = field(default_factory=list)
     #: the manifest's mount when the engine mounts the page alone; None: the app mounts it
@@ -562,6 +564,7 @@ def live(
     cache: Any = None,
     load: Any = None,
     name: str | None = None,
+    limit: Any = None,
 ):
     """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None, name=None)``.
 
@@ -598,6 +601,11 @@ def live(
     ``name`` is the route's name, which links name it by (:func:`vuka.url`,
     ``route(…)`` in markup); without it, its path's (``/orders/{order}`` is
     ``orders.order`` beside ``/orders``, else ``orders``).
+    ``limit`` (a :class:`vuka.Limit`) rate-limits the page: the engine
+    admits its ``rate`` (+ ``burst``) renders of one client per window and
+    refuses the rest with 429; ``vuka.Limit(…, events=True)`` counts the
+    page's live events against the same budget. Without one the app's
+    limit applies, if it has one.
     """
     if isinstance(path, type):  # bare @vuka.live
         return live()(path)
@@ -610,6 +618,9 @@ def live(
         spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards_)
         spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
         spec.cache = _cache.check(cache, f"@vuka.live on {spec.name}")
+        from ._limit import check as check_limit
+
+        spec.limit = check_limit(limit, f"@vuka.live on {spec.name}", page=True)
         queries = {f.name: f.query for f in spec.fields.values() if f.query is not None}
         spec.reads = _reads.build(spec, queries, _reads.loads_arg(spec.name, load))
         spec.engine_mount = _reads.engine_mount(spec)

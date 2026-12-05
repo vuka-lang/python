@@ -75,20 +75,33 @@ affinity ([Configuration](/guide/configuration#replicas)).
 
 - **`vuka.spawn` is reserved.** A coroutine that outlives the call that
   started it isn't in this version; naming `vuka.spawn` raises. Use a
-  [cron](/guide/crons) for recurring work.
+  [cron](/guide/crons) for recurring work and a
+  [background job](/guide/jobs) for work a call hands off.
 - **Several processes need `fork`.** `vuka.run(processes=N)` runs one
   process under `--dev`, in `vuka.testing`, on Windows, and with an engine
   that predates it, each with a note.
-- **Stuck worker processes aren't killed.** A process that crashes is
-  replaced, and new calls route around a busy one, but nothing ends a
-  process that hangs. Calls in flight on a process that crashes fail;
-  they are not retried, since a handler might not be safe to run twice.
+- **A stuck process lingers until the app restarts.** A handler that
+  never returns fails its call at `[server] call_timeout` (60 seconds
+  unset; [Configuration](/guide/configuration#production-settings-in-server)),
+  and a process that then answers nothing — not even the engine's ping —
+  has its connection closed and replaced like a crash. The engine holds
+  only the socket, though: the worker's operating-system process isn't
+  killed. One that merely ran a long handler rejoins when it finishes; one
+  wedged for good (native code that never returns) lingers until the app
+  restarts. The main process is never cut off — the engine reports it and
+  the health endpoint shows the host unhealthy. Calls in flight on a
+  process that crashes, or that the watchdog cuts off, fail; they are not
+  retried, since a handler might not be safe to run twice.
 
 ## Platforms
 
-- **Windows** installs the wheel and compiles pages, but `vuka.run()`
-  doesn't serve there: the SDK reaches the engine over a unix socket,
-  which CPython doesn't offer on Windows.
+- **Windows** installs the wheel and `vuka.run()` serves. The SDK
+  reaches the engine over a unix socket where CPython offers one; on
+  Windows (which doesn't) it listens on `127.0.0.1` instead and the
+  engine authenticates every connection with a fresh per-run token,
+  passed in its environment, before anything else travels. Several
+  processes stay unix-only (`fork`), so Windows serves from one, with
+  its note.
 - **Without a platform wheel** (the sdist, a source checkout, another
   platform) the package carries no binaries: install the engine and the
   compiler with `go install`

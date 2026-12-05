@@ -113,6 +113,7 @@ class API:
     cors: CORS | None
     where: str
     module: str
+    limit: dict[str, Any] | None = None
 
     def manifest(self) -> dict[str, Any]:
         m: dict[str, Any] = {"prefix": self.prefix}
@@ -120,6 +121,8 @@ class API:
             m["token_only"] = True
         if self.cors is not None:
             m["cors"] = self.cors.manifest()
+        if self.limit is not None:
+            m["limit"] = self.limit
         return m
 
 
@@ -131,7 +134,13 @@ def _base(prefix: str) -> str:
     return prefix.rstrip("/") or "/"
 
 
-def api(prefix: str, *, cors: CORS | dict[str, Any] | None = None, token_only: bool = True) -> API:
+def api(
+    prefix: str,
+    *,
+    cors: CORS | dict[str, Any] | None = None,
+    token_only: bool = True,
+    limit: Any = None,
+) -> API:
     """Declare the endpoints under ``prefix`` (``"/api/"`` covers /api and every
     path under it) an API other clients call.
 
@@ -139,7 +148,10 @@ def api(prefix: str, *, cors: CORS | dict[str, Any] | None = None, token_only: b
     sign in with ``Authorization: Bearer`` alone (:mod:`vuka.tokens`, or a
     JWT the ``[jwt]`` table verifies) and their endpoints see the header.
     ``cors`` (a :class:`CORS`, or its keywords as a dict) lets other
-    origins' scripts read the answers. Declare it once, at module level.
+    origins' scripts read the answers. ``limit`` (a :class:`vuka.Limit`)
+    rate-limits the prefix: one budget shared by the endpoints and raw
+    requests under it, unless one declares its own. Declare it once, at
+    module level.
     """
     frame = sys._getframe(1)
     where = f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno}"
@@ -155,14 +167,17 @@ def api(prefix: str, *, cors: CORS | dict[str, Any] | None = None, token_only: b
         cors = CORS(**cors)
     if cors is not None and not isinstance(cors, CORS):
         raise VukaError(f"{where}: vuka.api({prefix!r}, cors={cors!r}): a vuka.CORS(origins=[…]) or its keywords")
-    if not token_only and cors is None:
-        raise VukaError(f"{where}: vuka.api({prefix!r}, token_only=False): give cors=, or leave token_only on")
+    from ._limit import check as _check_limit
+
+    lim = _check_limit(limit, f"{where}: vuka.api({prefix!r})")
+    if not token_only and cors is None and lim is None:
+        raise VukaError(f"{where}: vuka.api({prefix!r}, token_only=False): give cors= or limit=, or leave token_only on")
     if cors is not None and cors.credentials and token_only:
         raise VukaError(
             f"{where}: vuka.api({prefix!r}): cors credentials under a token-only prefix, which takes cookies off; "
             "drop credentials (a token API sends Authorization), or pass token_only=False"
         )
-    spec = API(prefix, bool(token_only), cors, where, module)
+    spec = API(prefix, bool(token_only), cors, where, module, lim)
     old = _registry.get(_base(prefix))
     if old is not None and old.module != module:
         raise VukaError(f"{where}: vuka.api({prefix!r}): the prefix is declared at {old.where} already")

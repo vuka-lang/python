@@ -134,7 +134,7 @@ def report(exc: BaseException, ctx: vuka.ErrorContext) -> None:
 
 - The exception is the one your code raised, its traceback intact.
   `ctx` holds the call's `kind` and `method`, the page's `component`, the
-  `route` (an endpoint's pattern), the `url`, the `event` or `cron` name,
+  `route` (an endpoint's pattern), the `url`, the `event`, `cron` or `job` name,
   the visitor's id (the engine's digest of the session, never its cookie)
   and the `call_id` on the process (`pid`).
 - The visitor gets what they get without a hook — the error page, the

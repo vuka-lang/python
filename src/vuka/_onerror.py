@@ -62,7 +62,7 @@ class ErrorContext:
     protocol's call. ``component`` is the page's component, ``route`` the
     route or endpoint pattern when the call names one, ``url`` the URL
     the visitor was on; ``event`` the event handler's name, ``cron`` the
-    cron's. ``visitor_id`` is the visitor's id — the engine's digest of
+    cron's, ``job`` the job's. ``visitor_id`` is the visitor's id — the engine's digest of
     their session, never its cookie — and ``call_id`` the call's id on
     this process's connection to the engine (``pid``).
     """
@@ -74,6 +74,7 @@ class ErrorContext:
     url: str | None = None
     event: str | None = None
     cron: str | None = None
+    job: str | None = None
     visitor_id: str | None = None
     call_id: int | None = None
     pid: int = 0
@@ -154,6 +155,7 @@ def context(method: str, params: Any, call_id: int | None) -> ErrorContext:
         url=text(p.get("url")),
         event=text(p.get("event")) if method == "event" else None,
         cron=text(p.get("name")) if method == "cron" else None,
+        job=text(p.get("name")) if method == "job" else None,
         visitor_id=text(visitor.get("id")) if isinstance(visitor, dict) else None,
         call_id=call_id,
         pid=os.getpid(),
