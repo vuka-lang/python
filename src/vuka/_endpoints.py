@@ -164,6 +164,7 @@ class EndpointSpec:
     auth: Any = None  # a gate (vuka._identity): the engine checks it
     cache: Any = None  # a GET endpoint's vuka.Cache (vuka.cache)
     name: str | None = None  # the route name name= declares (vuka._routes)
+    limit: dict[str, Any] | None = None  # the endpoint's rate limit (vuka._limit)
 
     def manifest(self) -> dict[str, Any]:
         out: dict[str, Any] = {"method": self.method, "path": self.path}
@@ -175,6 +176,8 @@ class EndpointSpec:
         if self.cache is not None:
             personal = any(a.source == "visitor" for a in self.args) or _cache.reads_visitor(self.fn)
             out["cache"] = self.cache.manifest(personal=personal)
+        if self.limit is not None:
+            out["limit"] = self.limit
         if self.name is not None:
             out["name"] = self.name
         return out
@@ -186,7 +189,13 @@ _registry: dict[tuple[str, str], EndpointSpec] = {}
 
 
 def route(
-    method: str, path: str, *, auth: Any = None, cache: Any = None, name: str | None = None
+    method: str,
+    path: str,
+    *,
+    auth: Any = None,
+    cache: Any = None,
+    name: str | None = None,
+    limit: Any = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.route("GET", "/api/x")``: the function answers ``method path``.
 
@@ -194,6 +203,8 @@ def route(
     ``vuka.requires_any(…)`` — which the engine checks before calling it.
     ``cache`` (a :class:`vuka.Cache`, GET only) lets the engine keep the
     response and answer later hits without calling the app (:mod:`vuka.cache`).
+    ``limit`` (a :class:`vuka.Limit`) rate-limits the endpoint; without
+    one it answers to its API prefix's limit, else the app's.
     ``name`` is its route's name, which links name it by (:func:`vuka.url`);
     without it, the page's at its path, else its path's."""
     if method not in METHODS:
@@ -204,9 +215,11 @@ def route(
     where = f"{frame.f_code.co_filename}:{frame.f_lineno}" if frame is not None else ""
     names = _path_params(path, where, method)
     from ._identity import check_gate
+    from ._limit import check as check_limit
 
     gate = check_gate(auth, where)
     cache = _cache.check(cache, f"{where}: {method} {path}")
+    lim = check_limit(limit, f"{where}: {method} {path}")
     route_name = _routes.check_name(name, f"{where}: {method} {path}")
     if cache is not None and method != "GET":
         raise VukaError(f"{where}: {method} {path}: cache= is a GET endpoint's; a {method} changes something")
@@ -215,6 +228,7 @@ def route(
         spec = _spec(method, path, names, fn, where)
         spec.auth = gate
         spec.cache = cache
+        spec.limit = lim
         spec.name = route_name
         key = (method, _shape(path))
         old = _registry.get(key)
@@ -227,21 +241,26 @@ def route(
 
 
 def get(
-    path: str, *, auth: Any = None, cache: Any = None, name: str | None = None
+    path: str, *, auth: Any = None, cache: Any = None, name: str | None = None, limit: Any = None
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.get("/api/x")``: the function answers GET (and HEAD) on ``path``;
-    ``cache=vuka.Cache(…)`` lets the engine keep its response (:mod:`vuka.cache`)."""
-    return route("GET", path, auth=auth, cache=cache, name=name)
+    ``cache=vuka.Cache(…)`` lets the engine keep its response (:mod:`vuka.cache`),
+    ``limit=vuka.Limit(…)`` rate-limits it (:class:`vuka.Limit`)."""
+    return route("GET", path, auth=auth, cache=cache, name=name, limit=limit)
 
 
-def post(path: str, *, auth: Any = None, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """``@vuka.post("/api/x")``: the function answers POST on ``path``."""
-    return route("POST", path, auth=auth, name=name)
+def post(
+    path: str, *, auth: Any = None, name: str | None = None, limit: Any = None
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.post("/api/x")``: the function answers POST on ``path``; ``limit=vuka.Limit(…)`` rate-limits it."""
+    return route("POST", path, auth=auth, name=name, limit=limit)
 
 
-def put(path: str, *, auth: Any = None, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """``@vuka.put("/api/x")``: the function answers PUT on ``path``."""
-    return route("PUT", path, auth=auth, name=name)
+def put(
+    path: str, *, auth: Any = None, name: str | None = None, limit: Any = None
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``@vuka.put("/api/x")``: the function answers PUT on ``path``; ``limit=vuka.Limit(…)`` rate-limits it."""
+    return route("PUT", path, auth=auth, name=name, limit=limit)
 
 
 def patch(

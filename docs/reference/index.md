@@ -11,7 +11,7 @@ database, cache, config, tokens and testing modules are reached as
 
 | name | what it is |
 |---|---|
-| `@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, crumbs=(), cache=None, load=None, name=None)` | declares a page's class: its route, broadcast key, topics, layout chain, guards, title, cache, engine-run reads and route name ([Pages](/guide/pages#files-and-routes)) |
+| `@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, crumbs=(), cache=None, load=None, name=None, limit=None)` | declares a page's class: its route, broadcast key, topics, layout chain, guards, title, cache, engine-run reads, route name and rate limit ([Pages](/guide/pages#files-and-routes)) |
 | `vuka.Live` | the base class of a page; its annotated fields are state, its public methods events ([Fields](/guide/pages#fields), [Events](/guide/pages#events)) |
 | `vuka.Url[T]` | a field bound from the URL: a path parameter of its name, else a query parameter; `vuka.Url("other")[T]` names another ([URL fields](/guide/pages#url-fields-vuka-url-t)) |
 | `vuka.State[T]` | a signal: state the browser keeps and changes without calling Python ([Signals](/guide/pages#browser-state-signals)) |
@@ -71,13 +71,14 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 
 | name | what it is |
 |---|---|
-| `@vuka.get(path, *, auth=None, cache=None, name=None)` | a GET endpoint; `@vuka.post`, `@vuka.put`, `@vuka.patch` and `@vuka.delete` take the same, without `cache` ([Endpoints](/guide/apis#endpoints)) |
-| `@vuka.route(method, path, *, auth=None, cache=None, name=None)` | an endpoint for any method ([Endpoints](/guide/apis#endpoints)) |
+| `@vuka.get(path, *, auth=None, cache=None, name=None, limit=None)` | a GET endpoint; `@vuka.post`, `@vuka.put`, `@vuka.patch` and `@vuka.delete` take the same, without `cache` ([Endpoints](/guide/apis#endpoints)) |
+| `@vuka.route(method, path, *, auth=None, cache=None, name=None, limit=None)` | an endpoint for any method ([Endpoints](/guide/apis#endpoints)) |
 | `vuka.Request` | an endpoint's request: `method`, `url`, `params`, `query`, `headers`, `body`, `kind`, `visitor` ([Where arguments come from](/guide/apis#where-arguments-come-from)) |
 | `vuka.Response(status, body=None, headers=None)` | a response with its status and headers ([What a function returns](/guide/apis#what-a-function-returns)) |
 | `vuka.stream(source, *, content_type=…, headers=…, status=200)`, `vuka.sse(source, *, heartbeat=…)`, `vuka.Event` | an endpoint's body sent as it is produced ([Streamed responses](/guide/apis#streamed-responses)) |
-| `@vuka.raw(prefix)`, `vuka.RawRequest`, `vuka.RawResponse`, `vuka.BodyError` | every request under a path prefix, answered whole ([Raw prefixes](/guide/apis#raw-prefixes)) |
-| `vuka.api(prefix, *, cors=None, token_only=True)` | declares an API prefix: bearer tokens, no cookies ([vuka.api](/guide/apis#vuka-api)) |
+| `@vuka.raw(prefix, *, limit=None)`, `vuka.RawRequest`, `vuka.RawResponse`, `vuka.BodyError` | every request under a path prefix, answered whole ([Raw prefixes](/guide/apis#raw-prefixes)) |
+| `vuka.api(prefix, *, cors=None, token_only=True, limit=None)` | declares an API prefix: bearer tokens, no cookies ([vuka.api](/guide/apis#vuka-api)) |
+| `vuka.Limit(rate, *, per=None, burst=0, key="user", events=False)` | a rate limit for a page, endpoint, API/raw prefix (`limit=`) or `[server.ratelimit]`; 429 + Retry-After ([Rate Limits](/guide/limits)) |
 | `vuka.CORS(origins, *, methods=…, headers=…, expose_headers=…, credentials=False, max_age=…)` | which other origins may call the API ([vuka.CORS](/guide/apis#vuka-cors)) |
 | `vuka.tokens.issue(user_id, *, name="", ttl=None)` | a bearer token for a user, shown once; returns a `vuka.tokens.Token` ([Tokens](/guide/apis#tokens)) |
 | `vuka.tokens.revoke(token)`, `vuka.tokens.revoke_user(user_id)` | ends one token, or every token and session of a user ([Tokens](/guide/apis#tokens)) |
