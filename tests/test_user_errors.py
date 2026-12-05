@@ -65,7 +65,7 @@ def test_locate_names_the_apps_line_that_made_the_call():
         bad_call()
     text = locate(info.value)
     line = line_of(raise_from_sdk) + 3
-    assert text.endswith(f"{HERE}:{line}: vuka.publish data holds set {{1, 2}}, which has no JSON form")
+    assert text.endswith(f"{HERE}:{line}, in raise_from_sdk: vuka.publish data holds set {{1, 2}}, which has no JSON form")
     assert str(info.value) == text  # located once: the engine is answered with the same text
     assert locate(info.value) == text
 
@@ -223,6 +223,11 @@ class Index(vuka.Live):
         raise RuntimeError("the handler's own bug")
 
     messages: vuka.Stream[dict]
+
+    clicks: vuka.State[int] = 0
+
+    def add(self):
+        self.clicks += 1
 """
 
 
@@ -264,7 +269,7 @@ def test_stream_misuse_names_the_apps_line(write_page, tmp_path):
         event(w, "rows")
     text = locate(info.value)
     line = lineno(lines, "self.messages.insert")
-    assert text.endswith(f"index.vuka.html:{line}: messages.insert: row 0 has no key at id: {{'text': 'no id'}}")
+    assert text.endswith(f"index.vuka.html:{line}, in rows: messages.insert: row 0 has no key at id: {{'text': 'no id'}}")
 
 
 def test_the_handlers_own_exception_stays_its_own(write_page, tmp_path):
@@ -296,7 +301,7 @@ def test_a_memo_called_with_what_isnt_json():
         rate({1})  # the app's call
     line = inspect.currentframe().f_lineno - 1
     text = locate(info.value)
-    assert f"{HERE}:{line}: vuka.cache.memo: " in text
+    assert f"{HERE}:{line}, in test_a_memo_called_with_what_isnt_json: vuka.cache.memo: " in text
     assert "(base={1}): the arguments are the memo's key, so JSON" in text
 
 
@@ -349,3 +354,41 @@ def test_the_engines_echo_of_a_user_error_is_dropped():
     assert c.engine_filter("vuka-engine: context user of /: the host answered internal: app.py:4: wrong") is None
     shown = "vuka-engine: event boom of Index: the host answered internal: RuntimeError: boom"
     assert c.engine_filter(shown) == shown
+
+
+# -- guided refusals (python#93) ------------------------------------------------
+
+
+def test_a_signal_read_in_a_handler_is_one_located_line(write_page, tmp_path, capsys):
+    w, lines = page_worker(write_page, tmp_path)
+
+    def handler(method, params):
+        return event(w, "add")
+
+    conn, engine, sock = serve(handler)
+    try:
+        rid = engine.request("event", {})
+        reply = engine.recv()
+        line = lineno(lines, "self.clicks += 1")
+        assert reply["id"] == rid
+        assert reply["err"]["code"] == "internal"
+        assert f"index.vuka.html:{line}, in add: " in reply["err"]["message"]
+        assert "Index.clicks is a vuka.State signal" in reply["err"]["message"]
+    finally:
+        conn.close()
+        sock.close()
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert err.count("vuka: ") == 1
+    assert ", in add: Index.clicks is a vuka.State signal" in err
+
+
+def test_a_refusals_engine_echo_is_dropped():
+    out, errs = io.StringIO(), io.StringIO()
+    c = Console(out=out, err=errs, dev=True, tty=False, ticker=False)
+    c.user_error("vuka: pages/index.vuka.html:15, in add: Index.clicks is a vuka.State signal: the browser keeps it")
+    dropped = c.engine_filter(
+        "vuka-engine: event add of Index: the host answered internal: "
+        "pages/index.vuka.html:15, in add: Index.clicks is a vuka.State signal: the browser keeps it"
+    )
+    assert dropped is None

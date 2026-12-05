@@ -92,7 +92,11 @@ class CliCompiler:
                 out = out.replace(str(tmp), display)
                 return _relative(out, Path(components)) if components is not None else out
 
-            return self._run([*flags, str(tmp)], display, place)
+            out = self._run([*flags, str(tmp)], display, place)
+            _rebase_at(out, str(tmp), display)
+            if components is not None:
+                _rebase_at(out, str(components), display_path(Path(components)))
+            return out
 
     def _run(self, args: list[str], display: str, place: Any) -> Any:
         try:
@@ -138,14 +142,31 @@ class CliCompiler:
                 out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes -components?)"
             raise VukaError(out)
         try:
-            return json.loads(r.stdout)
+            out = json.loads(r.stdout)
         except json.JSONDecodeError as e:
             raise VukaError(f"{display}: vuka ir printed something that isn't component JSON: {e}") from e
+        _rebase_at(out, str(dir), display_path(dir))
+        return out
 
 
 def _relative(out: str, dir: Path) -> str:
     """The compiler's output with the components folder's absolute path shown as messages show paths."""
     return out.replace(str(dir), display_path(dir))
+
+
+def _rebase_at(x: Any, frm: str, to: str) -> None:
+    """Rewrites a compiled tree's "at" positions ("file:line") so they name
+    the page's path, not the temporary file the markup was compiled from —
+    the engine shows them in its render errors."""
+    if isinstance(x, dict):
+        at = x.get("at")
+        if isinstance(at, str) and at.startswith(frm):
+            x["at"] = to + at[len(frm):]
+        for v in x.values():
+            _rebase_at(v, frm, to)
+    elif isinstance(x, list):
+        for v in x:
+            _rebase_at(v, frm, to)
 
 
 # -- reading the IR -------------------------------------------------------

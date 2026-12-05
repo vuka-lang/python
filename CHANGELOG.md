@@ -9,6 +9,21 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- A loop over strings or numbers may key its rows by the item itself:
+  `<li key={tag}>` compiles to the IR's empty key path, and the engine
+  keys each row by its own value (vuka-lang/vuka#699).
+
+### Fixed
+
+- A guided refusal of the SDK's own API caught while serving — reading or
+  writing a `vuka.State` signal in a handler, naming `vuka.spawn` — now
+  renders as a user error: one located line pointing at the app's code
+  (`pages/index.vuka.html:15, in add: …`) with no SDK traceback, printed
+  once, the engine's echo of it dropped (#93). A user error located from
+  the traceback now also names the function (`, in add`).
+- The IR's `"at"` positions (`"file:line"`, shown by the engine's render
+  errors) name the page's own path instead of the temporary file the
+  markup was compiled from (vuka-lang/web#245, closing the gap beside vuka-lang/web#218).
 - A call timeout and a stuck-process watchdog (vuka-lang/web#241):
   `[server] call_timeout` (`SERVER_CALL_TIMEOUT`, default 60 seconds,
   `"0s"` for none) bounds every call into the app's code — mounts, events,
