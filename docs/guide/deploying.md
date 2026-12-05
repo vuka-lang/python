@@ -117,6 +117,14 @@ keeps its state — and other calls go to the remaining processes meanwhile.
 Ctrl-C or SIGTERM to the main process stops the engine, then every worker
 process.
 
+A worker process that *hangs* is cut off rather than waited on: a call
+past `[server] call_timeout` (60 seconds unset) fails with an error naming
+the handler, and a process that then answers nothing — not even the
+engine's ping, which is answered beside your handlers — has its connection
+closed and replaced like a crashed one. A process still answering is left
+alone, however long one of its calls ran
+([Limits](/reference/limits#processes-and-async)).
+
 The default is one process. Under `--dev` the app runs as one process,
 with a note (the dev loop reloads code in place, which only one process
 would see); `vuka.testing` is one process too; Windows, which has no
