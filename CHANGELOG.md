@@ -12,6 +12,13 @@ release may change the API while the SDK is in beta.
 - A loop over strings or numbers may key its rows by the item itself:
   `<li key={tag}>` compiles to the IR's empty key path, and the engine
   keys each row by its own value (vuka-lang/vuka#699).
+- `vuka.db.tortoise` needs no `models(...)` call any more: the model
+  modules are named by the new `[db] models` key of vuka.toml
+  (`models = ["app.models"]`, env `DB_MODELS`), and without the key the
+  conventional `models` (else `app.models`) module is found on its own —
+  a `models(...)` call still wins over both. `config(aerich=True)` hands
+  Aerich the same modules, and the no-models startup error now names all
+  three fixes: create `models.py`, set the key, or call `models(...)`.
 
 ### Fixed
 

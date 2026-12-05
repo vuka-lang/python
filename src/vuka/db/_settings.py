@@ -7,7 +7,7 @@ import importlib.util
 import os
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,9 @@ class DbConfig:
     pool_timeout: timedelta = timedelta(seconds=30)
     #: SQLite: how long a write waits for another's lock (``PRAGMA busy_timeout``)
     busy_timeout: timedelta = timedelta(seconds=5)
+    #: the modules holding the app's ORM models (``vuka.db.tortoise``); empty,
+    #: the ORM looks for ``models`` then ``app.models``
+    models: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class Settings:
     pool_size: int = 10
     pool_timeout: float = 30.0
     busy_timeout: float = 5.0
+    models: tuple[str, ...] = ()
 
 
 class _State:
@@ -103,7 +107,14 @@ def settings() -> Settings:
         pool_size=max(1, int(cfg.pool_size)),
         pool_timeout=_seconds(cfg.pool_timeout),
         busy_timeout=_seconds(cfg.busy_timeout),
+        models=_modules(cfg.models),
     )
+
+
+def _modules(v: Any) -> tuple[str, ...]:
+    if isinstance(v, str):  # DB_MODELS: comma-separated
+        v = v.split(",")
+    return tuple(s for s in (str(m).strip() for m in v) if s)
 
 
 def _seconds(v: Any) -> float:

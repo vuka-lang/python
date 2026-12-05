@@ -1,12 +1,19 @@
 """Tortoise ORM over the app's ``[db]``: ``pip install 'vuka[tortoise]'``.
 
 The default ORM: importing this module (once, anywhere in the app) declares
-the database and starts Tortoise over the same ``[db]`` — naming the model
-modules is the one extra step::
+the database and starts Tortoise over the same ``[db]``::
 
     import vuka.db.tortoise
 
-    vuka.db.tortoise.models("app.models")
+The model modules are found on their own — ``models``, else ``app.models``,
+whichever imports. Models elsewhere are named in vuka.toml::
+
+    [db]
+    models = ["notes.models", "shop.models"]
+
+or in code with ``vuka.db.tortoise.models("notes.models")``. A
+:func:`models` call wins over the ``[db] models`` key, which wins over the
+default discovery.
 
 A handler then uses the models directly (Tortoise is asyncio-only, so
 handlers that touch models are ``async def``)::
@@ -68,13 +75,17 @@ _models: list[str] = []
 def models(*modules: str) -> None:
     """Name the modules holding the app's Tortoise models.
 
-    Call it at module level, next to the import, before ``vuka.run()``::
+    Optional: unset, the ``[db] models`` key of vuka.toml names them, and
+    without that key the conventional ``models`` (else ``app.models``)
+    module is found on its own. Call it at module level, next to the
+    import, before ``vuka.run()``::
 
         import vuka.db.tortoise
 
         vuka.db.tortoise.models("app.models")
 
-    Calls add up; a module named twice is loaded once.
+    Calls add up; a module named twice is loaded once. Any call replaces
+    the ``[db] models`` key and the discovery entirely.
     """
     for m in modules:
         if not isinstance(m, str) or not m:
@@ -111,27 +122,49 @@ def config(
     *, project: str | Path | None = None, models: Sequence[str] | None = None, aerich: bool = False
 ) -> dict[str, Any]:
     """The dict ``Tortoise.init(config=…)`` takes, over the app's ``[db]``:
-    the URL from :func:`url`, the model modules from :func:`models` (or the
-    ``models`` argument). ``aerich=True`` adds Aerich's own models — the
-    ``TORTOISE_ORM`` an ``aerich`` command reads::
+    the URL from :func:`url`, the model modules as the app resolves them
+    (the ``models`` argument, else :func:`models` calls, the ``[db] models``
+    key, or the discovered ``models`` / ``app.models``). ``aerich=True``
+    adds Aerich's own models — the ``TORTOISE_ORM`` an ``aerich`` command
+    reads::
 
         # settings.py — aerich init -t settings.TORTOISE_ORM
         import vuka.db.tortoise
 
-        vuka.db.tortoise.models("app.models")
         TORTOISE_ORM = vuka.db.tortoise.config(aerich=True)
     """
-    mods = list(models) if models is not None else list(_models)
-    if aerich and "aerich.models" not in mods:
-        mods.append("aerich.models")
+    u = url(project=project)  # resolves the settings models() and _modules read
+    mods = list(models) if models is not None else _modules()
     if not mods:
         raise VukaError(
-            'vuka.db.tortoise: no model modules named: call vuka.db.tortoise.models("app.models") before vuka.run()'
+            "vuka.db.tortoise: no model modules: put the models in models.py (or app/models.py) beside the app, "
+            'name them in vuka.toml ([db] models = ["app.models"]), '
+            'or call vuka.db.tortoise.models("app.models") before vuka.run()'
         )
+    if aerich and "aerich.models" not in mods:
+        mods.append("aerich.models")
     return {
-        "connections": {"default": url(project=project)},
+        "connections": {"default": u},
         "apps": {"models": {"models": mods, "default_connection": "default"}},
     }
+
+
+def _modules() -> list[str]:
+    """The model modules, by precedence: :func:`models` calls, the
+    ``[db] models`` key, then the conventional names that import."""
+    if _models:
+        return list(_models)
+    declared = settings().models
+    if declared:
+        return list(declared)
+    return next(([m] for m in ("models", "app.models") if _importable(m)), [])
+
+
+def _importable(module: str) -> bool:
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class Orm:

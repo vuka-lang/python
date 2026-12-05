@@ -248,7 +248,13 @@ def test_declaring_adds_the_table_and_the_providers():
     vuka.db.use("sqlite://")
     assert "db" in cfg._sections
     m = cfg._sections["db"].manifest()
-    assert m["fields"] == {"url": "string", "pool_size": "int", "pool_timeout": "duration", "busy_timeout": "duration"}
+    assert m["fields"] == {
+        "url": "string",
+        "pool_size": "int",
+        "pool_timeout": "duration",
+        "busy_timeout": "duration",
+        "models": "[]string",
+    }
     provided = _di.registry.snapshot()
     for t in (Database, Db, WorkerConnection, vuka.AsyncDb, vuka.db.AsyncDatabase, vuka.db.DbConfig):
         assert t in provided
@@ -773,10 +779,63 @@ def test_tortoise_url_and_config(tmp_path, monkeypatch, clean_providers):
     c = vto.config(project=tmp_path, models=["app.models"], aerich=True)
     assert c["connections"]["default"] == "psycopg://ann:pw@db/shop?minsize=1&maxsize=7"
     assert c["apps"]["models"] == {"models": ["app.models", "aerich.models"], "default_connection": "default"}
-    with pytest.raises(VukaError, match="no model modules named"):
+    with pytest.raises(VukaError, match="no model modules"):
         vto.config(project=tmp_path, models=[])
     monkeypatch.setenv("DB_URL", "sqlite:///app.db")
     assert vto.url(project=tmp_path) == f"sqlite://{tmp_path}/app.db?busy_timeout=5000"
+
+
+def test_tortoise_models_from_vuka_toml(tmp_path, monkeypatch, clean_providers):
+    """[db] models names the modules; a models() call wins over it."""
+    pytest.importorskip("tortoise")
+    import vuka.db.tortoise as vto
+
+    cfg._state.values = None
+    monkeypatch.delenv("DB_URL", raising=False)
+    monkeypatch.delenv("DB_MODELS", raising=False)
+    monkeypatch.setattr(vto, "_models", [])
+    (tmp_path / "vuka.toml").write_text('[db]\nurl = "sqlite:///app.db"\nmodels = ["notes.models", "shop.models"]\n')
+    c = vto.config(project=tmp_path, aerich=True)
+    assert c["apps"]["models"]["models"] == ["notes.models", "shop.models", "aerich.models"]
+    monkeypatch.setenv("DB_MODELS", "env.models")  # the key's env var, comma-separated
+    assert vto.config(project=tmp_path)["apps"]["models"]["models"] == ["env.models"]
+    vto.models("called.models")  # an explicit call wins over the key
+    assert vto.config(project=tmp_path)["apps"]["models"]["models"] == ["called.models"]
+
+
+def test_tortoise_models_discovered(tmp_path, monkeypatch, clean_providers):
+    """No call, no key: the conventional models module is found on its own."""
+    pytest.importorskip("tortoise")
+    import importlib
+
+    import vuka.db.tortoise as vto
+
+    cfg._state.values = None
+    monkeypatch.delenv("DB_URL", raising=False)
+    monkeypatch.delenv("DB_MODELS", raising=False)
+    monkeypatch.setattr(vto, "_models", [])
+    monkeypatch.delitem(sys.modules, "models", raising=False)
+    (tmp_path / "vuka.toml").write_text('[db]\nurl = "sqlite:///app.db"\n')
+    (tmp_path / "models.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    assert vto.config(project=tmp_path)["apps"]["models"]["models"] == ["models"]
+
+
+def test_tortoise_no_models_error_names_the_fixes(tmp_path, monkeypatch, clean_providers):
+    pytest.importorskip("tortoise")
+    import vuka.db.tortoise as vto
+
+    cfg._state.values = None
+    monkeypatch.delenv("DB_URL", raising=False)
+    monkeypatch.delenv("DB_MODELS", raising=False)
+    monkeypatch.setattr(vto, "_models", [])
+    monkeypatch.setattr(vto, "_importable", lambda m: False)
+    (tmp_path / "vuka.toml").write_text('[db]\nurl = "sqlite:///app.db"\n')
+    with pytest.raises(VukaError) as e:
+        vto.config(project=tmp_path)
+    msg = str(e.value)
+    assert "models.py" in msg and '[db] models = ["app.models"]' in msg and "vuka.db.tortoise.models(" in msg
 
 
 def _tortoise_models(monkeypatch, name):
@@ -869,6 +928,7 @@ def test_tortoise_init_without_models_fails(tmp_path, monkeypatch, clean_provide
     import vuka.db.tortoise as vto
 
     monkeypatch.setattr(vto, "_models", [])
+    monkeypatch.setattr(vto, "_importable", lambda m: False)
     vuka.db.use(f"sqlite:///{tmp_path}/none.db")
     vto.register()
     c = _di.Container(_di.Graph.build([]))

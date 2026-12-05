@@ -123,6 +123,7 @@ url = "postgres://app:secret@localhost/shop"   # sqlite:///notes.db, sqlite://:m
 pool_size = 10           # connections a pool holds (PostgreSQL, MySQL, async SQLite)
 pool_timeout = "30s"     # how long a call waits for a free connection
 busy_timeout = "5s"      # SQLite: how long a write waits for another's lock
+models = ["app.models"]  # the modules holding the ORM's models (Tortoise); unset: models, else app.models
 ```
 
 - **The scheme picks the backend:** `sqlite://`, `postgres://` (or
@@ -226,22 +227,21 @@ Plain SQL through `vuka.Db` and [engine-run reads](#engine-run-reads) need
 no ORM at all. When you want models, [Tortoise
 ORM](https://tortoise.github.io/) is the default: async models that fit
 vuka's `async def` handlers, configured from the same `[db]` — nothing is
-named twice. `pip install 'vuka[tortoise]'`, then two lines in `app.py`:
+named twice. `pip install 'vuka[tortoise]'`, then one import in `app.py`
+and the models in `models.py`:
 
 <!-- docs:nobuild -->
 ```python
 # app.py
 import vuka
-import vuka.db.tortoise
+import vuka.db.tortoise  # noqa: F401 — starts Tortoise over [db]
 
-vuka.db.tortoise.models("models")    # the modules holding the models
-vuka.db.use("sqlite:///notes.db")    # or [db] url / DB_URL, as ever
 vuka.run()
 ```
 
 <!-- docs:nobuild -->
 ```python
-# models.py
+# models.py — found on its own: models, else app.models
 from tortoise import fields
 from tortoise.models import Model
 
@@ -249,6 +249,21 @@ from tortoise.models import Model
 class Note(Model):
     id = fields.IntField(primary_key=True)
     text = fields.TextField()
+```
+
+```toml
+# vuka.toml
+[db]
+url = "sqlite:///notes.db"           # or vuka.db.use() / DB_URL, as ever
+```
+
+Models living elsewhere are named in the same table — or in code with
+`vuka.db.tortoise.models("notes.models")`, which wins over the key:
+
+<!-- docs:nobuild -->
+```toml
+[db]
+models = ["notes.models", "shop.models"]
 ```
 
 That is the whole setup. Tortoise is initialized when the app starts — the
@@ -328,8 +343,7 @@ resolves, so the URL lives in one place:
 # settings.py
 import vuka.db.tortoise
 
-vuka.db.tortoise.models("models")
-TORTOISE_ORM = vuka.db.tortoise.config(aerich=True)   # [db]'s URL + aerich.models
+TORTOISE_ORM = vuka.db.tortoise.config(aerich=True)   # [db]'s URL + the app's model modules + aerich.models
 ```
 
 ```console
