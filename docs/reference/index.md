@@ -174,6 +174,12 @@ Names every page, layout and component can read without a field:
 | `<SECTION>_<KEY>` | any setting: `PAY_RETRIES`, `SERVER_ADDR`, `DB_URL`, `JWT_KEY` ([Where a value comes from](/guide/configuration#where-a-value-comes-from)) |
 | `NO_COLOR` | plain console output ([The console](/guide/errors#the-console)) |
 
+## Installed commands
+
+| command | what it is |
+|---|---|
+| `vuka`, `vuka-engine` | the bundled compiler/project tool and engine, on `PATH` with the package; each passes argv through to the binary untouched ([The vuka Command](/guide/cli#getting-the-command)) |
+
 ## Reserved names
 
 `vuka.Prop[T]` (properties of embedded components) and `vuka.spawn(coro)`
