@@ -183,6 +183,9 @@ def test_manifest_part(tmp_path, monkeypatch):
                 "health": "any",
                 "metrics": "any",
                 "call_timeout": "duration",
+                "ratelimit.rate": "int",
+                "ratelimit.burst": "int",
+                "ratelimit.per": "duration",
             },
             "from": "the vuka SDK",
         }

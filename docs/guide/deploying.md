@@ -189,9 +189,11 @@ tracker with [`@vuka.on_error`](/guide/errors#error-reports-vuka-on-error).
 - **Wheels** exist for macOS (arm64 and x86_64, macOS 12 or newer), Linux
   (x86_64 and arm64, glibc and musl) and Windows (amd64), for Python 3.11
   or newer. Each bundles the engine and the compiler.
-- **Windows** installs and compiles pages, but `vuka.run()` doesn't serve
-  there yet: the SDK reaches the engine over a unix socket, which CPython
-  doesn't offer on Windows. Deploy to Linux or macOS.
+- **Windows** installs and serves. The SDK reaches the engine over a
+  unix socket where CPython offers one; on Windows it listens on
+  `127.0.0.1` and the engine authenticates each connection with a
+  per-run token from its environment before anything else travels.
+  Windows serves from one process (several need `fork`).
 - **Elsewhere**, pip installs the source distribution, which carries no
   binaries. `vuka.run()` then stops with a message naming the wheels and
   the `go install` commands for the two binaries; see
@@ -241,7 +243,9 @@ each into a fresh virtualenv on a runner of that platform, and runs the
 test suite against it with no binary overrides — so the end-to-end tests
 run on the bundled binaries, and the job fails if they are skipped. The
 macOS x86_64 wheel is cross-compiled on the arm64 runner and tested under
-Rosetta; the Windows wheel gets a smoke check (`scripts/smoke_wheel.py`).
+Rosetta; the Windows wheel gets the smoke check (`scripts/smoke_wheel.py`)
+and then serves a page for real and fetches it over the loopback TCP
+transport (`scripts/serve_wheel.py`, run on every leg).
 `.github/workflows/release.yml` runs it on a `v*` tag, builds and checks
 the sdist beside the wheels, and publishes them to PyPI with Trusted
 Publishing.

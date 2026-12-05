@@ -50,6 +50,7 @@ from typing import Any
 
 from . import _api, _crons, _css, _di, _islands, _raw
 from . import config as _config
+from . import jobs as _jobs
 from ._app import App, Compiler, load_app
 from ._console import Console
 from ._errors import VukaError
@@ -221,6 +222,7 @@ class DevLoop:
             return r  # the last good islands stay, and the pages checked against them
         providers = _di.registry.snapshot()
         crons = _crons.registry.snapshot()
+        jobs = _jobs.registry.snapshot()
         try:
             if p.kind in ("pages", "islands") and app is not None:
                 # an islands build: every page compiles again against them
@@ -243,6 +245,7 @@ class DevLoop:
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good build serving
             _di.registry.restore(providers)
             _crons.registry.restore(crons)
+            _jobs.registry.restore(jobs)
             self.console.error(describe(e))
             return r
         r.app = new
@@ -273,6 +276,7 @@ class DevLoop:
         importlib.invalidate_caches()
         _di.registry.forget(saved)  # their providers register again as they import
         _crons.registry.forget(saved)  # and their crons
+        _jobs.registry.forget(saved)  # and their jobs
         _api.forget(saved)  # and their API prefixes
         _raw.forget(saved)  # and their raw prefixes
         try:
