@@ -9,6 +9,30 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- Rate limits (vuka-lang/web#229): `vuka.Limit(rate, per=, burst=, key=,
+  events=)` on `@vuka.live`, `@vuka.get`/`post`/`…`, `vuka.api` and
+  `@vuka.raw` (`limit=`), and an app-wide `[server.ratelimit]`
+  (`rate`, `burst`, `per`). The engine admits `rate` (+ `burst`) requests
+  of one client per window — the signed-in user, else the client address,
+  or the address alone with `key="ip"` — and refuses the rest with 429 and
+  Retry-After before the app runs; a page's `events=True` counts its live
+  events too. Counters ride `[server] store`, so limits hold across
+  replicas on a shared store.
+- Background jobs (vuka-lang/web#230): `@vuka.job(name=, queue=, retries=,
+  timeout=, unique=, schedule=)` makes a module function a queued job; the
+  function gains `.enqueue(*args, delay=, at=)` and `.aenqueue(…)`, each
+  returning the job's id. The engine keeps the queue in its `[server]
+  store` (jobs survive a restart on `redis`/`db`, and any replica may run
+  them), runs each job as a host call with its arguments bound and
+  services injected (`vuka.Context`, `vuka.jobs.Job`), retries a failed
+  run after a backoff, and carries the enqueuer's signed-in user id.
+  `vuka.jobs.progress(done, total, message)` reports progress and raises
+  `vuka.jobs.Cancelled` once the run should stop; `vuka.jobs.Permanent`
+  fails a job with no retry; `vuka.jobs.get/cancel/list` read the queue.
+  `schedule=` registers a cron of the job's name that enqueues it at each
+  tick. The SDK declares the `jobs` cap when jobs are registered, and
+  `vuka.ErrorContext` gains a `job` field.
+
 - `@vuka.on_error`: the exceptions the app's code raises while serving
   (mount, events, endpoints, crons) reach the app's hooks with a
   `vuka.ErrorContext`, after the call is answered and off its path; a
@@ -40,6 +64,19 @@ release may change the API while the SDK is in beta.
   first frame — before `ready` or the manifest travel; everywhere else
   the unix socket stays the transport, unchanged. Several processes
   remain unix-only (`fork`), so Windows serves from one, with its note.
+- Tortoise ORM, the default ORM (`pip install 'vuka[tortoise]'`):
+  `vuka.db.tortoise` starts Tortoise over the app's one `[db]` at startup
+  and closes it at shutdown; `models("app.models")` names the model
+  modules; an `Atomic` handler parameter gives the call `vuka.AsyncDb`'s
+  transaction semantics (without it Tortoise's queries autocommit);
+  `config(aerich=True)` hands Aerich the resolved `[db]`; `db_truncate`
+  leaves Aerich's `aerich` table alone (vuka-lang/python#92).
+- `pip install vuka` puts the `vuka` and `vuka-engine` commands on
+  `PATH` (#88): console scripts that exec the wheel's bundled binaries,
+  passing argv through untouched — `os.execv` on POSIX, `subprocess` on
+  Windows. Without bundled binaries (the sdist, `pip install -e .`) a
+  command prints the SDK's usual pointer at the wheels and `go install`
+  and exits 1.
 
 ## [0.1.0] - 2026-12-04
 

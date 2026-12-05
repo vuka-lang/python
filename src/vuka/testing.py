@@ -687,6 +687,7 @@ class TestApp:
                 guards=app.guards,
                 processors=app.processors,
                 crons=app.crons,
+                jobs=app.jobs,
             )
             self._container = worker.container
             self._conn = Connection(

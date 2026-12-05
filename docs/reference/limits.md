@@ -75,7 +75,8 @@ affinity ([Configuration](/guide/configuration#replicas)).
 
 - **`vuka.spawn` is reserved.** A coroutine that outlives the call that
   started it isn't in this version; naming `vuka.spawn` raises. Use a
-  [cron](/guide/crons) for recurring work.
+  [cron](/guide/crons) for recurring work and a
+  [background job](/guide/jobs) for work a call hands off.
 - **Several processes need `fork`.** `vuka.run(processes=N)` runs one
   process under `--dev`, in `vuka.testing`, on Windows, and with an engine
   that predates it, each with a note.

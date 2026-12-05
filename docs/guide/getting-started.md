@@ -22,6 +22,12 @@ your pages, and the compiler (`vuka`), which turns their markup into what
 the engine renders. No Go toolchain, Node or system package is needed to
 run an app.
 
+The install also puts both programs on your `PATH` as commands: `vuka` is
+the project tool (`vuka new --lang=python`, `vuka add island`, `vuka ui`,
+`vuka doctor`, `vuka fmt`, `vuka upgrade` — see
+[The vuka Command](/guide/cli)), and `vuka-engine` runs the engine by
+hand, which helps when debugging a deployment.
+
 ### Platform notes
 
 | platform | wheel | serves pages |
@@ -38,8 +44,9 @@ run an app.
   one process on Windows (several need `fork`).
 - **Without a platform wheel** (another platform, the sdist, a source
   checkout, `pip install -e .`), pip installs a package with no binaries,
-  and `vuka.run()` stops with a message naming the wheels and the
-  commands below. Install both binaries with Go (1.25 or newer):
+  and `vuka.run()` — like the `vuka` and `vuka-engine` commands — stops
+  with a message naming the wheels and the commands below. Install both
+  binaries with Go (1.25 or newer):
 
   ```console
   $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0

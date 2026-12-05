@@ -56,13 +56,12 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _context, _crons, _di, _endpoints, _flash, _raw, _routes, _stream
-from ._visitor import with_writes
-from . import _identity
-from . import _forms
+from . import _aio, _context, _crons, _di, _endpoints, _flash, _forms, _identity, _raw, _routes, _stream
+from . import jobs as _jobs
 from ._errors import HandlerError, Invalid, UserError, did_you_mean, site
 from ._guard import GuardSpec
 from ._live import ComponentSpec, to_json
+from ._visitor import with_writes
 
 #: A call's reply: built, or a future of it (an async handler's, on the event loop).
 Reply = dict[str, Any] | concurrent.futures.Future[dict[str, Any]]
@@ -98,6 +97,7 @@ class Worker:
         processors: dict[str, _context.ProcessorSpec] | None = None,
         form_errors: bool = True,
         crons: dict[str, _crons.CronSpec] | None = None,
+        jobs: dict[str, _jobs.JobSpec] | None = None,
     ):
         self.components = components
         #: whether replies may carry "subscribe": the engine listed the cap
@@ -118,6 +118,8 @@ class Worker:
         self.conn: Any = None
         #: the crons the cron call runs, by name
         self.crons = crons or {}
+        #: the jobs the job call runs, by name
+        self.jobs = jobs or {}
         #: whether a result may begin a streamed body: the engine listed the cap
         self.stream = True
 
@@ -178,6 +180,8 @@ class Worker:
             return self.context(params)
         if method == "cron":
             return self.cron(params)
+        if method == "job":
+            return self.job(params)
         if method == "load_user":
             return _identity.load_user(params, self.container)
         if method == "choices":
@@ -329,6 +333,15 @@ class Worker:
         if c is None:
             raise _crons.unknown(name, self.crons)
         return _crons.call(c, self.container, _di.context_of("cron", params, dev=self.dev), _crons.tick_of(params))
+
+    def job(self, params: dict[str, Any]) -> Reply:
+        """A job's run: ``{}`` once it returned (vuka.jobs.call). A job runs for
+        no session, so the pool orders it behind no page's calls."""
+        name = params.get("name")
+        j = self.jobs.get(name) if isinstance(name, str) else None
+        if j is None:
+            raise _jobs.unknown(name, self.jobs)
+        return _jobs.call(j, self.container, _di.context_of("job", params, dev=self.dev), params)
 
     def _call(
         self,

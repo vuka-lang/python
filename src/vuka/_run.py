@@ -132,8 +132,31 @@ def _executable(p: Path) -> bool:
     return p.is_file() and os.access(p, os.X_OK)
 
 
+def _is_shim(p: Path | str) -> bool:
+    """One of this package's own installed commands (``vuka._cli``), which
+    exec whatever this lookup finds: never the binary itself."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+            if b"vuka._cli" in head:
+                return True
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size <= 4096:
+                return False
+            f.seek(max(size - 4096, 4096))  # a Windows launcher keeps the entry at the end
+            return b"vuka._cli" in f.read(4096)
+    except OSError:
+        return False
+
+
 def _binary(env: str, given: str | None, what: str) -> str:
-    """The binary ``what``: ``env``, else the wheel's own, else PATH, else the Go bin dirs."""
+    """The binary ``what``: ``env``, else the wheel's own, else PATH, else the Go bin dirs.
+
+    The package's own installed commands (the ``vuka`` / ``vuka-engine``
+    shims pip puts on PATH, :mod:`vuka._cli`) are skipped: they are this
+    very lookup as a command, not the binary.
+    """
     path = given or os.environ.get(env)
     if path:
         resolved = shutil.which(path) if os.sep not in path else path
@@ -143,12 +166,13 @@ def _binary(env: str, given: str | None, what: str) -> str:
     bundled = BUNDLED / (what + _EXE)
     if _executable(bundled):
         return str(bundled)
-    found = shutil.which(what)
-    if found:
-        return found
+    for d in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        p = Path(d or os.curdir) / (what + _EXE)
+        if _executable(p) and not _is_shim(p):
+            return str(p)
     for d in _go_bins():
         p = d / (what + _EXE)
-        if _executable(p):
+        if _executable(p) and not _is_shim(p):
             return str(p)
     raise VukaError(
         f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
@@ -559,6 +583,7 @@ class Supervisor:
             guards=getattr(app, "guards", None),
             processors=getattr(app, "processors", None),
             crons=getattr(app, "crons", None),
+            jobs=getattr(app, "jobs", None),
         )
         self.proc: subprocess.Popen[bytes] | None = None
         #: the run's transport (set by :meth:`_serve`): the unix socket, or loopback TCP + token
@@ -924,6 +949,7 @@ class Supervisor:
             self.worker.guards = getattr(r.app, "guards", {})
             self.worker.processors = getattr(r.app, "processors", {})
             self.worker.crons = getattr(r.app, "crons", {})
+            self.worker.jobs = getattr(r.app, "jobs", {})
             container.start()
         self.loop.reloaded(r)
 
@@ -970,6 +996,7 @@ class Supervisor:
                 guards=getattr(r.app, "guards", None),
                 processors=getattr(r.app, "processors", None),
                 crons=getattr(r.app, "crons", None),
+                jobs=getattr(r.app, "jobs", None),
             )
             self._ready(sock)
             self.worker.container.start()

@@ -211,6 +211,31 @@ vuka: the engine refused the app (ready_failed): server.compression (SERVER_COMP
 Setting only the environment variables is enough: the app reads
 `[server]` whenever any of them is set.
 
+## An app-wide rate limit: `[server.ratelimit]`
+
+The engine can refuse a client that sends too many requests, with **429**
+and **Retry-After**, before your code runs. An app-wide default lives in
+`[server.ratelimit]`; a page, an endpoint or a prefix overrides it with
+its own `limit=` (see [Rate limits](/guide/limits)).
+
+```toml
+[server.ratelimit]
+rate  = 600    # requests one client may send per window
+burst = 50     # extra a single window tolerates above rate (default 0)
+per   = "1m"   # the window, "1s" to "1h" (default "1m")
+```
+
+The engine admits `rate` (plus `burst`) requests of one client per fixed
+window and refuses the rest. A client is the signed-in user, or the
+client address when nobody is (so set `trusted_proxies` above). The
+counters live on the [store](#sign-ins-that-survive-a-restart), so with
+`store = "redis"` or `"db"` every engine counts against one budget; on
+`memory`, each engine counts on its own.
+
+The engine's `--ratelimit` flag wins over the table:
+`--ratelimit 600+50/1m`, or `--ratelimit off` to turn the app-wide limit
+off whatever the file says.
+
 ## The database: `[db]`
 
 `[db]` holds the database URL and its pool settings, resolved through the
@@ -283,7 +308,8 @@ server settings, setting only the environment variables is enough.
 ## Sign-ins that survive a restart
 
 The engine keeps the visitors' sessions and sign-ins, the tokens
-`vuka.tokens` issues, the login throttle's counts and cron claims in its
+`vuka.tokens` issues, the login throttle's counts, cron claims and the
+[background jobs](/guide/jobs) queue in its
 **store** — by default its memory, so a restart (every deploy) signs
 everyone out and ends every token. Name a shared store and they survive
 restarts and every replica shares them:
