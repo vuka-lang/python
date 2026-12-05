@@ -4,8 +4,8 @@
 
 The bundled engine and compiler are the ones found with no environment
 overrides, the engine starts (``-h``), and the compiler compiles the
-example's pages. CI runs it on every platform, and it is the whole check
-on Windows, where the SDK's unix-socket transport can't serve yet.
+example's pages. CI runs it on every platform, then serves for real with
+``serve_wheel.py`` (on Windows, over the loopback TCP transport).
 """
 
 from __future__ import annotations

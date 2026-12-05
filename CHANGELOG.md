@@ -56,6 +56,14 @@ release may change the API while the SDK is in beta.
   `chunks()`, `achunks()`, `body()`, `text()`, `json()`) and a
   `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
 - The SDK declares the `stream` and `raw` caps.
+- Windows serves: `vuka.run()` now works on the Windows wheel
+  (vuka-lang/web#240). Where CPython offers no unix sockets, the SDK
+  listens on `127.0.0.1` instead and the engine authenticates every
+  connection with a fresh per-run token — minted by the SDK, handed to
+  the engine in its environment alone, and sent back as the engine's
+  first frame — before `ready` or the manifest travel; everywhere else
+  the unix socket stays the transport, unchanged. Several processes
+  remain unix-only (`fork`), so Windows serves from one, with its note.
 - Tortoise ORM, the default ORM (`pip install 'vuka[tortoise]'`):
   `vuka.db.tortoise` starts Tortoise over the app's one `[db]` at startup
   and closes it at shutdown; `models("app.models")` names the model

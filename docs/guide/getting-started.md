@@ -34,12 +34,14 @@ hand, which helps when debugging a deployment.
 |---|---|---|
 | macOS 12 or newer, arm64 and x86_64 | yes | yes |
 | Linux x86_64 and arm64, glibc and musl | yes | yes |
-| Windows amd64 | yes | not yet |
+| Windows amd64 | yes | yes |
 | anything else | the sdist, no binaries | with binaries you install |
 
-- **Windows.** The wheel installs and compiles pages, but `vuka.run()`
-  doesn't serve there yet: the package talks to the engine over a unix
-  socket, which CPython doesn't offer on Windows.
+- **Windows.** The wheel installs and `vuka.run()` serves. The package
+  talks to the engine over `127.0.0.1` there (CPython offers no unix
+  sockets on Windows), authenticated with a per-run token; everywhere
+  else it stays on a unix socket. `vuka.run(processes=N)` serves from
+  one process on Windows (several need `fork`).
 - **Without a platform wheel** (another platform, the sdist, a source
   checkout, `pip install -e .`), pip installs a package with no binaries,
   and `vuka.run()` — like the `vuka` and `vuka-engine` commands — stops

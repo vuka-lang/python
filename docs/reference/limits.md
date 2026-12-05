@@ -87,9 +87,13 @@ affinity ([Configuration](/guide/configuration#replicas)).
 
 ## Platforms
 
-- **Windows** installs the wheel and compiles pages, but `vuka.run()`
-  doesn't serve there: the SDK reaches the engine over a unix socket,
-  which CPython doesn't offer on Windows.
+- **Windows** installs the wheel and `vuka.run()` serves. The SDK
+  reaches the engine over a unix socket where CPython offers one; on
+  Windows (which doesn't) it listens on `127.0.0.1` instead and the
+  engine authenticates every connection with a fresh per-run token,
+  passed in its environment, before anything else travels. Several
+  processes stay unix-only (`fork`), so Windows serves from one, with
+  its note.
 - **Without a platform wheel** (the sdist, a source checkout, another
   platform) the package carries no binaries: install the engine and the
   compiler with `go install`
