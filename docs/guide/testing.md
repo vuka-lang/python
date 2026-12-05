@@ -207,7 +207,9 @@ started test app.
 To replace a service the handlers are injected with, use
 `vuka.override(Type, value_or_factory)` as a context manager or decorator
 — see [Services](/guide/services). The fake reaches the worker threads,
-and wins over a singleton already built.
+wins over a singleton already built, and covers every injection point:
+page handlers, [endpoints](/guide/apis#services-in-endpoints) and
+[guards](/guide/users#guards) included.
 
 <!-- docs:context
 from dataclasses import dataclass

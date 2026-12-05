@@ -80,6 +80,16 @@ release may change the API while the SDK is in beta.
   `chunks()`, `achunks()`, `body()`, `text()`, `json()`) and a
   `vuka.RawResponse` (any header, list values) or a stream; `vuka.BodyError`.
 - The SDK declares the `stream` and `raw` caps.
+- Dependency injection in endpoints and guards (#81, #94): a parameter
+  whose annotation is a provided type (`@vuka.provide`) or `vuka.Context`
+  is injected — the page handlers' rule — while path, query, body,
+  `vuka.Request`, `vuka.Visitor` and a guard's URL-bound parameters keep
+  their bindings. `scope="call"` providers are built per request or guard
+  call and torn down when it ends; `async def` endpoints and guards
+  resolve on the event loop; `vuka.override` reaches both. Startup errors
+  name a missing provider and the ambiguity of a provided type that would
+  also read as the body; the limits page's "no dependency injection in
+  endpoints or guards" is gone.
 - Windows serves: `vuka.run()` now works on the Windows wheel
   (vuka-lang/web#240). Where CPython offers no unix sockets, the SDK
   listens on `127.0.0.1` instead and the engine authenticates every

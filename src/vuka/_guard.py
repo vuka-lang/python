@@ -37,9 +37,17 @@ then ``params`` (the route's path parameters, as text).
 
 A guard may be an ``async def``: it runs on the event loop (``vuka._aio``).
 
-Dependency injection is not wired into guards yet: the signature keeps
-the context first so that injected services can join as parameters
-later without changing existing guards.
+A parameter after the context whose annotation is a provided type
+(``@vuka.provide``) or ``vuka.Context`` is injected instead — the page
+handlers' rule (``vuka._di``), checked by :func:`plan` at startup::
+
+    @vuka.guard
+    def owner(ctx, id: int, accounts: Accounts):
+        if not accounts.owned_by(id, ctx.user):
+            raise vuka.Refuse("forbidden", "not your account")
+
+Existing guards are untouched: the context stays first, and a parameter
+without a provider-typed annotation binds from the URL as before.
 """
 
 from __future__ import annotations
@@ -94,6 +102,10 @@ class GuardContext(dict[str, Any]):
         return getattr(v, "user", None)
 
 
+#: A wire (URL-bound) parameter's slot: the injected ones carry their type.
+_WIRE = None
+
+
 @dataclass
 class GuardSpec:
     name: str
@@ -101,19 +113,41 @@ class GuardSpec:
     params: list[str]  # the parameters after the context, bound by name
     defaults: dict[str, Any]
     source: str  # where it was declared, for duplicate checks and messages
+    where: str = ""  # file:line
+    #: each parameter's injected type (vuka.Context or a provided type) or
+    #: None (URL-bound), in order, once planned; None before plan() ran
+    slots: list[tuple[str, Any]] | None = None
 
-    def call(self, req: dict[str, Any]) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
+    def call(
+        self, req: dict[str, Any], container: Any = None, *, dev: bool = False
+    ) -> dict[str, Any] | concurrent.futures.Future[dict[str, Any]]:
         """The guard's answer to the engine's guard call, as its result (an
-        ``async def`` guard's on the event loop: a future of it)."""
+        ``async def`` guard's on the event loop: a future of it). Parameters
+        whose annotation is a provided type resolve from ``container``; the
+        rest bind from the URL as before."""
         ctx = GuardContext(req)
-        ctx["visitor"] = visitor_of(req, "guard")
+        visitor = visitor_of(req, "guard")
+        ctx["visitor"] = visitor
         state = req.get("state") or {}
         params = req.get("params") or {}
         query = parse_qs(urlsplit(str(req.get("url") or "")).query, keep_blank_values=True)
         ctx["query"] = {k: v[0] for k, v in query.items()}
-        args = []
-        for p in self.params:
-            if p in state:
+        slots = self.slots
+        if slots is None:
+            if container is not None:
+                plan(container.graph, {self.name: self})
+                slots = self.slots
+            else:
+                slots = [(p, _WIRE) for p in self.params]
+        if container is None and any(tp is not _WIRE for _, tp in slots):
+            raise HandlerError(
+                "bad_params", f"guard {self.name}: it takes injected services, but the call has no container"
+            )
+        args: list[Any] = []
+        for p, tp in slots:
+            if tp is not _WIRE:
+                args.append(tp)  # resolved below, in the call's scope
+            elif p in state:
                 args.append(state[p])
             elif p in params:
                 args.append(params[p])
@@ -125,20 +159,53 @@ class GuardSpec:
                     f"guard {self.name}: its parameter {p!r} is neither a URL-bound field of "
                     f"{req.get('component')} nor a path parameter of {req.get('route')}",
                 )
-        if _aio.is_async(self.func):
-            return _aio.submit(self._acall(ctx, args))
-        try:
-            out = self.func(ctx, *args)
-        except (Redirect, Refuse) as e:
-            out = e
-        return answer(self.name, out, self.func)
+        injected = [i for i, (_, tp) in enumerate(slots) if tp is not _WIRE]
+        from ._di import CallScope, Context
 
-    async def _acall(self, ctx: dict[str, Any], args: list[Any]) -> dict[str, Any]:
+        url = req.get("url")
+        call_ctx = Context(
+            call="guard",
+            url=url if isinstance(url, str) else None,
+            params=dict(params) if isinstance(params, dict) else {},
+            dev=dev,
+            visitor=visitor,
+        )
+        if _aio.is_async(self.func):
+            return _aio.submit(self._acall(ctx, args, injected, container, call_ctx))
+        scope = CallScope(call_ctx)
         try:
-            out = await self.func(ctx, *args)
-        except (Redirect, Refuse) as e:
-            out = e
-        return answer(self.name, out, self.func)
+            for i in injected:
+                args[i] = container._resolve(args[i], scope)
+            try:
+                out = self.func(ctx, *args)
+            except (Redirect, Refuse) as e:
+                out = e
+            out = answer(self.name, out, self.func)
+        except BaseException as e:
+            scope.close(e)
+            raise
+        scope.close(None)
+        return out
+
+    async def _acall(
+        self, ctx: dict[str, Any], args: list[Any], injected: list[int], container: Any, call_ctx: Any
+    ) -> dict[str, Any]:
+        from ._di import CallScope
+
+        scope = CallScope(call_ctx)
+        try:
+            for i in injected:
+                args[i] = await container._aresolve(args[i], scope)
+            try:
+                out = await self.func(ctx, *args)
+            except (Redirect, Refuse) as e:
+                out = e
+            out = answer(self.name, out, self.func)
+        except BaseException as e:
+            await scope.aclose(e)
+            raise
+        await scope.aclose(None)
+        return out
 
 
 def answer(name: str, out: Any, func: Any = None) -> dict[str, Any]:
@@ -161,6 +228,43 @@ def answer(name: str, out: Any, func: Any = None) -> dict[str, Any]:
 
 #: Every guard, by name.
 registry: dict[str, GuardSpec] = {}
+
+
+# -- dependency injection ------------------------------------------------
+
+
+def plan(graph: Any, guards: dict[str, GuardSpec]) -> None:
+    """Each guard's parameters after the context checked against the
+    providers — the page handlers' rule (``vuka._di``): a parameter whose
+    annotation is a provided type or ``vuka.Context`` is injected, a class
+    annotation nothing converts a URL value into and no provider gives is a
+    startup error, and the rest stay URL-bound by name."""
+    from ._di import Context, _dependency_only, _hints, _strip
+
+    for g in guards.values():
+        owner = f"the guard {g.name}"
+        where = g.where or g.source
+        hints = _hints(g.func, where, owner)
+        slots: list[tuple[str, Any]] = []
+        for p in g.params:
+            tp = _strip(hints.get(p, inspect.Parameter.empty))
+            if tp is inspect.Parameter.empty:
+                slots.append((p, _WIRE))
+            elif tp is Context or (isinstance(tp, type) and tp in graph.providers):
+                slots.append((p, tp))
+            elif _dependency_only(tp):
+                raise VukaError(f"{where}: {owner}'s parameter {p}: {graph._missing(tp)}")
+            else:
+                slots.append((p, _WIRE))
+        if not _aio.is_async(g.func):
+            checked = [
+                (inspect.Parameter(p, inspect.Parameter.POSITIONAL_OR_KEYWORD), tp)
+                for p, tp in slots
+                if tp is not _WIRE
+            ]
+            if checked:
+                graph._check_sync_handler(where, owner, checked)
+        g.slots = slots
 
 
 def guard(func: Any = None, *, name: str | None = None):
@@ -200,7 +304,7 @@ def guard(func: Any = None, *, name: str | None = None):
         raise VukaError(
             f"@vuka.guard on {func.__qualname__} ({where}): the guard name {gname} is taken by {old.source}"
         )
-    spec = GuardSpec(name=gname, func=func, params=names, defaults=defaults, source=source)
+    spec = GuardSpec(name=gname, func=func, params=names, defaults=defaults, source=source, where=where)
     registry[gname] = spec
     func.__vuka_guard__ = spec  # type: ignore[attr-defined]
     return func
