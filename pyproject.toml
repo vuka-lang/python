@@ -49,6 +49,12 @@ sqlite = ["aiosqlite>=0.20"]
 sqlalchemy = ["SQLAlchemy[asyncio]>=2"]
 tortoise = ["tortoise-orm>=0.21"]
 
+[project.scripts]
+# shims that exec the bundled binaries (src/vuka/_cli.py): the Go binary
+# owns the command line, argv passes through untouched
+vuka = "vuka._cli:main"
+vuka-engine = "vuka._cli:engine_main"
+
 [project.urls]
 Homepage = "https://github.com/vuka-lang/python"
 Documentation = "https://vuka-lang.github.io/python/"

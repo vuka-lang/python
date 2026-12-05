@@ -246,9 +246,13 @@ class RawSpec:
     fn: Callable[..., Any]
     where: str
     takes_request: bool
+    limit: dict[str, Any] | None = None
 
     def manifest(self) -> dict[str, Any]:
-        return {"prefix": self.prefix}
+        m: dict[str, Any] = {"prefix": self.prefix}
+        if self.limit is not None:
+            m["limit"] = self.limit
+        return m
 
 
 #: The raw prefixes by prefix (a trailing slash ignored).
@@ -259,14 +263,18 @@ def _base(prefix: str) -> str:
     return prefix.rstrip("/") or "/"
 
 
-def raw(prefix: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def raw(prefix: str, *, limit: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``@vuka.raw("/hooks/")``: the function answers every request under
     ``prefix`` (``/hooks`` and every path under it; ``"/"`` everything) that
     no page and no endpoint takes. It takes a :class:`RawRequest` (or
     nothing) and returns the response. The longest prefix covering a path
-    takes it."""
+    takes it. ``limit`` (a :class:`vuka.Limit`) rate-limits the prefix;
+    without one it answers to a covering API prefix's limit, else the app's."""
     frame = sys._getframe(1)
     where = f"{frame.f_code.co_filename}:{frame.f_lineno}"
+    from ._limit import check as check_limit
+
+    lim = check_limit(limit, f"{where}: vuka.raw({prefix!r})")
     if (
         not isinstance(prefix, str)
         or not prefix.startswith("/")
@@ -289,7 +297,7 @@ def raw(prefix: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         required = [p for p in params if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
         if len(required) > 1 or (params and params[0].kind is params[0].KEYWORD_ONLY and required):
             raise VukaError(f"{label}: {fn.__qualname__} takes the request (a vuka.RawRequest) or nothing")
-        spec = RawSpec(prefix, fn, where, bool(params) and params[0].kind is not params[0].KEYWORD_ONLY)
+        spec = RawSpec(prefix, fn, where, bool(params) and params[0].kind is not params[0].KEYWORD_ONLY, lim)
         old = _registry.get(_base(prefix))
         if old is not None and (old.fn.__module__, old.fn.__qualname__) != (fn.__module__, fn.__qualname__):
             raise VukaError(f"{label}: the prefix is taken by {old.fn.__qualname__} ({old.where})")

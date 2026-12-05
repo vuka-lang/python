@@ -27,6 +27,7 @@ from . import (
     _templates,
 )
 from . import config as _config
+from . import jobs as _jobs
 from ._errors import VukaError
 from ._live import ComponentSpec
 
@@ -60,6 +61,8 @@ class App:
     templates: _templates.Templates = field(default_factory=_templates.Templates)
     #: the crons (``@vuka.cron``), by name
     crons: dict[str, _crons.CronSpec] = field(default_factory=dict)
+    #: the jobs (``@vuka.job``), by name
+    jobs: dict[str, _jobs.JobSpec] = field(default_factory=dict)
 
     def caps(self) -> list[str]:
         """The caps the app needs beyond the SDK's own: guards, layouts, context, error pages, uploads, streams,
@@ -91,6 +94,8 @@ class App:
             out.append("deferred")
         if self.crons:
             out.append("crons")
+        if self.jobs:
+            out.append("jobs")
         if _identity.loader is not None:
             out.append("identity")  # with the SDK's "session"
         return out
@@ -147,6 +152,7 @@ def load_app(
             _endpoints.forget(gone.module.__name__)
             _raw.forget([gone.module.__name__])
             _crons.registry.forget([gone.module.__name__])
+            _jobs.registry.forget([gone.module.__name__])
     templates = _templates.load_templates(
         _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
     )
@@ -170,6 +176,7 @@ def load_app(
                 _endpoints.forget(kept[f.resolve()].module.__name__)
                 _raw.forget([kept[f.resolve()].module.__name__])
                 _crons.registry.forget([kept[f.resolve()].module.__name__])
+                _jobs.registry.forget([kept[f.resolve()].module.__name__])
             page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
@@ -234,6 +241,8 @@ def load_app(
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()
     _crons.plan(graph, crons)
+    jobs = _jobs.registry.snapshot()
+    _jobs.plan(graph, jobs)
     _identity.plan(graph)
     _identity.check_app(pages)
     return App(
@@ -253,6 +262,7 @@ def load_app(
             islands=islands,
             document=document,
             crons=crons,
+            jobs=jobs,
             assets=public_dir(pages_dir),
         ),
         layouts=layouts,
@@ -263,6 +273,7 @@ def load_app(
         errors=errors,
         templates=templates,
         crons=crons,
+        jobs=jobs,
     )
 
 
@@ -280,6 +291,7 @@ def manifest_of(
     islands: dict[str, str] | None = None,
     document: dict[str, Any] | None = None,
     crons: dict[str, _crons.CronSpec] | None = None,
+    jobs: dict[str, _jobs.JobSpec] | None = None,
     assets: Path | str | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
@@ -308,6 +320,8 @@ def manifest_of(
             r["auth"] = p.spec.auth.manifest()
         if (c := p.spec.cache_manifest()) is not None:
             r["cache"] = c
+        if p.spec.limit is not None:
+            r["limit"] = p.spec.limit
         routes.append(r)
     m: dict[str, Any] = {
         "v": MANIFEST_VERSION,
@@ -342,6 +356,8 @@ def manifest_of(
     m.update(document or {})
     if crons:
         m["crons"] = _crons.manifest(crons)
+    if jobs:
+        m["jobs"] = _jobs.manifest(jobs)
     if _forms.forms_config is not None:
         m["forms"] = dict(_forms.forms_config)  # vuka.configure_forms
     m.update(_reads.manifest_part([p.spec for p in pages], None))  # "db", for the pages' queries

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import vuka
@@ -41,6 +42,20 @@ def main() -> None:
 
     app = load_app(EXAMPLE / "pages", CliCompiler(compiler), "counter")
     print(f"smoke: compiled {len(app.pages)} pages of {EXAMPLE.name}")
+
+    # the installed commands ([project.scripts]): pip put them beside this python
+    exe = ".exe" if os.name == "nt" else ""
+    scripts = Path(sys.executable).parent
+    for name in ("vuka", "vuka-engine"):
+        script = scripts / (name + exe)
+        if not script.is_file():
+            raise SystemExit(f"smoke: {script} isn't installed (the {name} entry point)")
+    r = subprocess.run(
+        [str(scripts / ("vuka" + exe)), "version"], capture_output=True, text=True, timeout=60, check=False
+    )
+    if r.returncode != 0 or "vuka" not in r.stdout:
+        raise SystemExit(f"smoke: vuka version through the entry point exited {r.returncode}:\n{r.stdout}{r.stderr}")
+    print("smoke: the vuka command runs the bundled binary:", r.stdout.splitlines()[0])
 
 
 if __name__ == "__main__":

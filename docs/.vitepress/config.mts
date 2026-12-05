@@ -77,7 +77,9 @@ export default defineConfig({
           { text: 'Databases', link: '/guide/databases' },
           { text: 'Sessions, Users and Sign-in', link: '/guide/users' },
           { text: 'APIs', link: '/guide/apis' },
+          { text: 'Rate Limits', link: '/guide/limits' },
           { text: 'Crons', link: '/guide/crons' },
+          { text: 'Background Jobs', link: '/guide/jobs' },
         ],
       },
       {
