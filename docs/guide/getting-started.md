@@ -22,22 +22,31 @@ your pages, and the compiler (`vuka`), which turns their markup into what
 the engine renders. No Go toolchain, Node or system package is needed to
 run an app.
 
+The install also puts both programs on your `PATH` as commands: `vuka` is
+the project tool (`vuka new --lang=python`, `vuka add island`, `vuka ui`,
+`vuka doctor`, `vuka fmt`, `vuka upgrade` — see
+[The vuka Command](/guide/cli)), and `vuka-engine` runs the engine by
+hand, which helps when debugging a deployment.
+
 ### Platform notes
 
 | platform | wheel | serves pages |
 |---|---|---|
 | macOS 12 or newer, arm64 and x86_64 | yes | yes |
 | Linux x86_64 and arm64, glibc and musl | yes | yes |
-| Windows amd64 | yes | not yet |
+| Windows amd64 | yes | yes |
 | anything else | the sdist, no binaries | with binaries you install |
 
-- **Windows.** The wheel installs and compiles pages, but `vuka.run()`
-  doesn't serve there yet: the package talks to the engine over a unix
-  socket, which CPython doesn't offer on Windows.
+- **Windows.** The wheel installs and `vuka.run()` serves. The package
+  talks to the engine over `127.0.0.1` there (CPython offers no unix
+  sockets on Windows), authenticated with a per-run token; everywhere
+  else it stays on a unix socket. `vuka.run(processes=N)` serves from
+  one process on Windows (several need `fork`).
 - **Without a platform wheel** (another platform, the sdist, a source
   checkout, `pip install -e .`), pip installs a package with no binaries,
-  and `vuka.run()` stops with a message naming the wheels and the
-  commands below. Install both binaries with Go (1.25 or newer):
+  and `vuka.run()` — like the `vuka` and `vuka-engine` commands — stops
+  with a message naming the wheels and the commands below. Install both
+  binaries with Go (1.25 or newer):
 
   ```console
   $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.27.0
@@ -149,7 +158,8 @@ Three things to notice:
   the row's id, converted to the `int` the parameter is annotated with.
 - **The markup reads fields by name.** `{done}` is the field, and `for _,
   item := range items` loops over a list, each row keyed by its id so the
-  engine can patch one row without redrawing the list.
+  engine can patch one row without redrawing the list (a list of strings
+  or numbers keys each item by itself, `key={item}`).
 
 [Pages and Live State](/guide/pages) covers fields, events, URL-bound
 state and the state the browser keeps by itself.

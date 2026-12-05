@@ -67,20 +67,37 @@ _PACKAGE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 def locate(e: UserError) -> str:
     """The one line a user error prints: its message, located — when it
     names no place — at the app's line that made the call (the innermost
-    frame of the traceback outside the SDK)."""
+    frame of the traceback outside the SDK), with the function's name
+    when the frame has one (``pages/index.vuka.html:15, in add``)."""
     if e.where is None:
         caller = None
+        shown = None
         tb = e.__traceback__
         while tb is not None:
             f = tb.tb_frame.f_code.co_filename
             if not f.startswith("<") and not os.path.abspath(f).startswith(_PACKAGE):
                 caller = f"{_shown(f)}:{tb.tb_lineno}"
+                shown = caller
+                name = tb.tb_frame.f_code.co_name
+                if name and name != "<module>" and not name.startswith("<"):
+                    shown = f"{caller}, in {name}"
             tb = tb.tb_next
         if caller is not None:
             e.where = caller
-            e.message = f"{caller}: {e.message}"
+            e.message = f"{shown}: {e.message}"
             e.args = (e.message,)
     return e.message
+
+
+def refusal(e: VukaError) -> UserError:
+    """A guided refusal of the SDK's own API — a ``vuka.State`` signal read
+    or written in a handler, naming ``vuka.spawn`` — as the user error it
+    is: the app's mistake, rendered as one located line (python#93)."""
+    if isinstance(e, UserError):
+        return e
+    u = UserError(str(e))
+    u.__traceback__ = e.__traceback__
+    return u
 
 
 class ProtocolError(Exception):

@@ -170,6 +170,7 @@ in `[server]` too. Unset, each has the default shown:
 trusted_proxies = ["10.0.0.0/8"]  # SERVER_TRUSTED_PROXIES="10.0.0.0/8,10.1.2.3"; default none
 compression     = 5               # 1 (fastest) to 11 (smallest), or "off"; SERVER_COMPRESSION; default 5
 max_body        = 67108864        # bytes, negative for no limit; SERVER_MAX_BODY; default 32 MiB
+call_timeout    = "60s"           # how long one handler call may run, "0s" for no limit; SERVER_CALL_TIMEOUT
 
 [server.headers]                  # SERVER_HEADERS_CSP, SERVER_HEADERS_HSTS, …
 enabled              = true       # false: none of the security headers (a proxy sets them)
@@ -196,6 +197,14 @@ hsts_subdomains      = false
   also capped at 1 MiB whatever `max_body` allows, and upload fields keep
   their own `max_size`: `max_body` doesn't cut a file an upload field
   takes.
+- **`call_timeout`** bounds every call into the app's code — a page's
+  mount, an event, an endpoint, a cron tick — at 60 seconds unless set
+  (`"0s"` for none; jobs keep their own per-job `timeout`). A call past it
+  fails with an error naming the handler (an endpoint answers 504; an
+  event is an error reply, the page keeping its state), and a process
+  that then answers nothing at all is replaced like a crashed one
+  ([Limits](/reference/limits#processes-and-async)). Work that
+  legitimately runs longer belongs in a background job.
 - **`[server.headers]`** sets the security headers every response carries.
 
 A value the engine can't serve — an entry of `trusted_proxies` that is
@@ -210,6 +219,31 @@ vuka: the engine refused the app (ready_failed): server.compression (SERVER_COMP
 
 Setting only the environment variables is enough: the app reads
 `[server]` whenever any of them is set.
+
+## An app-wide rate limit: `[server.ratelimit]`
+
+The engine can refuse a client that sends too many requests, with **429**
+and **Retry-After**, before your code runs. An app-wide default lives in
+`[server.ratelimit]`; a page, an endpoint or a prefix overrides it with
+its own `limit=` (see [Rate limits](/guide/limits)).
+
+```toml
+[server.ratelimit]
+rate  = 600    # requests one client may send per window
+burst = 50     # extra a single window tolerates above rate (default 0)
+per   = "1m"   # the window, "1s" to "1h" (default "1m")
+```
+
+The engine admits `rate` (plus `burst`) requests of one client per fixed
+window and refuses the rest. A client is the signed-in user, or the
+client address when nobody is (so set `trusted_proxies` above). The
+counters live on the [store](#sign-ins-that-survive-a-restart), so with
+`store = "redis"` or `"db"` every engine counts against one budget; on
+`memory`, each engine counts on its own.
+
+The engine's `--ratelimit` flag wins over the table:
+`--ratelimit 600+50/1m`, or `--ratelimit off` to turn the app-wide limit
+off whatever the file says.
 
 ## The database: `[db]`
 

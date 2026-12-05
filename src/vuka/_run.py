@@ -8,6 +8,7 @@ engine to exit. An engine that dies on its own is restarted with backoff.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -130,8 +132,31 @@ def _executable(p: Path) -> bool:
     return p.is_file() and os.access(p, os.X_OK)
 
 
+def _is_shim(p: Path | str) -> bool:
+    """One of this package's own installed commands (``vuka._cli``), which
+    exec whatever this lookup finds: never the binary itself."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+            if b"vuka._cli" in head:
+                return True
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size <= 4096:
+                return False
+            f.seek(max(size - 4096, 4096))  # a Windows launcher keeps the entry at the end
+            return b"vuka._cli" in f.read(4096)
+    except OSError:
+        return False
+
+
 def _binary(env: str, given: str | None, what: str) -> str:
-    """The binary ``what``: ``env``, else the wheel's own, else PATH, else the Go bin dirs."""
+    """The binary ``what``: ``env``, else the wheel's own, else PATH, else the Go bin dirs.
+
+    The package's own installed commands (the ``vuka`` / ``vuka-engine``
+    shims pip puts on PATH, :mod:`vuka._cli`) are skipped: they are this
+    very lookup as a command, not the binary.
+    """
     path = given or os.environ.get(env)
     if path:
         resolved = shutil.which(path) if os.sep not in path else path
@@ -141,12 +166,13 @@ def _binary(env: str, given: str | None, what: str) -> str:
     bundled = BUNDLED / (what + _EXE)
     if _executable(bundled):
         return str(bundled)
-    found = shutil.which(what)
-    if found:
-        return found
+    for d in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        p = Path(d or os.curdir) / (what + _EXE)
+        if _executable(p) and not _is_shim(p):
+            return str(p)
     for d in _go_bins():
         p = d / (what + _EXE)
-        if _executable(p):
+        if _executable(p) and not _is_shim(p):
             return str(p)
     raise VukaError(
         f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
@@ -346,16 +372,14 @@ def _dump_config(pages_dir: Path, base: Path, compiler: CliCompiler, name: str, 
         return 1
     manifest = dict(app.manifest)
     manifest.update(_config.manifest_part(base, force=True))
-    tmp = Path(tempfile.mkdtemp(prefix="vk", dir="/tmp" if len(tempfile.gettempdir()) > 60 else None))
-    sock_path = tmp / "host.sock"
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    short = not _use_tcp() and len(tempfile.gettempdir()) > 60  # sun_path is ~104 bytes on macOS
+    tmp = Path(tempfile.mkdtemp(prefix="vk", dir="/tmp" if short else None))
+    transport = Transport(tmp)
+    listener = transport.listen()
     try:
-        listener.bind(str(sock_path))
-        listener.listen(1)
-        listener.settimeout(0.2)
-        proc = subprocess.Popen([engine, "--host-sock", str(sock_path), *_config_args(), "--config-dump"])
+        proc = subprocess.Popen([engine, *transport.args(), *_config_args(), "--config-dump"], env=transport.env())
         try:
-            sock = _accept(listener, proc)
+            sock = _accept(listener, proc, transport)
             conn = Connection(sock, None).start()
             conn.send_request("ready", {"manifest": manifest, "caps": ["config"]})
             try:
@@ -375,16 +399,134 @@ def _config_args() -> list[str]:
     return ["--config", f] if f else []
 
 
-def _accept(listener: socket.socket, proc: subprocess.Popen[bytes]) -> socket.socket:
+#: The engine's copy of the TCP transport's per-run token travels in its
+#: environment — never on the command line, which any local process can list.
+TOKEN_ENV = "VUKA_HOST_TOKEN"
+#: Forces the transport: "tcp" or "unix" (tests; the default is unix
+#: wherever CPython offers it, else TCP — Windows).
+TRANSPORT_ENV = "VUKA_HOST_TRANSPORT"
+#: How long a TCP connection has to say hello, and the largest hello frame
+#: an unauthenticated peer may send.
+HELLO_TIMEOUT = 5.0
+HELLO_MAX = 4096
+
+
+def _use_tcp() -> bool:
+    forced = os.environ.get(TRANSPORT_ENV, "").strip().lower()
+    if forced == "tcp":
+        return True
+    if forced == "unix":
+        return False
+    return not hasattr(socket, "AF_UNIX")
+
+
+class Transport:
+    """Where the host listens and how the engine reaches it.
+
+    Unix (the default wherever ``socket.AF_UNIX`` exists): the socket's
+    path travels as ``--host-sock``, and the private temp directory is the
+    guard, as ever. TCP (Windows, whose CPython has no ``AF_UNIX``): the
+    host binds ``127.0.0.1:0``, mints a fresh 256-bit token for the run,
+    hands it to the engine in its environment alone, and trusts a
+    connection only once its first frame is the request ``hello`` carrying
+    that token — compared constant-time, before ``ready`` or the manifest
+    travel. A connection that says anything else is closed and the host
+    keeps accepting, so a stray local connection can't take the engine's
+    place or wedge the run.
+    """
+
+    def __init__(self, tmp: Path):
+        self.tcp = _use_tcp()
+        self.token = secrets.token_hex(32) if self.tcp else None
+        self.path: Path | None = None if self.tcp else tmp / "host.sock"
+        self.addr: str | None = None
+
+    def listen(self) -> socket.socket:
+        """The host's listener, bound: the engine's ``--host-sock``/``--host-tcp``."""
+        if self.tcp:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: nobody rebinds the port out from under the engine
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(("127.0.0.1", 0))
+            host, port = listener.getsockname()[:2]
+            self.addr = f"{host}:{port}"
+        else:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(self.path))
+        listener.listen(1)
+        listener.settimeout(0.2)
+        return listener
+
+    def args(self) -> list[str]:
+        """The engine's transport flag."""
+        if self.tcp:
+            assert self.addr is not None, "args() before listen()"
+            return ["--host-tcp", self.addr]
+        return ["--host-sock", str(self.path)]
+
+    def env(self) -> dict[str, str] | None:
+        """``Popen``'s env: the run's token added, for the engine alone."""
+        if not self.tcp:
+            return None
+        assert self.token is not None
+        return {**os.environ, TOKEN_ENV: self.token}
+
+    def authenticate(self, sock: socket.socket) -> bool:
+        """Whether the accepted connection is the engine's: on TCP, its
+        first frame is ``hello`` with the run's token, answered ``{}``."""
+        if not self.tcp:
+            return True
+        assert self.token is not None
+        try:
+            sock.settimeout(HELLO_TIMEOUT)
+            head = _recv_exact(sock, 4)
+            if head is None:
+                return False
+            (n,) = struct.unpack(">I", head)
+            if n > HELLO_MAX:
+                return False
+            body = _recv_exact(sock, n)
+            if body is None:
+                return False
+            frame = json.loads(body)
+            if not isinstance(frame, dict) or frame.get("method") != "hello":
+                return False
+            params = frame.get("params")
+            token = params.get("token") if isinstance(params, dict) else None
+            if not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+                return False
+            reply = json.dumps({"id": frame.get("id", 0), "r": {}}).encode()
+            sock.sendall(struct.pack(">I", len(reply)) + reply)
+        except (OSError, ValueError):
+            return False
+        sock.settimeout(None)
+        return True
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes | None:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+
+def _accept(listener: socket.socket, proc: subprocess.Popen[bytes], transport: Transport) -> socket.socket:
     """The engine's connection to the host socket."""
     deadline = time.monotonic() + CONNECT_TIMEOUT
     while True:
+        sock = None
         try:
             sock, _ = listener.accept()
-            sock.settimeout(None)
-            return sock
         except TimeoutError:
             pass
+        if sock is not None:
+            if transport.authenticate(sock):
+                sock.settimeout(None)
+                return sock
+            sock.close()  # a stray local connection: keep accepting
         if proc.poll() is not None:
             raise VukaError(f"the engine exited ({proc.returncode}) before connecting to the host socket")
         if time.monotonic() > deadline:
@@ -444,6 +586,8 @@ class Supervisor:
             jobs=getattr(app, "jobs", None),
         )
         self.proc: subprocess.Popen[bytes] | None = None
+        #: the run's transport (set by :meth:`_serve`): the unix socket, or loopback TCP + token
+        self.transport: Transport | None = None
         self.conn: Connection | None = None
         #: the address a ``:0`` port bound, reused by every later engine
         self.pinned: str | None = None
@@ -477,24 +621,22 @@ class Supervisor:
     def _serve(self) -> int:
         self._procs = self._spawner()  # before this process starts a thread
         tmp = Path(tempfile.mkdtemp(prefix="vk"))
-        sock_path = tmp / "host.sock"
-        if len(str(sock_path)) > 100:  # sun_path is ~104 bytes on macOS
+        transport = Transport(tmp)
+        if transport.path is not None and len(str(transport.path)) > 100:  # sun_path is ~104 bytes on macOS
             tmp.rmdir()
             tmp = Path(tempfile.mkdtemp(prefix="vk", dir="/tmp"))
-            sock_path = tmp / "host.sock"
+            transport = Transport(tmp)
         self._tmp = tmp
+        self.transport = transport
 
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        listener.bind(str(sock_path))
-        listener.listen(1)
-        listener.settimeout(0.2)
+        listener = transport.listen()
         old_signals = _signals_as_interrupt()
         restarts = 0
         try:
             while True:
                 started = time.monotonic()
                 with self.console.heartbeat("starting", "engine"):
-                    served = self._start(listener, sock_path)
+                    served = self._start(listener)
                 if not self._services_started:
                     # eager singletons, once the app's settings are resolved (vuka.config)
                     self._services_started = True
@@ -505,7 +647,7 @@ class Supervisor:
                         raise
                 self.console.serving(self.app.name, served, len(self.app.pages))
                 self._grow(listener)
-                rc = self._wait(listener, sock_path)
+                rc = self._wait(listener)
                 _set_conn(None)
                 if self._procs is not None:
                     self._procs.pause()  # the next engine's first connection is this process's
@@ -581,9 +723,10 @@ class Supervisor:
             self.processes_hint = False
             self.processes = None
             return None
-        if not _procs.supported():
+        if not _procs.supported() or _use_tcp():
+            why = "the unix-socket transport" if _procs.supported() else "os.fork and socket.send_fds"
             print(
-                "vuka: several processes need os.fork and socket.send_fds: serving from one",
+                f"vuka: several processes need {why}: serving from one",
                 file=sys.stderr,
                 flush=True,
             )
@@ -642,31 +785,34 @@ class Supervisor:
         path.write_text(json.dumps(app.manifest), encoding="utf-8")
         return path
 
-    def _start(self, listener: socket.socket, sock_path: Path) -> str:
-        self.proc, sock = self._spawn(listener, sock_path, self._write_manifest(self.app))
+    def _start(self, listener: socket.socket) -> str:
+        self.proc, sock = self._spawn(listener, self._write_manifest(self.app))
         return self._ready(sock)
 
-    def _spawn(
-        self, listener: socket.socket, sock_path: Path, manifest_path: Path
-    ) -> tuple[subprocess.Popen[bytes], socket.socket]:
+    def _spawn(self, listener: socket.socket, manifest_path: Path) -> tuple[subprocess.Popen[bytes], socket.socket]:
         """An engine started and connected to the host socket, not yet ready."""
-        args = [self.engine, "--host-sock", str(sock_path), "--manifest", str(manifest_path), *_config_args()]
+        assert self.transport is not None
+        args = [self.engine, *self.transport.args(), "--manifest", str(manifest_path), *_config_args()]
         if self.addr:
             args += ["--addr", self.addr]
         if self.dev:
             args.append("--dev")
         # its own session: Ctrl-C reaches the SDK alone, which stops the engine
         # with the protocol's stop (unmounts and all) instead of a signal race
-        proc = subprocess.Popen(args, start_new_session=True, **self.console.engine_stdio())
+        proc = subprocess.Popen(args, start_new_session=True, env=self.transport.env(), **self.console.engine_stdio())
         self.console.follow(proc)
         try:
             deadline = time.monotonic() + CONNECT_TIMEOUT
             while True:
+                sock = None
                 try:
                     sock, _ = listener.accept()
-                    break
                 except TimeoutError:
                     pass
+                if sock is not None:
+                    if self.transport.authenticate(sock):
+                        break
+                    sock.close()  # a stray local connection: keep accepting
                 if proc.poll() is not None:
                     raise VukaError(f"the engine exited ({proc.returncode}) before connecting to the host socket")
                 if time.monotonic() > deadline:
@@ -737,16 +883,22 @@ class Supervisor:
 
         return applied
 
-    def _check_config(self, listener: socket.socket, sock_path: Path, app: App) -> str | None:
+    def _check_config(self, listener: socket.socket, app: App) -> str | None:
         """The rebuilt app's settings resolved by a throwaway engine (its
         --config-dump), while the running one serves: None when they resolve,
         else the errors."""
-        args = [self.engine, "--host-sock", str(sock_path), *_config_args(), "--config-dump"]
+        assert self.transport is not None
+        args = [self.engine, *self.transport.args(), *_config_args(), "--config-dump"]
         proc = subprocess.Popen(
-            args, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            args,
+            start_new_session=True,
+            env=self.transport.env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         try:
-            conn = Connection(_accept(listener, proc), None).start()
+            conn = Connection(_accept(listener, proc, self.transport), None).start()
             conn.send_request("ready", {"manifest": app.manifest, "caps": ["config"]})
             try:
                 _, err = proc.communicate(timeout=READY_TIMEOUT)
@@ -763,7 +915,7 @@ class Supervisor:
             or f"the engine exited ({proc.returncode})"
         )
 
-    def _wait(self, listener: socket.socket, sock_path: Path) -> int:
+    def _wait(self, listener: socket.socket) -> int:
         assert self.proc is not None
         while True:
             try:
@@ -771,9 +923,9 @@ class Supervisor:
             except subprocess.TimeoutExpired:
                 pass
             if self.loop is not None:
-                self._tick(listener, sock_path)
+                self._tick(listener)
 
-    def _tick(self, listener: socket.socket, sock_path: Path) -> None:
+    def _tick(self, listener: socket.socket) -> None:
         """One look of the dev loop; a good rebuild swaps in."""
         assert self.loop is not None
         r = self.loop.poll(self.app)
@@ -783,7 +935,7 @@ class Supervisor:
             raise _Reexec(f"{', '.join(r.files)} changed")
         if r.engine:
             try:
-                self._swap(r, listener, sock_path)
+                self._swap(r, listener)
             except _SwapFailed as e:
                 self.loop.console.error(f"vuka: {e}")
                 return
@@ -801,7 +953,7 @@ class Supervisor:
             container.start()
         self.loop.reloaded(r)
 
-    def _swap(self, r: Rebuild, listener: socket.socket, sock_path: Path) -> None:
+    def _swap(self, r: Rebuild, listener: socket.socket) -> None:
         """Serve a rebuilt app whose manifest changed: restart the engine with it.
 
         The engine binds its address only when ``ready`` arrives, and two
@@ -816,11 +968,11 @@ class Supervisor:
         configured = getattr(r, "config", False) or self.app.manifest.get("config") != r.app.manifest.get("config")
         if configured and "config" in r.app.manifest:
             # settings that don't resolve keep the running build serving
-            problems = self._check_config(listener, sock_path, r.app)
+            problems = self._check_config(listener, r.app)
             if problems is not None:
                 raise _SwapFailed(f"{problems}\nvuka: the previous build keeps serving")
         try:
-            proc, sock = self._spawn(listener, sock_path, self._write_manifest(r.app))
+            proc, sock = self._spawn(listener, self._write_manifest(r.app))
         except VukaError as e:
             raise _SwapFailed(f"{e}; the previous build keeps serving") from None
         old_proc, old_conn = self.proc, self.conn

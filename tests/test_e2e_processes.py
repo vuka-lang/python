@@ -21,8 +21,12 @@ import time
 import pytest
 from test_e2e import AppProcess, Live, _html, pytestmark  # noqa: F401 — the same skip
 
+from vuka import _run
+
 if not hasattr(os, "fork"):
     pytest.skip("several processes need os.fork", allow_module_level=True)
+if _run._use_tcp():
+    pytest.skip("several processes need the unix-socket transport", allow_module_level=True)
 
 APP = """
 import sys

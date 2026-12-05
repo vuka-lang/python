@@ -1,6 +1,7 @@
 """A stand-in for vuka-engine, for supervision tests without the Go binary.
 
-It speaks the lifecycle: connect to --host-sock, take ready (checking its
+It speaks the lifecycle: connect to --host-sock (or --host-tcp, saying
+hello with $VUKA_HOST_TOKEN first), take ready (checking its
 manifest against --manifest, and the caps the SDK declares), reply
 {"addr"} (no caps: an engine predating them), then serve until stop.
 With $FAKE_ENGINE_REQUESTS it first sends those request calls (endpoints)
@@ -33,14 +34,25 @@ def main() -> int:
         launch = sum(1 for _ in f)
     crash = launch <= int(os.environ.get("FAKE_ENGINE_CRASH", "0"))
 
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if "--host-tcp" in args:
+        host, _, port = args["--host-tcp"].rpartition(":")
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        target = (host, int(port))
+    else:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        target = args["--host-sock"]
     for _ in range(100):
         try:
-            s.connect(args["--host-sock"])
+            s.connect(target)
             break
         except OSError:
             time.sleep(0.05)
     rfile = s.makefile("rb")
+    if "--host-tcp" in args:
+        # the TCP transport's handshake: the first frame is hello with the run's token
+        s.sendall(encode_frame({"id": 0, "method": "hello", "params": {"token": os.environ["VUKA_HOST_TOKEN"]}}))
+        ok = read_frame(rfile)
+        assert ok == {"id": 0, "r": {}}, ok
     ready = read_frame(rfile)
     assert ready["method"] == "ready", ready
     with open(args["--manifest"]) as f:

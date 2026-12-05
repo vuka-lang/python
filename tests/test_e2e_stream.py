@@ -26,6 +26,7 @@ import pytest
 
 import vuka.testing
 from vuka import _endpoints, _raw
+from vuka._run import _use_tcp
 
 pytestmark = vuka.testing.requires_engine
 
@@ -432,6 +433,7 @@ if __name__ == "__main__":
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="several processes need os.fork")
+@pytest.mark.skipif(_use_tcp(), reason="several processes need the unix-socket transport")
 def test_streams_from_several_processes(tmp_path):
     from test_e2e import AppProcess
     from test_e2e_processes import _start

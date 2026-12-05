@@ -34,7 +34,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _onerror
-from ._errors import HandlerError, ProtocolError, RemoteError, UserError, locate
+from ._errors import HandlerError, ProtocolError, RemoteError, UserError, VukaError, locate, refusal
 from ._pool import Deferred, Pool, session_key
 
 MAX_FRAME = 64 << 20
@@ -283,11 +283,14 @@ class Connection:
         except HandlerError as e:
             self._send_reply(fid, None, e)
             return None
-        except UserError as e:
-            # the app's mistake, which the SDK caught: one line naming the
-            # app's file and line, no traceback of the SDK's frames
-            self._user_error(f"vuka: {locate(e)}")
-            self._send_reply(fid, None, HandlerError("internal", self._error_message(e)))
+        except VukaError as e:
+            # the app's mistake, which the SDK caught (a UserError), or a
+            # guided refusal of the SDK's own API (a vuka.State signal read
+            # in a handler, naming vuka.spawn): one line naming the app's
+            # file and line, no traceback of the SDK's frames
+            u = refusal(e)
+            self._user_error(f"vuka: {locate(u)}")
+            self._send_reply(fid, None, HandlerError("internal", self._error_message(u)))
             return None
         except Exception as e:  # noqa: BLE001 — a handler's exception is an internal err frame
             traceback.print_exc(file=sys.stderr)

@@ -83,6 +83,18 @@ class DbUrl:
             kw["ssl"] = ssl
         return kw
 
+    def tortoise(self) -> str:
+        """The URL Tortoise ORM (and Aerich) connect with, on the backends
+        vuka's extras install (aiosqlite, psycopg, aiomysql)."""
+        if self.backend == "sqlite":
+            return "sqlite://:memory:" if self.memory else f"sqlite://{self.path}"
+        _, rest = self.raw.split("://", 1)
+        if self.backend == "postgres":
+            return "psycopg://" + rest
+        base, _, query = rest.partition("?")
+        params = [(k, v) for k, v in parse_qsl(query) if k != "charset"] + [("charset", "utf8mb4")]
+        return f"mysql://{base}?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
+
     def sqlalchemy(self, *, asynchronous: bool = False) -> str:
         """The URL SQLAlchemy (and Alembic) connect with, naming the driver vuka's extras install."""
         if self.backend == "sqlite":

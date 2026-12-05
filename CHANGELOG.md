@@ -9,6 +9,39 @@ release may change the API while the SDK is in beta.
 
 ### Added
 
+- A loop over strings or numbers may key its rows by the item itself:
+  `<li key={tag}>` compiles to the IR's empty key path, and the engine
+  keys each row by its own value (vuka-lang/vuka#699).
+
+### Fixed
+
+- A guided refusal of the SDK's own API caught while serving — reading or
+  writing a `vuka.State` signal in a handler, naming `vuka.spawn` — now
+  renders as a user error: one located line pointing at the app's code
+  (`pages/index.vuka.html:15, in add: …`) with no SDK traceback, printed
+  once, the engine's echo of it dropped (#93). A user error located from
+  the traceback now also names the function (`, in add`).
+- The IR's `"at"` positions (`"file:line"`, shown by the engine's render
+  errors) name the page's own path instead of the temporary file the
+  markup was compiled from (vuka-lang/web#245, closing the gap beside vuka-lang/web#218).
+- A call timeout and a stuck-process watchdog (vuka-lang/web#241):
+  `[server] call_timeout` (`SERVER_CALL_TIMEOUT`, default 60 seconds,
+  `"0s"` for none) bounds every call into the app's code — mounts, events,
+  endpoints, cron ticks; jobs keep their own per-job `timeout`. A call
+  past it fails with an error naming the handler, and a worker process
+  that then answers nothing — not even the engine's ping — has its
+  connection closed and replaced like a crash; calls lost with it fail
+  and are never retried. The limits page's "nothing ends a process that
+  hangs" is retired.
+- Rate limits (vuka-lang/web#229): `vuka.Limit(rate, per=, burst=, key=,
+  events=)` on `@vuka.live`, `@vuka.get`/`post`/`…`, `vuka.api` and
+  `@vuka.raw` (`limit=`), and an app-wide `[server.ratelimit]`
+  (`rate`, `burst`, `per`). The engine admits `rate` (+ `burst`) requests
+  of one client per window — the signed-in user, else the client address,
+  or the address alone with `key="ip"` — and refuses the rest with 429 and
+  Retry-After before the app runs; a page's `events=True` counts its live
+  events too. Counters ride `[server] store`, so limits hold across
+  replicas on a shared store.
 - Background jobs (vuka-lang/web#230): `@vuka.job(name=, queue=, retries=,
   timeout=, unique=, schedule=)` makes a module function a queued job; the
   function gains `.enqueue(*args, delay=, at=)` and `.aenqueue(…)`, each
@@ -57,6 +90,27 @@ release may change the API while the SDK is in beta.
   name a missing provider and the ambiguity of a provided type that would
   also read as the body; the limits page's "no dependency injection in
   endpoints or guards" is gone.
+- Windows serves: `vuka.run()` now works on the Windows wheel
+  (vuka-lang/web#240). Where CPython offers no unix sockets, the SDK
+  listens on `127.0.0.1` instead and the engine authenticates every
+  connection with a fresh per-run token — minted by the SDK, handed to
+  the engine in its environment alone, and sent back as the engine's
+  first frame — before `ready` or the manifest travel; everywhere else
+  the unix socket stays the transport, unchanged. Several processes
+  remain unix-only (`fork`), so Windows serves from one, with its note.
+- Tortoise ORM, the default ORM (`pip install 'vuka[tortoise]'`):
+  `vuka.db.tortoise` starts Tortoise over the app's one `[db]` at startup
+  and closes it at shutdown; `models("app.models")` names the model
+  modules; an `Atomic` handler parameter gives the call `vuka.AsyncDb`'s
+  transaction semantics (without it Tortoise's queries autocommit);
+  `config(aerich=True)` hands Aerich the resolved `[db]`; `db_truncate`
+  leaves Aerich's `aerich` table alone (vuka-lang/python#92).
+- `pip install vuka` puts the `vuka` and `vuka-engine` commands on
+  `PATH` (#88): console scripts that exec the wheel's bundled binaries,
+  passing argv through untouched — `os.execv` on POSIX, `subprocess` on
+  Windows. Without bundled binaries (the sdist, `pip install -e .`) a
+  command prints the SDK's usual pointer at the wheels and `go install`
+  and exits 1.
 
 ## [0.1.0] - 2026-12-04
 

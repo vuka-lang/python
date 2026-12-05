@@ -155,8 +155,10 @@ def term(tmp_path):
 
 def test_a_processor_returning_a_string_is_one_line(term):
     base = term.wait_for(r"Local:\s+(http://\S+)").group(1)
+    # in development the failing processor fails the render too, with the
+    # same located message on the dev error page (vuka-lang/web#218)
     for _ in range(4):
-        assert get(base + "/") == 200
+        assert get(base + "/") == 500
     term.wait_for(re.escape(LINE))
     # said once, then counted when the repeats settle
     term.wait_for(r"vuka: \(the last error repeated 3×\)", timeout=10)
@@ -166,7 +168,7 @@ def test_a_processor_returning_a_string_is_one_line(term):
     assert "the host answered" not in out, out  # the engine's echo of the line is dropped
 
     # after the count, the next one is said again
-    assert get(base + "/") == 200
+    assert get(base + "/") == 500
     term.wait_for(rf"repeated 3×\)\n{re.escape(LINE)}")
 
     # the app's own exception keeps its traceback, its frame in it
@@ -175,3 +177,78 @@ def test_a_processor_returning_a_string_is_one_line(term):
     out = term.text
     assert "Traceback (most recent call last)" in out, out
     assert re.search(r'app\.py", line 11, in boom', out), out
+
+
+SIGNAL_APP = """\
+import vuka
+
+if __name__ == "__main__":
+    vuka.run()
+"""
+
+SIGNAL_PAGE = """\
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Index(vuka.Live):
+    clicks: vuka.State[int] = 0
+
+    def add(self):
+        self.clicks += 1
+</script>
+
+<main>
+  <p class="n">{clicks}</p>
+  <button onClick={add}>add</button>
+</main>
+"""
+
+
+@pytest.fixture
+def signal_term(tmp_path):
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "app.py").write_text(SIGNAL_APP)
+    (tmp_path / "pages" / "index.vuka.html").write_text(SIGNAL_PAGE)
+    env = dict(os.environ, VUKA_ADDR="127.0.0.1:0", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="xterm")
+    env.pop("VUKA_DEV", None)
+    t = Terminal(tmp_path, env)
+    yield t
+    t.stop()
+
+
+def test_a_signal_write_in_a_handler_is_one_located_line(signal_term):
+    """A guided refusal (python#93): reading or writing a vuka.State signal in a
+    handler prints one line at the handler's file:line, no SDK traceback, and
+    the engine's echoes of it (the event answer, the live page's error line)
+    are dropped."""
+    import json
+
+    websockets = pytest.importorskip("websockets.sync.client")
+
+    base = signal_term.wait_for(r"Local:\s+(http://\S+)").group(1)
+    with urllib.request.urlopen(base + "/", timeout=10) as r:
+        page = r.read().decode()
+    tok = re.search(r'data-vk-token="([^"]+)"', page)
+    assert tok, page
+    ws = websockets.connect(
+        "ws" + base.removeprefix("http") + "/_vuka/live?t=" + tok.group(1),
+        additional_headers={"Origin": base},
+    )
+    try:
+        ws.send(json.dumps({"type": "join", "ref": 1, "v": 2}))
+        joined = json.loads(ws.recv())
+        assert joined.get("type") == "render", joined
+        ws.send(json.dumps({"type": "event", "ref": 2, "target": "c1:add", "event": "click"}))
+        reply = json.loads(ws.recv())
+        assert "Index.clicks is a vuka.State signal" in reply.get("error", ""), reply
+    finally:
+        ws.close()
+
+    want = r"vuka: pages/index\.vuka\.html:\d+, in add: Index\.clicks is a vuka\.State signal"
+    signal_term.wait_for(want)
+    out = signal_term.text
+    assert "Traceback" not in out, out
+    assert "the host answered" not in out, out
+    assert out.count("vuka.State signal") == 1, out
