@@ -5,32 +5,13 @@ All notable changes to the `vuka` Python package. The format follows
 uses [semantic versioning](https://semver.org/) with 0.x releases: a minor
 release may change the API while the SDK is in beta.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-05
 
 ### Added
 
 - A loop over strings or numbers may key its rows by the item itself:
   `<li key={tag}>` compiles to the IR's empty key path, and the engine
   keys each row by its own value (vuka-lang/vuka#699).
-- `vuka.db.tortoise` needs no `models(...)` call any more: the model
-  modules are named by the new `[db] models` key of vuka.toml
-  (`models = ["app.models"]`, env `DB_MODELS`), and without the key the
-  conventional `models` (else `app.models`) module is found on its own —
-  a `models(...)` call still wins over both. `config(aerich=True)` hands
-  Aerich the same modules, and the no-models startup error now names all
-  three fixes: create `models.py`, set the key, or call `models(...)`.
-
-### Fixed
-
-- A guided refusal of the SDK's own API caught while serving — reading or
-  writing a `vuka.State` signal in a handler, naming `vuka.spawn` — now
-  renders as a user error: one located line pointing at the app's code
-  (`pages/index.vuka.html:15, in add: …`) with no SDK traceback, printed
-  once, the engine's echo of it dropped (#93). A user error located from
-  the traceback now also names the function (`, in add`).
-- The IR's `"at"` positions (`"file:line"`, shown by the engine's render
-  errors) name the page's own path instead of the temporary file the
-  markup was compiled from (vuka-lang/web#245, closing the gap beside vuka-lang/web#218).
 - A call timeout and a stuck-process watchdog (vuka-lang/web#241):
   `[server] call_timeout` (`SERVER_CALL_TIMEOUT`, default 60 seconds,
   `"0s"` for none) bounds every call into the app's code — mounts, events,
@@ -63,7 +44,6 @@ release may change the API while the SDK is in beta.
   `schedule=` registers a cron of the job's name that enqueues it at each
   tick. The SDK declares the `jobs` cap when jobs are registered, and
   `vuka.ErrorContext` gains a `job` field.
-
 - `@vuka.on_error`: the exceptions the app's code raises while serving
   (mount, events, endpoints, crons) reach the app's hooks with a
   `vuka.ErrorContext`, after the call is answered and off its path; a
@@ -112,12 +92,31 @@ release may change the API while the SDK is in beta.
   transaction semantics (without it Tortoise's queries autocommit);
   `config(aerich=True)` hands Aerich the resolved `[db]`; `db_truncate`
   leaves Aerich's `aerich` table alone (vuka-lang/python#92).
+- `vuka.db.tortoise` needs no `models(...)` call any more: the model
+  modules are named by the new `[db] models` key of vuka.toml
+  (`models = ["app.models"]`, env `DB_MODELS`), and without the key the
+  conventional `models` (else `app.models`) module is found on its own —
+  a `models(...)` call still wins over both. `config(aerich=True)` hands
+  Aerich the same modules, and the no-models startup error now names all
+  three fixes: create `models.py`, set the key, or call `models(...)`.
 - `pip install vuka` puts the `vuka` and `vuka-engine` commands on
   `PATH` (#88): console scripts that exec the wheel's bundled binaries,
   passing argv through untouched — `os.execv` on POSIX, `subprocess` on
   Windows. Without bundled binaries (the sdist, `pip install -e .`) a
   command prints the SDK's usual pointer at the wheels and `go install`
   and exits 1.
+
+### Fixed
+
+- A guided refusal of the SDK's own API caught while serving — reading or
+  writing a `vuka.State` signal in a handler, naming `vuka.spawn` — now
+  renders as a user error: one located line pointing at the app's code
+  (`pages/index.vuka.html:15, in add: …`) with no SDK traceback, printed
+  once, the engine's echo of it dropped (#93). A user error located from
+  the traceback now also names the function (`, in add`).
+- The IR's `"at"` positions (`"file:line"`, shown by the engine's render
+  errors) name the page's own path instead of the temporary file the
+  markup was compiled from (vuka-lang/web#245, closing the gap beside vuka-lang/web#218).
 
 ## [0.1.0] - 2026-12-04
 
@@ -218,5 +217,6 @@ The first release on PyPI.
   platform), the SDK finds `go install`ed binaries on `PATH` or in the Go bin
   directories, and says how to get them when it finds none.
 
-[Unreleased]: https://github.com/vuka-lang/python/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/vuka-lang/python/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vuka-lang/python/releases/tag/v0.1.0

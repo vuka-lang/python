@@ -125,7 +125,7 @@ GO_PACKAGES = {
 }
 
 #: The vuka release the binaries are pinned at (scripts/gopins/go.mod).
-GO_RELEASE = "v2.27.0"
+GO_RELEASE = "v2.28.0"
 
 
 def _executable(p: Path) -> bool:

@@ -25,7 +25,7 @@ platform with no wheel) the command instead points you at the wheels and
 at installing the binary with Go (1.25 or newer):
 
 ```console
-$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
+$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.0
 ```
 
 A go-installed `vuka` works the same from `PATH`; when both exist, the
