@@ -209,7 +209,7 @@ providers take it like a service.
 |---|---|
 | `session` | the live page's session id |
 | `url`, `params` | the page's URL and path parameters, as the engine sent them (absent ones are `None` / empty) |
-| `call` | `"mount"`, `"event"`, `"info"`, `"update"`, `"load"` or `"cron"` |
+| `call` | `"mount"`, `"event"`, `"info"`, `"update"`, `"load"`, `"cron"` or `"job"` |
 | `event` | the event's name, on an event call |
 | `dev` | whether the app runs in development |
 | `visitor` | the browser the call is for and its session ([Sessions](/guide/users#sessions)) |

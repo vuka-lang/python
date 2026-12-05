@@ -11,24 +11,28 @@ everything else.
 
 ## Getting the command
 
-The platform wheel bundles the compiler the SDK uses, but doesn't put a
-`vuka` command on your `PATH`: it lives inside the installed package, at
-`vuka/_bin/vuka` under `site-packages`. To print its path:
+`pip install vuka` puts it on `PATH`: the install carries a `vuka`
+command (and a `vuka-engine` one, for running the engine by hand) that
+runs the binary the platform wheel bundles. The commands pass everything
+through to the binary and add nothing of their own, so `vuka new`,
+`vuka doctor` and the rest behave exactly as the
+[full command reference](https://vuka-lang.github.io/tools/cli)
+describes, and the command you run is the compiler your app compiles
+with.
 
-```console
-$ python -c "import pathlib, vuka; print(pathlib.Path(vuka.__file__).parent / '_bin' / 'vuka')"
-```
-
-For the command on your `PATH`, install it with Go (1.25 or newer):
+On an install without bundled binaries (the sdist, `pip install -e .`, a
+platform with no wheel) the command instead points you at the wheels and
+at installing the binary with Go (1.25 or newer):
 
 ```console
 $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.27.0
 ```
 
-When both exist, the SDK keeps using the wheel's own copy (or the one
-`VUKA_BIN` names), so the command you run by hand doesn't change what the
-app compiles with. `vuka version` reports both and warns when they come
-from different releases (see [Checking versions](#checking-versions)).
+A go-installed `vuka` works the same from `PATH`; when both exist, the
+installed command and the SDK keep using the wheel's own copy (or the one
+`VUKA_BIN` names). `vuka version` reports the compiler and the engine it
+finds and warns when they come from different releases (see
+[Checking versions](#checking-versions)).
 
 ## Creating an app: `vuka new --lang=python`
 

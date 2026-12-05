@@ -101,11 +101,15 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.Redirect(url)` | a guard's answer: send the visitor elsewhere ([Guards](/guide/users#guards)) |
 | `vuka.Refuse(code="forbidden", message="")` | a guard's answer: refuse with the engine's error page ([Guards](/guide/users#guards)) |
 
-## Crons, caches and errors
+## Crons, jobs, caches and errors
 
 | name | what it is |
 |---|---|
 | `@vuka.cron(spec, *, name=None)` | runs a module function on a schedule, by the engine ([Crons](/guide/crons)) |
+| `@vuka.job(name=None, queue="default", retries=0, timeout=None, unique=None, schedule=None)` | makes a module function a background job the engine queues; it gains `.enqueue(*args, delay=None, at=None)` and `.aenqueue(…)` ([Background Jobs](/guide/jobs)) |
+| `vuka.jobs.get(id)`, `vuka.jobs.cancel(id)`, `vuka.jobs.list(queue=None, limit=0)` | read, cancel and list the engine's queued jobs ([Reading the queue](/guide/jobs#reading-the-queue)) |
+| `vuka.jobs.progress(done, total=0, message=None)`, `vuka.jobs.aprogress(…)` | report a run's progress; raises `vuka.jobs.Cancelled` once the run should stop ([Failing, retrying, cancelling](/guide/jobs#failing-retrying-cancelling)) |
+| `vuka.jobs.Permanent`, `vuka.jobs.Cancelled`, `vuka.jobs.Job` | a failure no retry mends; the stop signal; the run itself, injectable by annotation ([Background Jobs](/guide/jobs)) |
 | `vuka.Cache(ttl=60, tags=(), personal=None)` | lets the engine keep a page's mount or a GET endpoint's response ([The page cache](/guide/performance#the-page-cache)) |
 | `vuka.cache.purge(*tags)` | drops cached pages, responses and values by tag, or all of them ([The page cache](/guide/performance#the-page-cache)) |
 | `vuka.cache.get`, `set`, `delete`, `remember`, `memo` | the engine's shared cache for your own values ([The shared cache](/guide/performance#the-shared-cache)) |
@@ -170,6 +174,12 @@ Names every page, layout and component can read without a field:
 | `VUKA_CONFIG` | a settings file over `vuka.toml`, as `--config` ([Where a value comes from](/guide/configuration#where-a-value-comes-from)) |
 | `<SECTION>_<KEY>` | any setting: `PAY_RETRIES`, `SERVER_ADDR`, `DB_URL`, `JWT_KEY` ([Where a value comes from](/guide/configuration#where-a-value-comes-from)) |
 | `NO_COLOR` | plain console output ([The console](/guide/errors#the-console)) |
+
+## Installed commands
+
+| command | what it is |
+|---|---|
+| `vuka`, `vuka-engine` | the bundled compiler/project tool and engine, on `PATH` with the package; each passes argv through to the binary untouched ([The vuka Command](/guide/cli#getting-the-command)) |
 
 ## Reserved names
 
