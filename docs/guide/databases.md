@@ -83,7 +83,8 @@ the standard library; everything else is an extra:
 $ pip install 'vuka[postgres]'      # psycopg 3 + psycopg_pool
 $ pip install 'vuka[mysql]'         # PyMySQL + aiomysql (utf8mb4, always)
 $ pip install 'vuka[sqlite]'        # aiosqlite, for AsyncDb (sync SQLite is the standard library's)
-$ pip install 'vuka[sqlalchemy]'    # SQLAlchemy 2 (with asyncio), on top of any of them
+$ pip install 'vuka[tortoise]'      # Tortoise ORM — the default ORM, on top of any of them
+$ pip install 'vuka[sqlalchemy]'    # SQLAlchemy 2 (with asyncio), the alternative
 ```
 
 | extra | installs | gives |
@@ -92,6 +93,7 @@ $ pip install 'vuka[sqlalchemy]'    # SQLAlchemy 2 (with asyncio), on top of any
 | `sqlite` | aiosqlite | SQLite, `vuka.AsyncDb` |
 | `postgres` | `psycopg[binary]` ≥ 3, `psycopg_pool` | PostgreSQL, `vuka.Db` and `vuka.AsyncDb` |
 | `mysql` | PyMySQL, aiomysql | MySQL / MariaDB, `vuka.Db` and `vuka.AsyncDb` |
+| `tortoise` | `tortoise-orm` ≥ 0.21 | the default ORM, async models over any of the above |
 | `sqlalchemy` | `SQLAlchemy[asyncio]` ≥ 2 | `Session` / `AsyncSession` over any of the above |
 
 A driver is imported when the database is first used. A missing one stops
@@ -218,8 +220,132 @@ connection**: every call — `AsyncDb` included — takes its turn on it, one
 transaction at a time. Use it for tests and demos, not for an app serving
 several visitors.
 
+## Tortoise ORM
+
+Plain SQL through `vuka.Db` and [engine-run reads](#engine-run-reads) need
+no ORM at all. When you want models, [Tortoise
+ORM](https://tortoise.github.io/) is the default: async models that fit
+vuka's `async def` handlers, configured from the same `[db]` — nothing is
+named twice. `pip install 'vuka[tortoise]'`, then two lines in `app.py`:
+
+<!-- docs:nobuild -->
+```python
+# app.py
+import vuka
+import vuka.db.tortoise
+
+vuka.db.tortoise.models("models")    # the modules holding the models
+vuka.db.use("sqlite:///notes.db")    # or [db] url / DB_URL, as ever
+vuka.run()
+```
+
+<!-- docs:nobuild -->
+```python
+# models.py
+from tortoise import fields
+from tortoise.models import Model
+
+
+class Note(Model):
+    id = fields.IntField(primary_key=True)
+    text = fields.TextField()
+```
+
+That is the whole setup. Tortoise is initialized when the app starts — the
+URL derived from `[db]` (`pool_size` and `busy_timeout` applied), its
+drivers the extras above (aiosqlite, psycopg, aiomysql) — and its
+connections are closed at shutdown. Handlers use the models directly;
+Tortoise is asyncio-only, so handlers that touch models are `async def`:
+
+```python
+import vuka
+from vuka.db.tortoise import Atomic
+
+from models import Note
+
+
+@vuka.live("/notes")
+class Notes(vuka.Live):
+    notes: list = []
+
+    async def mount(self):
+        self.notes = [{"id": n.id, "text": n.text} for n in await Note.all().order_by("id")]
+
+    async def add(self, text: str, tx: Atomic):
+        await Note.create(text=text)
+        self.notes = [{"id": n.id, "text": n.text} for n in await Note.all().order_by("id")]
+```
+
+- **Transactions are the parameter's to ask for.** Tortoise's connections
+  autocommit — each query commits on its own, and vuka can't wrap model
+  calls it never sees, so by default a handler's queries are *not* one
+  transaction (`vuka.AsyncDb` differs here, honestly). A handler that
+  takes a `vuka.db.tortoise.Atomic` parameter, like `add` above, runs
+  inside `in_transaction()`: committed when the call returns, rolled back
+  when it raises. Concurrent calls get separate transactions.
+- **Startup schema.** While the app has no migrations, an eager provider
+  can create the tables (`safe=True` keeps existing ones):
+
+  ```python
+  import vuka
+  from tortoise import Tortoise
+  from vuka.db.tortoise import Orm
+
+
+  class Schema: ...
+
+
+  @vuka.provide(eager=True)
+  async def schema(orm: Orm) -> Schema:
+      await Tortoise.generate_schemas(safe=True)
+      return Schema()
+  ```
+
+  For real migrations, use [Aerich](#migrations-with-aerich) below.
+- **One database, separate connections.** The models, `vuka.Db` and the
+  engine's reads all open the `[db]` database, each over its own
+  connections — so `sqlite://:memory:`, which is one private database per
+  connection, gives Tortoise a database of its own. Use a file.
+- **Testing.** `vuka.testing.db_rollback` can't cover an async ORM (its
+  connections can't join the sync test transaction): an `Atomic` call
+  under it fails with a pointer to `vuka.testing.db_truncate()`, which
+  empties the tables between tests and leaves Aerich's `aerich` table
+  alone, like Alembic's `alembic_version`.
+- `vuka.db.tortoise.url()` and `config()` give the Tortoise `db_url` and
+  the `Tortoise.init(config=…)` dict for the app's `[db]` — resolved like
+  `vuka.db.alembic`'s: under the app the settings as the engine reads
+  them, without it `DB_URL` and the files.
+
+## Migrations with Aerich
+
+Tortoise's migration tool is [Aerich](https://github.com/tortoise/aerich)
+(`pip install aerich`; vuka doesn't bundle it).
+`vuka.db.tortoise.config(aerich=True)` hands it the database the app
+resolves, so the URL lives in one place:
+
+<!-- docs:nobuild -->
+```python
+# settings.py
+import vuka.db.tortoise
+
+vuka.db.tortoise.models("models")
+TORTOISE_ORM = vuka.db.tortoise.config(aerich=True)   # [db]'s URL + aerich.models
+```
+
+```console
+$ aerich init -t settings.TORTOISE_ORM     # once; writes aerich's own config
+$ aerich init-db                           # first migration from the models
+$ aerich migrate && aerich upgrade         # after a model change
+```
+
+Aerich runs without the engine, so the settings are read as
+`vuka.db.alembic` reads them: `DB_URL` (and the other `DB_*` variables),
+the `--config` / `VUKA_CONFIG` file, then the `vuka.toml` of the folder
+Aerich runs in; `config(project=…)` names another folder.
+
 ## SQLAlchemy
 
+SQLAlchemy is the fully supported alternative ORM.
 `import vuka.db.sqlalchemy` (once, anywhere) adds SQLAlchemy's own types
 as providers over the same `[db]`:
 
@@ -420,8 +546,9 @@ def app():
 Its limits:
 
 - It covers the sync `Db` and SQLAlchemy's sync `Session` (all three
-  backends support savepoints). An `AsyncDb` or `AsyncSession` call under
-  it fails: an async driver's connection can't join the transaction.
+  backends support savepoints). An `AsyncDb`, `AsyncSession` or Tortoise
+  `Atomic` call under it fails: an async driver's connection can't join
+  the transaction.
 - Code that commits for itself (`db.raw.commit()`, its own
   `Database.transaction()`) bypasses it, and on MySQL a DDL statement
   commits implicitly.
@@ -429,7 +556,8 @@ Its limits:
   inside it.
 
 For those cases, `vuka.testing.db_truncate()` empties every table (except
-Alembic's `alembic_version`) between tests: `TRUNCATE … RESTART IDENTITY
+the migration tools' bookkeeping, Alembic's `alembic_version` and Aerich's
+`aerich`) between tests: `TRUNCATE … RESTART IDENTITY
 CASCADE` on PostgreSQL, `TRUNCATE` with the foreign-key checks off on
 MySQL, `DELETE` plus the `AUTOINCREMENT` counters on SQLite.
 `db_truncate("notes")` names the tables. More in [Testing](/guide/testing).

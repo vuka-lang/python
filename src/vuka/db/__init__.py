@@ -28,7 +28,8 @@ SQLite keeps one connection per worker thread (:class:`WorkerConnection`,
 ``scope="worker"``), in WAL mode with a ``busy_timeout``. The drivers are
 extras: ``vuka[postgres]`` (psycopg 3 and its pool), ``vuka[mysql]``
 (PyMySQL, aiomysql; utf8mb4 always), ``vuka[sqlite]`` (aiosqlite, for
-``AsyncDb``; the sync side is the standard library's), and
+``AsyncDb``; the sync side is the standard library's), ``vuka[tortoise]``
+for :mod:`vuka.db.tortoise` (Tortoise ORM, the default ORM), and
 ``vuka[sqlalchemy]`` for :mod:`vuka.db.sqlalchemy`'s ``Session``.
 
 The database is declared — its providers and the ``[db]`` table added —

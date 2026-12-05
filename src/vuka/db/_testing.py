@@ -159,12 +159,13 @@ def db_rollback(database: Database | None = None) -> Iterator[Rollback]:
         rb.close()
 
 
-#: Tables db_truncate leaves alone: the migration tool's bookkeeping.
-KEEP = ("alembic_version",)
+#: Tables db_truncate leaves alone: the migration tools' bookkeeping.
+KEEP = ("alembic_version", "aerich")
 
 
 def db_truncate(*tables: str, database: Database | None = None) -> list[str]:
-    """Empty ``tables`` (default: every table but Alembic's ``alembic_version``);
+    """Empty ``tables`` (default: every table but the migration tools'
+    bookkeeping, Alembic's ``alembic_version`` and Aerich's ``aerich``);
     the tables emptied.
 
     For what :func:`db_rollback` can't cover — ``AsyncDb`` calls, code that
