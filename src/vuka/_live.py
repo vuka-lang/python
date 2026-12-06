@@ -393,7 +393,7 @@ class ComponentSpec:
     @property
     def write_names(self) -> frozenset[str]:
         """The events the page's writes take (vuka.exec): the engine's, never the app's."""
-        return frozenset(w["name"] for w in self.writes)
+        return frozenset(w["name"] for w in getattr(self, "writes", ()))
 
     # -- instances ----------------------------------------------------
 
