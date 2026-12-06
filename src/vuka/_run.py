@@ -124,8 +124,11 @@ GO_PACKAGES = {
     "vuka": "github.com/vuka-lang/vuka/cmd/vuka/v2",
 }
 
-#: The vuka release the binaries are pinned at (scripts/gopins/go.mod).
-GO_RELEASE = "v2.28.0"
+#: Each binary's pinned release (scripts/gopins/go.mod); the two may differ.
+GO_RELEASE = {
+    "vuka-engine": "v2.28.0",
+    "vuka": "v2.28.1",
+}
 
 
 def _executable(p: Path) -> bool:
@@ -178,7 +181,7 @@ def _binary(env: str, given: str | None, what: str) -> str:
         f"{what} not found in this install, on PATH or in {' or '.join(str(d) for d in _go_bins())}: "
         f"this install bundles no binaries (a source build such as the sdist or pip install -e, or a "
         f"platform without a wheel). Install a platform wheel ({WHEEL_PLATFORMS}: pip install vuka), "
-        f"or go install {GO_PACKAGES[what]}@{GO_RELEASE}, or point {env} at the binary"
+        f"or go install {GO_PACKAGES[what]}@{GO_RELEASE[what]}, or point {env} at the binary"
     )
 
 
