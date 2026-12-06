@@ -7,6 +7,13 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-06
+
+### Changed
+
+- The bundled engine and compiler move to the vuka v2.28.3 set
+  (`vuka-engine` and `vuka` both at v2.28.3).
+
 ### Fixed
 
 - The `vuka` command works as a drop-in gopls: it hands the bundled binary
@@ -282,7 +289,8 @@ The first release on PyPI.
   platform), the SDK finds `go install`ed binaries on `PATH` or in the Go bin
   directories, and says how to get them when it finds none.
 
-[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/vuka-lang/python/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/vuka-lang/python/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vuka-lang/python/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vuka-lang/python/compare/v0.1.0...v0.2.0
