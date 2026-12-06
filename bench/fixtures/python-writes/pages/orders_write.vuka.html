@@ -1,0 +1,27 @@
+<script lang="python">
+import vuka
+
+
+# after: the engine runs the write and the reread itself (no call to the app)
+@vuka.live("/orders-write")
+class OrdersWrite(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query(
+        "select id, customer, total from orders where status = :status order by id limit 50"
+    )
+    archive = vuka.exec(
+        "update orders set total = total + 1 where id = :id",
+        params={"id": vuka.From.arg(0)},
+        reread="orders",
+    )
+</script>
+
+<main>
+  <h1>Orders</h1>
+  <button class="one" onClick={archive(1)}>archive</button>
+  <table>
+    for _, o := range orders {
+      <tr key={o.id}><td>{o.id}</td><td>{o.customer}</td><td>{o.total}</td></tr>
+    }
+  </table>
+</main>

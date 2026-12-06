@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
 from . import _di, _forms
-from . import _reads, _routes
+from . import _reads, _routes, _writes
 from . import cache as _cache
 from ._errors import HandlerError, UserError, VukaError, did_you_mean
 from ._fields import (
@@ -387,6 +387,13 @@ class ComponentSpec:
     reads: list[dict[str, Any]] = field(default_factory=list)
     #: the manifest's mount when the engine mounts the page alone; None: the app mounts it
     engine_mount: dict[str, Any] | None = None
+    #: the writes the engine runs in their events' place (vuka.exec), as the manifest's writes
+    writes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def write_names(self) -> frozenset[str]:
+        """The events the page's writes take (vuka.exec): the engine's, never the app's."""
+        return frozenset(w["name"] for w in self.writes)
 
     # -- instances ----------------------------------------------------
 
@@ -509,6 +516,8 @@ class ComponentSpec:
             out["reads"] = self.reads
         if self.engine_mount is not None:
             out["mount"] = self.engine_mount
+        if self.writes:
+            out["writes"] = self.writes
         return out
 
     def texts(self) -> list[str]:
@@ -623,6 +632,7 @@ def live(
         spec.limit = check_limit(limit, f"@vuka.live on {spec.name}", page=True)
         queries = {f.name: f.query for f in spec.fields.values() if f.query is not None}
         spec.reads = _reads.build(spec, queries, _reads.loads_arg(spec.name, load))
+        spec.writes = _writes.build(spec, _writes.of(cls, spec))
         spec.engine_mount = _reads.engine_mount(spec)
         spec.route_name = _routes.check_name(name, f"@vuka.live on {spec.name}")
         spec.page = current_page.get()
@@ -1045,6 +1055,11 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
                 f"str, int, float or bool, not {getattr(base, '__name__', base)!r}"
             )
         default = getattr(cls, fname, None)
+        if isinstance(default, _writes.Exec):
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a write (vuka.exec) is a plain class attribute, not a field's default: "
+                f"drop the annotation ({fname} = vuka.exec(…))"
+            )
         query = None
         if isinstance(default, _reads.Query):
             query = default

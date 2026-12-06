@@ -47,6 +47,8 @@ func main() {
 		err = cmdTable(os.Args[2:])
 	case "http":
 		err = cmdHTTP(os.Args[2:]) // http.go
+	case "event":
+		err = cmdEvent(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -66,6 +68,44 @@ type Row struct {
 }
 
 const defaultHTTPWarm, defaultHTTPFor = time.Second, 5 * time.Second
+
+// cmdEvent plays one event row per path: n pages of the path, each
+// clicking its `.one` button rate times a second (eventRow's open loop),
+// measured as "event <path> n=… @…/s". The writes bench (writes.sh) runs
+// it against a host-handled and an engine-run page of the same event.
+func cmdEvent(args []string) error {
+	fs := flag.NewFlagSet("event", flag.ExitOnError)
+	var o opts
+	var n, rate int
+	fs.StringVar(&o.name, "name", "", "the target's name in the results")
+	fs.StringVar(&o.base, "base", "http://127.0.0.1:18310", "the fixture's origin")
+	fs.IntVar(&o.run, "run", 1, "the run's number, recorded")
+	fs.IntVar(&n, "n", 32, "live pages")
+	fs.IntVar(&rate, "rate", 20, "clicks a second per page")
+	fs.DurationVar(&o.evWarm, "event-warmup", 2*time.Second, "event warm-up")
+	fs.DurationVar(&o.evDur, "event-for", 8*time.Second, "event measured time")
+	fs.Parse(args)
+	if o.name == "" {
+		return errors.New("event: -name is required")
+	}
+	if fs.NArg() == 0 {
+		return errors.New("event: paths to play, in order")
+	}
+	ctx := context.Background()
+	order := 0
+	for _, path := range fs.Args() {
+		m, err := eventRowAt(ctx, o, n, rate, path)
+		if err != nil {
+			return fmt.Errorf("event %s: %w", path, err)
+		}
+		order++
+		row := fmt.Sprintf("event %s n=%d @%d/s", path, n, rate)
+		b, _ := json.Marshal(Row{Target: o.name, Run: o.run, Row: row, Order: order, M: m})
+		fmt.Println(string(b))
+		fmt.Fprintf(os.Stderr, "  %-12s %-34s %s\n", o.name, row, fmtM(m))
+	}
+	return nil
+}
 
 type opts struct {
 	name, base, publish string
@@ -346,7 +386,11 @@ func closeAll(ls []*live) {
 // or not the last one was answered, so a server falling behind shows as
 // latency. Latency is send → the reply carrying the same ref.
 func eventRow(ctx context.Context, o opts, n, rate int) (map[string]float64, error) {
-	ls, err := joinAll(ctx, o, n, "/?step=5", true)
+	return eventRowAt(ctx, o, n, rate, "/?step=5")
+}
+
+func eventRowAt(ctx context.Context, o opts, n, rate int, path string) (map[string]float64, error) {
+	ls, err := joinAll(ctx, o, n, path, true)
 	if err != nil {
 		return nil, err
 	}

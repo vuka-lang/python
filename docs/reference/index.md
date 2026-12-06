@@ -131,7 +131,8 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.db.parse(url)`, `vuka.db.DbUrl` | a database URL taken apart ([Naming the database](/guide/databases#naming-the-database)) |
 | `vuka.db.settings()`, `vuka.db.Settings` | the `[db]` settings as resolved without the engine ([Naming the database](/guide/databases#naming-the-database)) |
 | `vuka.query(sql, *, one=False, params=None, name=None)` | a query the engine runs to fill a page's field ([Engine-run reads](/guide/databases#engine-run-reads)) |
-| `vuka.From.url(field)`, `vuka.From.visitor(path)`, `vuka.From.config(key)` | where a query's parameter comes from ([Engine-run reads](/guide/databases#engine-run-reads)) |
+| `vuka.exec(sql, *, params=None, reread=())` | a write the engine runs in an event's place ([Engine-run writes](/guide/databases#engine-run-writes)) |
+| `vuka.From.url(field)`, `vuka.From.visitor(path)`, `vuka.From.config(key)`, `vuka.From.arg(i)`, `vuka.From.form(field)` | where a query's or a write's parameter comes from ([Engine-run reads](/guide/databases#engine-run-reads), [writes](/guide/databases#engine-run-writes)) |
 | `vuka.db.tortoise` | the default ORM: importing it starts Tortoise ORM over `[db]`; the model modules found on their own (`models`, else `app.models`) or named by `[db] models` / `models(*modules)`; `Orm`, the call-scoped `Atomic` transaction, `url()` and `config(aerich=…)` ([Tortoise ORM](/guide/databases#tortoise-orm)) |
 | `vuka.db.sqlalchemy` | importing it provides SQLAlchemy's `Engine`, `Session`, `AsyncEngine` and `AsyncSession` ([SQLAlchemy](/guide/databases#sqlalchemy)) |
 | `vuka.db.alembic.configure(config, *, project=None, asynchronous=False)` | hands Alembic's `env.py` the app's database URL; `url()` returns it ([Migrations](/guide/databases#migrations-with-alembic)) |

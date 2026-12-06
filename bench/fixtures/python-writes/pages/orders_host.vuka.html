@@ -1,0 +1,26 @@
+<script lang="python">
+import vuka
+
+
+# before: the event writes through the app (an event call per click)
+@vuka.live("/orders-host")
+class OrdersHost(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query(
+        "select id, customer, total from orders where status = :status order by id limit 50"
+    )
+
+    def archive(self, id: int, db: vuka.Db):
+        db.execute("update orders set total = total + 1 where id = ?", (id,))
+        self.reread("orders")
+</script>
+
+<main>
+  <h1>Orders</h1>
+  <button class="one" onClick={archive(1)}>archive</button>
+  <table>
+    for _, o := range orders {
+      <tr key={o.id}><td>{o.id}</td><td>{o.customer}</td><td>{o.total}</td></tr>
+    }
+  </table>
+</main>

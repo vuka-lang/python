@@ -351,6 +351,26 @@ def ident(name: str) -> str:
     return name
 
 
+def source_expr(s: dict[str, Any]) -> str:
+    """A corpus parameter source as the SDK spells it (vuka.From)."""
+    if "arg" in s:
+        return f"vuka.From.arg({s['arg']!r})"
+    if "form" in s:
+        return f"vuka.From.form({s['form']!r})"
+    if "field" in s:
+        return f"vuka.From.url({s['field']!r})"
+    if "visitor" in s:
+        return f"vuka.From.visitor({s['visitor']!r})"
+    return f"vuka.From.config({s['config']!r})"
+
+
+def params_kw(params: dict[str, Any] | None) -> str:
+    if not params:
+        return ""
+    inner = ", ".join(f"{k!r}: {source_expr(v)}" for k, v in params.items())
+    return f", params={{{inner}}}"
+
+
 def field_decl(f: dict[str, Any]) -> str:
     name, kind = ident(f["name"]), f["kind"]
     default = f.get("default")
@@ -366,6 +386,11 @@ def field_decl(f: dict[str, Any]) -> str:
         opts = {k: f[k] for k in ("accept", "max_size", "max_entries") if k in f}
         args = ", ".join(f"{k}={v!r}" for k, v in opts.items())
         return f"    {name}: vuka.Upload = vuka.Upload({args})"
+    if f.get("query"):
+        q = f["query"]
+        tp = "dict | None" if q.get("one") else "list[dict]"
+        one = ", one=True" if q.get("one") else ""
+        return f"    {name}: {tp} = vuka.query({q['sql']!r}{params_kw(q.get('params'))}{one})"
     if kind == "any":
         tp = "dict" if isinstance(default, dict) else "list" if isinstance(default, list) else "object"
     else:
@@ -422,6 +447,11 @@ def page_source(p: dict[str, Any]) -> str:
     lines += forms + ["", "", f"@vuka.live({', '.join(deco)})", f"class {ident(p['name'])}(vuka.Live):"]
     for f in p.get("fields") or []:
         lines.append(field_decl(f))
+    for w in p.get("writes") or []:
+        kw = params_kw(w.get("params"))
+        if w.get("reread"):
+            kw += f", reread={list(w['reread'])!r}"
+        lines.append(f"    {ident(w['name'])} = vuka.exec({w['sql']!r}{kw})")
     for hook, params in (("mount", []), ("update", []), ("info", ["topic", "data"]), ("on_change", ["changed"])):
         if p.get(hook) or (hook == "on_change" and hook in p):  # an empty on_change still declares it
             lines += method(hook, params, p[hook], Ctx("page"))
@@ -489,6 +519,8 @@ def _per_seconds(per: str) -> float:
 
 def module_source(app: dict[str, Any]) -> str:
     lines = ["from dataclasses import dataclass, field", "", "import vuka", "import conf_rt as rt", ""]
+    if app.get("db") is not None:
+        lines += ["", 'vuka.db.use("sqlite:///app.db")  # the corpus app\'s seeded database']
     for sec in app.get("config") or []:
         cls = "Config_" + re.sub(r"\W", "_", sec["section"])
         lines += ["", "@dataclass", f"class {cls}:"]
@@ -579,6 +611,15 @@ def generate(app: dict[str, Any], out: Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     for sub in ("pages", "layouts", "components", "errors"):
         (out / sub).mkdir(exist_ok=True)
+    if app.get("db") is not None:
+        import sqlite3
+
+        dbp = out / "app.db"
+        if dbp.exists():
+            dbp.unlink()
+        with sqlite3.connect(dbp) as c:
+            for q in app["db"].get("seed") or []:
+                c.execute(q)
     (out / "conf_rt.py").write_text(RUNTIME.replace("STORE_JSON", repr(json.dumps(app.get("store") or {}))))
     (out / "conf_app.py").write_text(module_source(app))
     for p in app["pages"]:

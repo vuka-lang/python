@@ -25,7 +25,9 @@ Each ``:name`` binds the page's ``vuka.Url`` field of that name, unless
 written into the SQL. The engine prepares every query at startup — a
 wrong column fails it, naming the query's line — and runs a page's
 queries in one read-only transaction when it mounts and when a patch
-moves it to another URL of its route.
+moves it to another URL of its route. Simple declared mutations are
+:func:`vuka.exec`'s (:mod:`vuka._writes`); anything with logic stays the
+app's, through ``vuka.Db``.
 
 A page with queries and no ``mount`` (nor ``update``, nor topics read
 from its fields) is mounted by the engine alone: its loads cost the app no
@@ -58,15 +60,18 @@ _PLACEHOLDER = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 
 @dataclass(frozen=True)
 class Param:
-    """A query parameter's source: one of a URL field, the visitor, a setting."""
+    """A parameter's source: a URL field, the visitor or a setting — and, for
+    a write's (:func:`vuka.exec`), an event argument or a form field."""
 
     field: str | None = None
     visitor: str | None = None
     config: str | None = None
+    arg: int | None = None
+    form: str | None = None
 
 
 class From:
-    """Where a query's ``:name`` reads its value: ``params={"me": vuka.From.visitor("user.id")}``."""
+    """Where a query's or a write's ``:name`` reads its value: ``params={"me": vuka.From.visitor("user.id")}``."""
 
     @staticmethod
     def url(field: str) -> Param:
@@ -88,6 +93,20 @@ class From:
         if not isinstance(key, str) or not key or any(not p for p in key.split(".")):
             raise VukaError(f'vuka.From.config({key!r}): a dotted key, like "shop.page_size"')
         return Param(config=key)
+
+    @staticmethod
+    def arg(i: int) -> Param:
+        """A write's event argument at position ``i`` (0 the first). A write's source alone."""
+        if not isinstance(i, int) or isinstance(i, bool) or i < 0:
+            raise VukaError(f"vuka.From.arg({i!r}): an argument's position, 0 the first")
+        return Param(arg=i)
+
+    @staticmethod
+    def form(field: str) -> Param:
+        """A field of the submit's form, by name. A write's source alone."""
+        if not isinstance(field, str) or not _IDENT.match(field):
+            raise VukaError(f"vuka.From.form({field!r}): a form field's name")
+        return Param(form=field)
 
 
 @dataclass(frozen=True)
@@ -198,6 +217,12 @@ def build(spec: Any, fields_queries: dict[str, Query], loads: tuple[Query, ...])
         params: dict[str, Any] = {}
         for ph in q.placeholders():
             p = q.params.get(ph) or Param(field=ph)
+            if p.arg is not None or p.form is not None:
+                raise VukaError(
+                    f"{where}: the query binds :{ph} from the event, and a query runs before any event: its "
+                    "parameters come from the URL, the visitor or the configuration (vuka.From.arg and "
+                    "vuka.From.form bind a write's, vuka.exec)"
+                )
             if p.field is not None:
                 f = spec.fields.get(p.field)
                 if f is None or f.url is None:
@@ -240,8 +265,8 @@ def engine_mount(spec: Any) -> dict[str, Any] | None:
 
 
 def declare(specs: list[Any]) -> None:
-    """The database declared (vuka.db) when a page has queries: the engine reads its ``[db]``."""
-    if any(s.reads for s in specs):
+    """The database declared (vuka.db) when a page has queries or writes: the engine opens its ``[db]``."""
+    if any(s.reads or s.writes for s in specs):
         from .db import _declare, _ours
 
         if _ours() is None:
@@ -249,8 +274,8 @@ def declare(specs: list[Any]) -> None:
 
 
 def manifest_part(specs: list[Any], project: Path | None) -> dict[str, Any]:
-    """The manifest's ``db`` when a page has queries: the folder a relative SQLite path is read from."""
-    if not any(s.reads for s in specs):
+    """The manifest's ``db`` when a page has queries or writes: the folder a relative SQLite path is read from."""
+    if not any(s.reads or s.writes for s in specs):
         return {}
     from .db import state
 

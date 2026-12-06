@@ -184,6 +184,43 @@ counted is the before row's). An earlier 5-run pass at load 10–30 gave
 the same ratio (652 against 3,791 requests/s, spread up to 95%); on this
 shared machine read the absolute numbers loosely, the ratio less so.
 
+### Engine-run writes: an archive-row event over SQLite (vuka-lang/web#251)
+
+`fixtures/python-writes`: the reads fixture's database and list page, and
+the same archive-a-row event twice — `update orders set total = total + 1
+where id = :id`, then the list query again, so the reply renders the new
+rows (the bump keeps the row set stable run after run):
+
+| page | how the event is handled |
+|---|---|
+| `/orders-host` (before) | `def archive(self, id, db: vuka.Db)` runs the UPDATE and `self.reread("orders")`: every click is an event call to the Python worker |
+| `/orders-write` (after) | `archive = vuka.exec("…where id = :id", params={"id": vuka.From.arg(0)}, reread="orders")`: the engine runs the statement and the reread in one transaction, calling the app for nothing |
+
+`./writes.sh` (`driver event`): 5 runs, a fresh server each, the two rows'
+order alternating, each row 32 live pages clicking at 50/s each (1,600
+events a second, `driver`'s open loop: latency shows a server falling
+behind; 2s warm-up, 8s measured). Median of 5
+(`results/2026-12-06-m1pro-writes.jsonl`), engine at web
+`feat/engine-writes` (64baaa5), ui `v2.28.1-0.20261206081507-0e56a76f43bb`;
+an unrelated benchmark loaded the machine (load average 13–24) throughout.
+
+| | before: `/orders-host` | after: `/orders-write` |
+|---|---:|---:|
+| events/s (the open loop's rate) | 1,600 | 1,600 |
+| p50 / p99 ms | 0.84 / 50.8 | 0.37 / 0.86 |
+| host calls per run | ~16,000 events, 2.8–6.5 s of worker time | 0 |
+
+Both rows hold the rate; the difference is the tail and the worker. The
+before row's p99 swings 1.4–1,570 ms run to run (the Python worker
+contending with the loaded machine); the after row's p99 stays under a
+millisecond in every run, with the worker idle
+(`results/2026-12-06-m1pro-writes.hostcalls.txt`: every event counted is
+the before row's). Half the p50, a steady tail, and the per-click Python
+cost gone — that is the win; the database itself is the same SQLite file
+either way. Pushed to saturation (64 pages at 100/s) both rows serialize
+on SQLite's one writer and neither sustains the rate: engine-run writes
+remove the host call, not the database's write lock.
+
 ### Where the Python host's time goes
 
 The Python fixture times its worker's calls (`app.py` wraps
