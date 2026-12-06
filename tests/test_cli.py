@@ -130,7 +130,7 @@ def test_missing_binaries_print_the_sdk_error(monkeypatch, tmp_path, capsys):
         _cli.main()
     assert e.value.code == 1
     err = capsys.readouterr().err
-    assert "go install" in err and GO_RELEASE in err and "vuka not found" in err
+    assert "go install" in err and GO_RELEASE["vuka"] in err and "vuka not found" in err
 
 
 def test_windows_path_runs_and_propagates_the_exit_code(monkeypatch, tmp_path):

@@ -50,7 +50,7 @@ hand, which helps when debugging a deployment.
 
   ```console
   $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.0
-  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.0
+  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.1
   ```
 
 The package looks for each binary in this order: the `VUKA_ENGINE_BIN` /

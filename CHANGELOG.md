@@ -5,6 +5,14 @@ All notable changes to the `vuka` Python package. The format follows
 uses [semantic versioning](https://semver.org/) with 0.x releases: a minor
 release may change the API while the SDK is in beta.
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+
+- The bundled `vuka` command gains the interactive `vuka new` wizard
+  (vuka-lang/vuka cmd/vuka v2.28.1); `pip install vuka` ships it. The
+  engine is unchanged (v2.28.0).
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
@@ -217,6 +225,7 @@ The first release on PyPI.
   platform), the SDK finds `go install`ed binaries on `PATH` or in the Go bin
   directories, and says how to get them when it finds none.
 
-[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/vuka-lang/python/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vuka-lang/python/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vuka-lang/python/releases/tag/v0.1.0
