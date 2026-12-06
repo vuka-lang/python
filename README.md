@@ -93,8 +93,8 @@ is the whole setup.
   commands, which install both binaries with Go:
 
 ```console
-$ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.0
-$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.1
+$ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.2
+$ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.2
 ```
 
 Each binary is looked up in this order: `VUKA_ENGINE_BIN` / `VUKA_BIN`,
