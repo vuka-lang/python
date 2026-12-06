@@ -49,7 +49,9 @@ filled by the method marked :func:`loads`.
 ``Db`` and ``AsyncDb`` (:mod:`vuka.db`) for the app's database.
 :func:`query` fills a page's fields from the database in the engine, with no
 call to the app (``@vuka.live(..., load=vuka.query(…))`` for a detail page;
-:class:`From` names a parameter's source).
+:class:`From` names a parameter's source). :func:`exec` is its write side: a
+declared mutation that takes its event in the engine, its parameters bound
+from the event, the URL or the visitor, rereading the page's queries.
 :class:`Cache` (``@vuka.live(..., cache=…)``, ``@vuka.get(..., cache=…)``) lets
 the engine answer a page's loads and an endpoint's hits without calling the
 app; :func:`vuka.cache.purge` drops the entries by tag. :mod:`vuka.cache`
@@ -99,6 +101,7 @@ from ._run import publish, run
 from ._stream import Event, sse, stream
 from ._uploads import UploadedFile, UploadError
 from ._visitor import Visitor
+from ._writes import exec  # vuka.exec, a declared write
 from .cache import Cache
 from .jobs import job
 
@@ -144,6 +147,7 @@ __all__ = [
     "cron",
     "defer",
     "delete",
+    "exec",
     "field",
     "flash",
     "get",

@@ -515,7 +515,9 @@ latency, with the Python process idle
   (`vuka.From.visitor` takes `"id"`, `"user.id"` or `"values.<key>"`).
   Parameters are always bound, never written into the SQL.
 - **Reads only.** A query is one `SELECT` (or `WITH … SELECT`) and runs in
-  a read-only transaction. Writes stay the app's, through `vuka.Db`.
+  a read-only transaction. Simple declared mutations are `vuka.exec`'s
+  ([Engine-run writes](#engine-run-writes)); anything with logic stays the
+  app's, through `vuka.Db`.
 - **Checked at startup.** The engine prepares every query when the app
   starts: a wrong table or column stops it with the database's message
   and the query's line.
@@ -529,6 +531,52 @@ latency, with the Python process idle
   again.
 - **A real database.** The engine reads a database file or server, so a
   `sqlite://:memory:` database — the app process's alone — fails startup.
+
+## Engine-run writes
+
+The write side of the same idea: the "archive this row", "increment this
+counter", "insert this form" class of event needs no app call either. A
+class attribute whose value is `vuka.exec` takes the event of its name,
+and the engine runs the statement itself:
+
+```python
+@vuka.live("/orders")
+class Orders(vuka.Live):
+    status: vuka.Url[str] = "open"
+    orders: list[dict] = vuka.query(
+        "select id, title, status from orders where status = :status order by id")
+    archive = vuka.exec(
+        "update orders set status = 'done' where id = :id and owner = :me",
+        params={"id": vuka.From.arg(0), "me": vuka.From.visitor("user.id")},
+        reread="orders")
+```
+
+The markup binds it like any event — `<button onClick={archive(o.id)}>` —
+and the whole round trip (gate, rate limit, the UPDATE, the queries
+`reread` names, the patched render) runs in the engine, with no call to
+the app.
+
+- **One statement.** A write is one `INSERT`, `UPDATE` or `DELETE`; a
+  `SELECT`, a second statement, `RETURNING` or DDL is refused at startup.
+  It returns no rows: `reread` names the page's queries run after it, in
+  one transaction with it, so the reply renders what it wrote.
+- **Parameters.** Beside a query's sources, a write binds the event:
+  `vuka.From.arg(0)` is the event's first argument, `vuka.From.form("title")`
+  a field of the submitted form. An unnamed `:name` binds the `vuka.Url`
+  field of its name, as a query's. Parameters are always bound, never
+  written into the SQL.
+- **Ownership stays declared.** `vuka.From.visitor("user.id")` is `NULL`
+  for a signed-out visitor, so `owner = :me` matches nothing: the WHERE
+  clause carries the check, and the route's gate
+  (`vuka.require_user`, `vuka.requires(…)`) runs before the write as
+  before any event.
+- **Checked at startup.** Every write is prepared when the app starts — a
+  wrong table or column stops it with the database's message and the
+  write's line — and in production the engine executes nothing but what
+  the manifest declared.
+- **For simple mutations only.** Branching, derived values, several
+  statements, side effects: write an event method and use `vuka.Db` (with
+  `self.reread()` for the refresh).
 
 ## Testing against the database
 

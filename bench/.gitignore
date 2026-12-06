@@ -1,1 +1,3 @@
 out/
+build/
+fixtures/*/bench.db*

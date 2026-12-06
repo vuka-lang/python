@@ -24,6 +24,18 @@ release may change the API while the SDK is in beta.
   `vuka.UserError` travels as a clean GraphQL error while other
   exceptions answer `"internal error"` outside development.
   Subscriptions are not in this version.
+- Engine-run writes: `vuka.exec(sql, params=…, reread=…)` as a class
+  attribute declares a mutation the engine runs when the event of the
+  attribute's name fires — the "archive this row", "increment this
+  counter", "insert this form" class — with no call to the app
+  (vuka-lang/web#251). One `INSERT`, `UPDATE` or `DELETE`, its `:name`
+  placeholders always bound, never spliced: `vuka.From.arg(i)` binds the
+  event's arguments, `vuka.From.form(field)` a submit's form, beside a
+  query's URL/visitor/config sources (a signed-out visitor's `user.id`
+  binds NULL, so `owner = :me` matches nothing). `reread` chains the
+  page's queries in the same transaction, so the reply renders the new
+  rows. Gates and rate limits run before the write as before any event;
+  every write is prepared at startup, a wrong column named with its line.
 
 ### Fixed
 

@@ -403,7 +403,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
         )
     _check_awaits(spec, tree, display, markup)
     for ev in events(tree):
-        if ev in spec.events:
+        if ev in spec.events or ev in spec.write_names:
             continue
         line = _line_of(markup, rf"\bon[A-Za-z]*\s*=\s*\{{\s*{re.escape(ev)}\b")
         where = f"{display}:{line}" if line else display
@@ -412,7 +412,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
         elif ev.startswith("_"):
             why = f"{ev} is private (a leading underscore), so it isn't an event"
         else:
-            why = f"{spec.name} has no method {ev}{did_you_mean(ev, spec.events)}"
+            why = f"{spec.name} has no method {ev}{did_you_mean(ev, set(spec.events) | spec.write_names)}"
         raise VukaError(f"{where}: the markup binds the event {ev}, but {why}")
     if variables is None:
         variables = BUILTINS
@@ -476,6 +476,8 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
         hint = did_you_mean(root, spec.fields) or did_you_mean(root, variables or ())
         if root in spec.events:
             hint = f" ({root} is a method: a template reads state, so keep the value in a field)"
+        elif root in spec.write_names:
+            hint = f" ({root} is a write (vuka.exec): the markup sends it as an event, onClick={{{root}(…)}})"
         raise VukaError(
             f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} isn't a field of {spec.name}{hint}"
         )
