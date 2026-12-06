@@ -7,6 +7,24 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+### Added
+
+- GraphQL (`vuka.graphql`, the `graphql` extra — `pip install
+  'vuka[graphql]'`; the core stays dependency-free). Strawberry types
+  (`@vuka.graphql.type` and friends re-export Strawberry's) and
+  `@vuka.graphql.query` / `@vuka.graphql.mutation` on module functions
+  build one app schema, mounted with `vuka.graphql.mount(path, *,
+  schema=None, auth=None, limit=None, graphiql=None)` as plain
+  endpoints — so a `vuka.api` prefix's bearer tokens and CORS, `auth=`
+  gates and `limit=` rate limits are the engine's, as for any endpoint.
+  Resolver parameters follow the endpoints' rule (provided types and
+  `vuka.Context` injected, `strawberry.Info` passed through, the rest
+  GraphQL arguments), sync and `async def` both run, GraphiQL serves in
+  development only unless `graphiql=True`, and a resolver's
+  `vuka.UserError` travels as a clean GraphQL error while other
+  exceptions answer `"internal error"` outside development.
+  Subscriptions are not in this version.
+
 ### Fixed
 
 - `python app.py build` builds the app's islands: an app with an

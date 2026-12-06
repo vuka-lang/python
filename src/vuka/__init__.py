@@ -190,6 +190,11 @@ def __getattr__(name: str) -> Any:
         from ._fields import Prop
 
         Prop.__class_getitem__(None)
+    if name == "graphql":
+        # GraphQL (vuka.graphql): naming it loads strawberry, and loads nothing otherwise
+        import importlib
+
+        return importlib.import_module(".graphql", __name__)
     if name in ("db", "Db", "AsyncDb"):
         # the database (vuka.db): naming its types declares it, and loads nothing otherwise
         import importlib

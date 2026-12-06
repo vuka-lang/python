@@ -41,6 +41,7 @@ The marks a page's Markdown may hold, each on its own line:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -340,6 +341,8 @@ def test_app_builds(app: App, tmp_path: Path):
     compiler = _compiler()
     if compiler is None:
         pytest.skip("the vuka compiler isn't installed (VUKA_BIN, PATH or the Go bin dirs)")
+    if any("vuka.graphql" in s.code for s in app.files.values()) and importlib.util.find_spec("strawberry") is None:
+        pytest.skip("the app's samples use vuka.graphql, and strawberry-graphql isn't installed (vuka[graphql])")
     folder = tmp_path / "app"
     folder.mkdir()
     _write(app, folder)
