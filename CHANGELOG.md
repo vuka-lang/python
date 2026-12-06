@@ -7,6 +7,14 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+### Fixed
+
+- The `vuka` command works as a drop-in gopls: it hands the bundled binary
+  the name it was invoked under as argv[0], where it passed the binary's
+  own path. A link named `gopls` to it (what an editor's Go extension runs
+  through `go.alternateTools`) printed vuka's usage and exited 2; the
+  binary is gopls under that name, the go shim under `go`.
+
 ## [0.2.2] - 2026-12-06
 
 ### Added
