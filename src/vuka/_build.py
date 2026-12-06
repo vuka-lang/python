@@ -10,13 +10,17 @@ stylesheet, minified, into ``.vuka/build/`` beside the script:
     relative to the build folder);
 ``app.css``
     the built stylesheet, when the app has one;
+``islands/``
+    the built islands (``vuka islands``, minified), when the app has an
+    ``islands/`` folder beside ``pages/``;
 ``build.json``
     the build's hash, the hash of each input, the SDK and compiler
     versions, and each markup's IR keyed by the markup's digest.
 
 Outside development, ``vuka.run()`` hashes the same inputs and, when they
-match, takes every IR from ``build.json`` and links ``app.css`` instead of
-running the compiler or Tailwind: the compiler is not needed at runtime.
+match, takes every IR from ``build.json``, links ``app.css`` and serves the
+built ``islands/`` instead of running the compiler, Tailwind or the islands
+build: the compiler is not needed at runtime.
 The pages' Python still runs as it always does, and every startup check
 (events, fields, layouts, guards, providers) runs against the artifact's
 IR. A stale artifact is reported and the app compiles as without one;
@@ -45,6 +49,7 @@ DIR = Path(".vuka") / "build"
 MANIFEST = "manifest.json"
 META = "build.json"
 CSS = "app.css"
+ISLANDS = "islands"
 #: The artifact format this SDK writes and reads.
 FORMAT = 1
 
@@ -226,6 +231,8 @@ class Prebuilt:
         self.folder = folder
         self.ir: dict[str, Any] = meta.get("ir") or {}
         self.css: Path | None = folder / CSS if meta.get("css") else None
+        #: the built islands folder, when the app has islands
+        self.islands: Path | None = folder / ISLANDS if meta.get("islands") else None
 
     def __call__(self, markup: str, filename: str, display: str, **kw: Any) -> Any:
         return self._lookup(ir_key(markup, kind=_kind(kw)), display)
@@ -247,7 +254,7 @@ class Prebuilt:
 
 def build(app_dir: Path, pages_dir: Path, name: str, vuka_bin: str) -> Path:
     """Compile the app and write the artifact; its folder."""
-    from . import _css
+    from . import _css, _islands
     from ._app import load_app
     from ._ir import CliCompiler
 
@@ -262,8 +269,17 @@ def build(app_dir: Path, pages_dir: Path, name: str, vuka_bin: str) -> Path:
         if css is not None:
             css.output = tmp / CSS
             css.build()
-        rec = Recorder(CliCompiler(vuka_bin))
-        app = load_app(pages_dir, rec, name, css=CSS if css is not None else None)
+        islands = _islands.Islands.of(pages_dir, app_dir, vuka_bin, output=tmp / ISLANDS)
+        if islands is not None:
+            islands.build()
+        rec = Recorder(CliCompiler(vuka_bin, islands=islands.source if islands is not None else None))
+        app = load_app(
+            pages_dir,
+            rec,
+            name,
+            css=CSS if css is not None else None,
+            islands={"dir": ISLANDS} if islands is not None else None,
+        )
         if compute(app_dir, pages_dir).value != before.value:
             raise VukaError("the app's files changed while it built; build again")
         meta = {
@@ -273,6 +289,7 @@ def build(app_dir: Path, pages_dir: Path, name: str, vuka_bin: str) -> Path:
             "compiler": before.compiler,
             "compiler_version": _compiler_version(vuka_bin),
             "css": css is not None,
+            "islands": islands is not None,
             "inputs": before.files,
             "ir": rec.ir,
         }
@@ -344,6 +361,8 @@ def prebuilt(app_dir: Path, pages_dir: Path) -> Prebuilt | None:
         return _stale(m, f"{where} is stale: {_changes(meta, now)}")
     if meta.get("css") and not (folder / CSS).is_file():
         return _stale(m, f"{where}: {CSS} is missing")
+    if meta.get("islands") and not (folder / ISLANDS / "manifest.json").is_file():
+        return _stale(m, f"{where}: {ISLANDS}/ is missing")
     return Prebuilt(folder, meta)
 
 

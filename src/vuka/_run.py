@@ -289,9 +289,12 @@ def run(
         raise SystemExit(1) from None
     console = Console(dev=dev)
     islands = None
+    islands_manifest: dict[str, str] | None = None
     if prebuilt is not None:
         compiler: Any = prebuilt
         css = None
+        if prebuilt.islands is not None:
+            islands_manifest = {"dir": str(prebuilt.islands)}
     else:
         vuka_bin = _binary_or_exit(VUKA_ENV, "vuka")
         islands = _islands.Islands.of(pages_dir, base, vuka_bin, dev=dev)
@@ -327,7 +330,7 @@ def run(
                 counted,
                 name,
                 css=sheet,
-                islands=islands.manifest() if islands is not None else None,
+                islands=islands.manifest() if islands is not None else islands_manifest,
                 project=base,
             )
     except Exception as e:

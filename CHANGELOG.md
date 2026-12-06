@@ -5,6 +5,17 @@ All notable changes to the `vuka` Python package. The format follows
 uses [semantic versioning](https://semver.org/) with 0.x releases: a minor
 release may change the API while the SDK is in beta.
 
+## [Unreleased]
+
+### Fixed
+
+- `python app.py build` builds the app's islands: an app with an
+  `islands/` folder no longer fails on its pages' `<ui.Island>` tags
+  (E0388, no islands directory). The islands are built minified into
+  `.vuka/build/islands/` and checked against the pages as in development,
+  and the app served from the artifact serves them without the compiler;
+  a missing `islands/` makes the artifact stale (vuka-lang/python#67).
+
 ## [0.2.1] - 2026-12-06
 
 ### Changed

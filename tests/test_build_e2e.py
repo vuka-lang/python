@@ -128,3 +128,35 @@ def test_shop_layouts_and_guards_served_from_its_build(tmp_path, procs):
     assert status == 200 and '<p class="account">account 7</p>' in page, page
     log("shop from the artifact: layouts, a live event and guards")
     _stop(p)
+
+
+def test_islands_built_and_served_from_its_build(tmp_path, procs):
+    from test_islands_e2e import EXAMPLE as ISLANDS_EXAMPLE
+    from test_islands_e2e import chunks
+    from test_islands_e2e import fetch as fetch_headers
+
+    root = _copy(ISLANDS_EXAMPLE, tmp_path)
+    folder = _build(root)
+    assert json.loads((folder / "build.json").read_text())["islands"]
+    assert json.loads((folder / "manifest.json").read_text())["islands"] == {"dir": "islands"}
+    assert (folder / "islands" / "manifest.json").is_file()
+
+    p = _serve(root, procs, r"vuka: serving islands on (http://\S+) \(1 page\)")
+    assert not any("building islands" in line for line in p.lines), p.lines
+    url = chunks(p.base)["Counter"][0]
+    status, headers, js = fetch_headers(p.base + url)
+    assert status == 200 and "immutable" in headers["Cache-Control"] and "\n  " not in js, js[:200]
+    log("island chunk served from the artifact:", url)
+    _stop(p)
+
+    # the built islands removed: the artifact is stale
+    shutil.rmtree(folder / "islands")
+    r = subprocess.run(
+        [sys.executable, "app.py"],
+        cwd=root,
+        env=_env(VUKA_BUILD="required"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r.returncode == 1 and "islands/ is missing" in r.stderr, r.stderr
