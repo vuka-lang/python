@@ -126,8 +126,8 @@ GO_PACKAGES = {
 
 #: Each binary's pinned release (scripts/gopins/go.mod); the two may differ.
 GO_RELEASE = {
-    "vuka-engine": "v2.28.2",
-    "vuka": "v2.28.2",
+    "vuka-engine": "v2.28.3",
+    "vuka": "v2.28.3",
 }
 
 
