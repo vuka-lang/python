@@ -223,6 +223,8 @@ class DevLoop:
         providers = _di.registry.snapshot()
         crons = _crons.registry.snapshot()
         jobs = _jobs.registry.snapshot()
+        gql = sys.modules.get("vuka.graphql")  # loaded only by an app using it
+        graphql = gql.snapshot() if gql is not None else None
         try:
             if p.kind in ("pages", "islands") and app is not None:
                 # an islands build: every page compiles again against them
@@ -246,6 +248,8 @@ class DevLoop:
             _di.registry.restore(providers)
             _crons.registry.restore(crons)
             _jobs.registry.restore(jobs)
+            if gql is not None and graphql is not None:
+                gql.restore(graphql)
             self.console.error(describe(e))
             return r
         r.app = new
@@ -279,6 +283,9 @@ class DevLoop:
         _jobs.registry.forget(saved)  # and their jobs
         _api.forget(saved)  # and their API prefixes
         _raw.forget(saved)  # and their raw prefixes
+        gql = sys.modules.get("vuka.graphql")
+        if gql is not None:
+            gql.forget(saved)  # and their resolvers and mounts
         try:
             return load_app(
                 self.pages_dir,

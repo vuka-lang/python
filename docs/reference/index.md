@@ -84,6 +84,19 @@ data)`, `on_change(changed)`, `presence_diff(topic, joins, leaves)` and
 | `vuka.tokens.revoke(token)`, `vuka.tokens.revoke_user(user_id)` | ends one token, or every token and session of a user ([Tokens](/guide/apis#tokens)) |
 | `vuka.tokens.Token` | `token`, `expires`, `expires_in` ([Tokens](/guide/apis#tokens)) |
 
+## GraphQL: `vuka.graphql`
+
+Needs the `graphql` extra (`pip install 'vuka[graphql]'`); the core has
+no dependency on it.
+
+| name | what it is |
+|---|---|
+| `@vuka.graphql.query(name=None, description=None)` | a module function as a field of the app schema's Query type ([The schema](/guide/graphql#the-schema)) |
+| `@vuka.graphql.mutation(name=None, description=None)` | the same, on the Mutation type ([The schema](/guide/graphql#the-schema)) |
+| `vuka.graphql.mount(path="/graphql", *, schema=None, auth=None, limit=None, graphiql=None)` | serves the schema: POST executes, GET is GraphiQL in development ([Mounting](/guide/graphql#mounting-auth-rate-limits-tokens-and-cors)) |
+| `vuka.graphql.type`, `input`, `interface`, `enum`, `field`, `ID` | Strawberry's schema decorators, re-exported ([The schema](/guide/graphql#the-schema)) |
+| `vuka.graphql.GraphQLContext` | a resolver's `info.context`: `ctx`, `user`, `request` ([Arguments](/guide/graphql#where-a-resolver-s-arguments-come-from)) |
+
 ## Visitors, users and guards
 
 | name | what it is |
