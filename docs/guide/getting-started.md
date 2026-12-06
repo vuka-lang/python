@@ -49,8 +49,8 @@ hand, which helps when debugging a deployment.
   binaries with Go (1.25 or newer):
 
   ```console
-  $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.0
-  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.1
+  $ go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.2
+  $ go install github.com/vuka-lang/vuka/cmd/vuka/v2@v2.28.2
   ```
 
 The package looks for each binary in this order: the `VUKA_ENGINE_BIN` /

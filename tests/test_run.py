@@ -123,7 +123,7 @@ def test_run_without_binaries_exits_1(tmp_path):
     assert "point VUKA_ENGINE_BIN at the binary" in r.stderr
     # an sdist install has no binaries: the message names the wheels and the go install fallback
     assert "Install a platform wheel (macOS arm64" in r.stderr
-    assert "go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.0" in r.stderr
+    assert "go install github.com/vuka-lang/web/v2/cmd/vuka-engine@v2.28.2" in r.stderr
     assert "Traceback" not in r.stderr
 
 

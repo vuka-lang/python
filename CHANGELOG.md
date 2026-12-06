@@ -7,6 +7,8 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
 ### Added
 
 - GraphQL (`vuka.graphql`, the `graphql` extra — `pip install
@@ -36,6 +38,12 @@ release may change the API while the SDK is in beta.
   page's queries in the same transaction, so the reply renders the new
   rows. Gates and rate limits run before the write as before any event;
   every write is prepared at startup, a wrong column named with its line.
+
+### Changed
+
+- The bundled engine and compiler move to the vuka v2.28.2 set
+  (`vuka-engine` and `vuka` both at v2.28.2), which carries engine-run
+  writes and the toolchain's fixes.
 
 ### Fixed
 
@@ -266,7 +274,8 @@ The first release on PyPI.
   platform), the SDK finds `go install`ed binaries on `PATH` or in the Go bin
   directories, and says how to get them when it finds none.
 
-[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/vuka-lang/python/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vuka-lang/python/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vuka-lang/python/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vuka-lang/python/releases/tag/v0.1.0
