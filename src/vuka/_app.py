@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,14 @@ from ._live import ComponentSpec
 
 #: The manifest version this SDK writes (host protocol v0).
 MANIFEST_VERSION = 0
+
+
+def _graphql_hook(name: str, *args: Any) -> None:
+    """``vuka.graphql``'s registries, touched only when the app imported it
+    (the SDK itself never loads strawberry)."""
+    gql = sys.modules.get("vuka.graphql")
+    if gql is not None:
+        getattr(gql, name)(*args)
 
 #: compile(markup, filename, display) -> IR tree; a layout's with layout=True,
 #: a page's with signals=[names] when it declares vuka.State fields
@@ -153,6 +162,7 @@ def load_app(
             _raw.forget([gone.module.__name__])
             _crons.registry.forget([gone.module.__name__])
             _jobs.registry.forget([gone.module.__name__])
+            _graphql_hook("forget", [gone.module.__name__])
     templates = _templates.load_templates(
         _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
     )
@@ -177,6 +187,7 @@ def load_app(
                 _raw.forget([kept[f.resolve()].module.__name__])
                 _crons.registry.forget([kept[f.resolve()].module.__name__])
                 _jobs.registry.forget([kept[f.resolve()].module.__name__])
+                _graphql_hook("forget", [kept[f.resolve()].module.__name__])
             page = _pages.load(f, pages_dir)
         spec = page.spec
         if spec.name in components:
@@ -237,6 +248,7 @@ def load_app(
 
         _db_auto(project)  # a [db] table in vuka.toml declares the database (vuka.db)
     _reads.declare([p.spec for p in pages])  # a page's queries (vuka.query) read the database
+    _graphql_hook("finalize")  # mounted schemas built with every resolver imported
     graph = _di.Graph.build(components)
     _context.plan(graph, processors)
     crons = _crons.registry.snapshot()

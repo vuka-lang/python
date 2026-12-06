@@ -47,6 +47,11 @@ serving.
   Content-Disposition, Content-Language, Content-Type, ETag, Expires,
   Last-Modified, Location, Retry-After and Vary.
 - **A GET endpoint can't take a page's route.**
+- **No GraphQL subscriptions.** A `vuka.graphql` mount executes queries
+  and mutations; data pushed to clients stays on live pages'
+  [broadcasts](/guide/pages#broadcasts) and
+  [`vuka.sse`](/guide/apis#streamed-responses) for now
+  ([GraphQL](/guide/graphql#not-yet-subscriptions)).
 
 ## What lives in one engine's memory
 
