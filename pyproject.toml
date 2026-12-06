@@ -40,8 +40,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "websockets>=13", "aiosqlite>=0.20"]
+test = ["pytest>=8", "websockets>=13", "aiosqlite>=0.20", "strawberry-graphql>=0.236"]
 testing = ["websockets>=13"]
+# GraphQL (vuka.graphql); the core stays dependency-free
+graphql = ["strawberry-graphql>=0.236"]
 # database drivers (vuka.db); the core stays dependency-free, SQLite's sync side is the stdlib's
 postgres = ["psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
 mysql = ["PyMySQL>=1.1", "aiomysql>=0.2"]
