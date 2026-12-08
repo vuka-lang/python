@@ -82,8 +82,15 @@ for line in open(sys.argv[1]):
         rows.setdefault((r["row"], k), {}).setdefault(r["target"], []).append(v)
 print(f"{'row':<18}{'metric':<12}{'full vuka':>14}{'python':>14}{'python/full':>13}")
 for (row, k), t in rows.items():
-    if k in ("sessions",):
+    if k in ("sessions", "load1"):
         continue
     f, p = st.median(t["full"]), st.median(t["python"])
     print(f"{row:<18}{k:<12}{f:>14.1f}{p:>14.1f}{(p / f if f else float('nan')):>12.2f}x")
+PY
+
+python3 - "$results" <<'PY'
+import json, sys, statistics as st
+loads = [r["m"]["load1"] for r in map(json.loads, open(sys.argv[1])) if "load1" in r["m"]]
+print(f"\nload average (1 min) while measuring: median {st.median(loads):.1f}, max {max(loads):.1f}; "
+      "timings taken under load are not valid: rerun on a quiet machine")
 PY

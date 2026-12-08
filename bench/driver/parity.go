@@ -31,6 +31,7 @@ import (
 //	table join      the page's HTML bytes, the join's render bytes and time
 //	memory counter  resident bytes a joined counter page adds, over every process of -pid's tree
 //	memory table    the same for the 1000-row page
+//	memory shared   the same for a page whose nav and props are the same on every page
 //	fanout m=100    a broadcast to 100 pages: first and last page
 func cmdParity(args []string) error {
 	fs := flag.NewFlagSet("parity", flag.ExitOnError)
@@ -51,6 +52,7 @@ func cmdParity(args []string) error {
 	order := 0
 	emit := func(row string, m map[string]float64) {
 		order++
+		m["load1"] = load1() // timings taken under load aren't valid: every row records it
 		b, _ := json.Marshal(Row{Target: o.name, Run: o.run, Row: row, Order: order, M: m})
 		fmt.Println(string(b))
 		fmt.Fprintf(os.Stderr, "  %-12s %-20s %s\n", o.name, row, fmtM(m))
@@ -88,7 +90,7 @@ func cmdParity(args []string) error {
 	emit("table join", map[string]float64{"html_bytes": float64(pg.htmlBytes), "join_bytes": float64(pg.joinBytes), "join_ms": ms(pg.joinTime)})
 
 	if *pid != 0 {
-		for _, c := range []struct{ row, path string }{{"memory counter", "/"}, {"memory table", "/table"}} {
+		for _, c := range []struct{ row, path string }{{"memory counter", "/"}, {"memory table", "/table"}, {"memory shared", "/shared"}} {
 			m, err := memoryRow(ctx, o, *pid, *sessions, c.path)
 			if err != nil {
 				return fmt.Errorf("%s: %w", c.row, err)
@@ -302,4 +304,22 @@ func memoryRow(ctx context.Context, o opts, pid, n int, path string) (map[string
 		return nil, err
 	}
 	return map[string]float64{"b_session": float64(after-before) / float64(n), "sessions": float64(n)}, nil
+}
+
+// load1 is the machine's one-minute load average: sysctl's "{ 1.2 1.1 1.0 }".
+func load1() float64 {
+	out, err := exec.Command("sysctl", "-n", "vm.loadavg").Output()
+	if err != nil {
+		b, err := os.ReadFile("/proc/loadavg")
+		if err != nil {
+			return -1
+		}
+		out = b
+	}
+	f := strings.Fields(strings.Trim(string(out), "{} \n"))
+	if len(f) == 0 {
+		return -1
+	}
+	v, _ := strconv.ParseFloat(f[0], 64)
+	return v
 }

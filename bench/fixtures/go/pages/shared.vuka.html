@@ -1,0 +1,46 @@
+<script lang="go">
+package pages
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/vuka-lang/ui/v2"
+)
+
+type navItem struct{ Label, Href string }
+
+var (
+	sharedNav   = func() []navItem {
+		out := make([]navItem, 40)
+		for i := range out {
+			out[i] = navItem{fmt.Sprintf("Section %d", i), fmt.Sprintf("/section/%d", i)}
+		}
+		return out
+	}()
+	sharedTheme = "light"
+)
+
+// Shared is the Python fixture's Shared: a nav and props every page holds
+// the same, here one Go value the fields point at.
+type Shared struct {
+	ui.Live
+	nav   []navItem
+	theme string
+}
+
+@ui.Mount
+func (p *Shared) mount(ctx context.Context) error {
+	p.nav, p.theme = sharedNav, sharedTheme
+	return nil
+}
+</script>
+
+<main>
+  <nav>
+    for _, n := range nav {
+      <a href={n.Href}>{n.Label}</a>
+    }
+  </nav>
+  <p class="theme">{theme}</p>
+</main>

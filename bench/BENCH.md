@@ -345,6 +345,7 @@ $ VUKA_ENGINE_BIN=… VUKA_BIN=… ./parity.sh          # RUNS=5, medians and ra
 | `table cell` | one cell changing |
 | `table join` | the page's HTML bytes, the join's render bytes and time |
 | `memory counter`, `memory table` | resident bytes a joined page adds (100 pages), over the server's whole process tree: the engine and, for Python, the worker |
+| `memory shared` | the same for a page whose nav (40 links) and props are the same on every page: full vuka's fields point at one Go value, Python's state is JSON the engine holds per session |
 | `fanout m=100` | a broadcast to 100 pages: first and last page |
 
 Baseline before the instance cache and change tracking (2026-12-08, vuka
@@ -378,3 +379,13 @@ fan-out (every page gets its own `info` call). Patch bytes are equal to
 within a few bytes (the Python page patches fewer: the fixtures' markup
 differs in the handler attributes) and the join is smaller. Not covered
 yet: the shared-nav-and-props memory scenario.
+
+Every row records the machine's one-minute load average (`load1`) and the
+run prints its median and maximum: timings taken under load are not valid,
+so a baseline is rerun on a quiet machine before it is quoted.
+
+The shared-nav-and-props scenario, one run at load average 28 (so only the
+byte counts mean anything; they are not timings): a page holds 491 bytes in
+full vuka, whose fields share one value, and 38,175 in Python, 78 times,
+because the engine holds each session's JSON copy of the nav and props. The
+engine-side interning of identical state (W5) is what closes it.
