@@ -1,0 +1,25 @@
+<script lang="python">
+import vuka
+
+NAV = [{"label": f"Section {i}", "href": f"/section/{i}"} for i in range(40)]
+PROPS = {"theme": "light", "locale": "en", "limits": list(range(50))}
+
+
+@vuka.live()
+class Shared(vuka.Live):
+    nav: list = []
+    props: dict = {}
+
+    def mount(self):
+        self.nav = NAV
+        self.props = PROPS
+</script>
+
+<main>
+  <nav>
+    for _, n := range nav {
+      <a href={n.href}>{n.label}</a>
+    }
+  </nav>
+  <p class="theme">{props.theme}</p>
+</main>
