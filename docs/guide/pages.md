@@ -506,7 +506,8 @@ visitor typed in a `vuka.Html` field unless your code sanitized it.
 ## Calling Python from markup
 
 Markup shows state, and sometimes needs a value state doesn't hold: a
-price formatted for a currency, a label for a status. It calls Python where it renders, in any expression — a hole, an
+price formatted for a currency, a label for a status, a link computed from
+the page. It calls Python where it renders, in any expression — a hole, an
 `if`, an attribute, a loop's body.
 
 <!-- docs:app calls -->
@@ -530,10 +531,17 @@ import money
 @vuka.live("/", imports=[money])
 class Order(vuka.Live):
     fee: int = 150000
+    status: str = "open"
+
+    @vuka.computed
+    def label(self, upper: bool = False) -> str:
+        text = "Order is " + self.status
+        return text.upper() if upper else text
 </script>
 
 <main>
   <p>{money.fmt(fee, money.DEFAULT)}</p>
+  <h1>{label(true)}</h1>
 </main>
 ```
 
@@ -543,6 +551,11 @@ class Order(vuka.Live):
   constant and variable of a listed module is callable as `module.name(…)`;
   a name starting with `_` never is, and a module no page lists is never
   reachable from markup.
+- **`@vuka.computed`** marks a method of the page that markup calls:
+  `{label(true)}`. It is no event — the browser can't name it — and it runs
+  on an instance built from the page's state, so what it assigns is
+  dropped. It may take provided services and `vuka.Context`, and be an
+  `async def`.
 - **Data in, data out.** Arguments are the page's values as JSON, coerced
   to the function's annotations when it has them. A result is data: JSON
   values, dataclasses, dates, decimals, enums, sets. A constant or a

@@ -1,5 +1,6 @@
 """Calls from markup end to end (vuka-lang/ui#203, web#266): a page's markup
-calls the modules its ``imports=`` lists, through the real engine and compiler."""
+calls the modules its ``imports=`` lists and its ``@vuka.computed`` methods,
+through the real engine and compiler."""
 
 import pytest
 
@@ -71,6 +72,14 @@ class Index(vuka.Live):
     fee: int = 150000
     n: int = 3
 
+    @vuka.computed
+    def total(self, extra: int = 0) -> int:
+        return self.fee + extra
+
+    @vuka.computed
+    async def doubled(self) -> int:
+        return self.n * 2
+
     def more(self):
         self.fee += 100
 </script>
@@ -81,6 +90,7 @@ class Index(vuka.Live):
   <p class="pair">{money.pair().b} {money.table().usd}</p>
   <p class="async">{money.slow(n)}</p>
   <p class="date">{money.stamp()}</p>
+  <p class="own">{total()} {total(5)} {doubled()}</p>
   if money.rate(n).n > 2 {
     <p class="cond">big</p>
   }
@@ -95,7 +105,7 @@ def write(tmp_path, page=PAGE):
     (tmp_path / "money.py").write_text(MONEY.replace("import dataclasses", "import dataclasses\nimport vuka"))
 
 
-def test_markup_calls_modules(tmp_path):
+def test_markup_calls_modules_and_computed_methods(tmp_path):
     write(tmp_path)
     with vuka.testing.start(tmp_path, name="calls") as app:
         page = app.get("/")
@@ -105,10 +115,12 @@ def test_markup_calls_modules(tmp_path):
         assert page.find("p.pair").text == "two 2500"
         assert page.find("p.async").text == "4"
         assert page.find("p.date").text == "2026-12-08"
+        assert page.find("p.own").text == "150000 150005 6"
         assert page.find("p.cond").text == "big"
         with app.join("/") as live:
             live.click("more")
             assert live.find("p.fmt").text == "TZS 1,501.00"
+            assert live.find("p.own").text == "150100 150105 6"
 
 
 def test_a_call_that_fails_fails_the_render(tmp_path, capfd):

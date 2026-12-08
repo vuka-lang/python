@@ -92,7 +92,7 @@ from ._identity import (
     users,
 )
 from ._limit import Limit
-from ._live import Live, component, live, loads
+from ._live import Live, component, computed, live, loads
 from ._onerror import ErrorContext, on_error
 from ._raw import BodyError, RawRequest, RawResponse, raw
 from ._reads import From, query
@@ -156,6 +156,7 @@ __all__ = [
     "jobs",
     "live",
     "loads",
+    "computed",
     "component",
     "login_failed",
     "login_wait",

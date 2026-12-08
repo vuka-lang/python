@@ -210,6 +210,8 @@ def load_app(
                 kw["signals"] = sorted(spec.signals)
             if spec.imports:
                 kw["imports"] = dict(spec.imports)
+            if spec.computed:
+                kw["methods"] = sorted(spec.computed)
             if by_context:
                 kw.update(context=context, state=list(spec.fields))
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)

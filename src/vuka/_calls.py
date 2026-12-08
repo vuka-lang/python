@@ -6,12 +6,17 @@ A page's markup calls what the page declares callable, in any expression::
     class Order(vuka.Live):
         fee: int = 0
 
-    <p>{money.format(fee, "TZS")} {workflow.label(state).upper()}</p>
+        @vuka.computed
+        def crumbs(self) -> list: ...
+
+    <p>{money.format(fee, "TZS")} {workflow.label(state).upper()} {crumbs()}</p>
 
 ``imports=`` lists the modules the markup may call — the Python
 counterpart of a Go page's imports-only ``<script lang="go">`` — and every
 public function, class, constant and variable of one is callable by its
-name. Arguments and results are data: what JSON holds, plus dataclasses, dates and the like,
+name. A ``@vuka.computed`` method is a value-returning method of the page
+itself, called on an instance built from the page's state. Arguments and
+results are data: what JSON holds, plus dataclasses, dates and the like,
 written as JSON. A constant or a variable is a call of no arguments; the
 steps after a call are a method called on its result or an attribute (or a
 key, for a dict) read from it. The calls run when the page renders, so a

@@ -24,7 +24,7 @@ from ._pages import display_path
 
 class CliCompiler:
     """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``,
-    a page's signals with ``-signals a,b``, the modules it may call with ``-imports name=path,…``,  a build's islands with ``-islands dir``).
+    a page's signals with ``-signals a,b``, the modules it may call with ``-imports name=path,…``, its computed methods with ``-methods a,b``, a build's islands with ``-islands dir``).
     :meth:`texts` compiles title and crumb templates (``vuka ir -text``),
     :meth:`head` the document's head (``vuka ir -head``).
 
@@ -53,6 +53,7 @@ class CliCompiler:
         templates: Path | None = None,
         signals: list[str] | None = None,
         imports: dict[str, str] | None = None,
+        methods: list[str] | None = None,
         live: list[dict[str, Any]] | None = None,
         component: Path | None = None,
         context: str | None = None,
@@ -69,6 +70,8 @@ class CliCompiler:
             flags += ["-signals", ",".join(signals)]
         if imports:
             flags += ["-imports", ",".join(f"{n}={p}" for n, p in imports.items())]
+        if methods:
+            flags += ["-methods", ",".join(methods)]
         if context is not None:
             flags += ["-context", context]
             if state is not None and not layout:
@@ -121,7 +124,7 @@ class CliCompiler:
             if "unknown command" in out.lower():
                 out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
             else:
-                for flag in ("-layout", "-head", "-text", "-components", "-context", "-signals", "-islands", "-imports", "-live"):
+                for flag in ("-layout", "-head", "-text", "-components", "-context", "-signals", "-islands", "-imports", "-methods", "-live"):
                     if flag in args and f"flag provided but not defined: {flag}" in out:
                         out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes {flag}?)"
             if "-text" in args:
