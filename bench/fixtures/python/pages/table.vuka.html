@@ -1,0 +1,28 @@
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Table(vuka.Live):
+    title: int = 0
+    cells: list = []
+
+    def mount(self):
+        self.cells = [{"i": i, "v": 0} for i in range(1000)]
+
+    def retitle(self):
+        self.title += 1
+
+    def bump(self, i: int):
+        self.cells[i]["v"] += 1
+</script>
+
+<div><h1 onClick={retitle}>Table {title}</h1><table>
+  for _, c := range cells {
+    <tr key={c.i}>
+      <td>row {c.i}</td>
+      <td class="n">{c.v}</td>
+      <td><button onClick={bump(c.i)}>+</button></td>
+    </tr>
+  }
+</table></div>

@@ -1,0 +1,52 @@
+<script lang="go">
+package pages
+
+import (
+	"context"
+	"slices"
+
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/ui/v2/uigen"
+)
+
+// Table is the Python fixture's Table: a title and 1000 cells. Its rows are
+// guarded on the cells' version, as the compiler writes a loop reading only
+// tracked state, so a title click keeps their frame (embed/parity_bench_test.go's
+// full-guarded case).
+type Table struct {
+	ui.Live
+	title uigen.Assign[int]
+	cells uigen.Assign[[]int]
+}
+
+@ui.Mount
+func (p *Table) mount(ctx context.Context) error {
+	p.cells.Set(make([]int, 1000))
+	return nil
+}
+
+func (p *Table) Retitle() { p.title.Set(p.title.Get() + 1) }
+
+func (p *Table) Bump(i int) {
+	c := slices.Clone(p.cells.Get())
+	c[i]++
+	p.cells.Set(c)
+}
+
+func (p *Table) rows() []ui.Node {
+	var out []ui.Node
+	for i, v := range p.cells.Get() {
+		out = append(out, ui.HTML(`
+<tr key={i}>
+  <td>row {i}</td>
+  <td class="n">{v}</td>
+  <td><button onClick={ui.JS.Push(p.Bump, i)}>+</button></td>
+</tr>`, i, v, ui.JS.Push(p.Bump, i)))
+	}
+	return out
+}
+
+func (p *Table) Rows() any { return ui.Guard(0x70617269747973, p.rows, p.cells.Version()) }
+</script>
+
+<div><h1 onClick={Retitle}>Table {title.Get()}</h1><table>{Rows()}</table></div>

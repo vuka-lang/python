@@ -325,3 +325,56 @@ RUNS=1 DRIVER_ARGS="-http-for 2s -event-for 3s -event-warmup 1s -fanout-publishe
 The Go modules under `bench/` (`fixtures/go`, `driver`) are their own; update
 them with `GOWORK=off GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off go get
 github.com/vuka-lang/web/v2@main`.
+
+## Parity with full vuka (`parity.sh`)
+
+The twin of vuka's `embed/parity_bench_test.go`: the same cases, played
+through the real engine and socket by one client at a time, against a Go
+fixture (full vuka, the table's rows guarded on the cells' version as the
+compiler writes a loop reading only tracked state) and against Python. The
+bar is every row within 10% of full vuka (ratio at most 1.10).
+
+```console
+$ VUKA_ENGINE_BIN=… VUKA_BIN=… ./parity.sh          # RUNS=5, medians and ratios
+```
+
+| row | what it is |
+|---|---|
+| `counter click` | click → reply, p50/p95, and the reply's bytes |
+| `table title` | the 1000-row table's title changing (the guarded case) |
+| `table cell` | one cell changing |
+| `table join` | the page's HTML bytes, the join's render bytes and time |
+| `memory counter`, `memory table` | resident bytes a joined page adds (100 pages), over the server's whole process tree: the engine and, for Python, the worker |
+| `fanout m=100` | a broadcast to 100 pages: first and last page |
+
+Baseline before the instance cache and change tracking (2026-12-08, vuka
+main a1567b99, Python 3.12, medians of 5 runs on an M1 Pro whose load
+average was above 100 from other work, so absolute times are inflated and
+ratios are what to read):
+
+| row | metric | full vuka | Python | Python / full |
+|---|---|---:|---:|---:|
+| counter click | p50 µs | 154.5 | 544.6 | 3.52 |
+| counter click | p95 µs | 455.4 | 2758.3 | 6.06 |
+| counter click | patch bytes | 85 | 73 | 0.86 |
+| table title | p50 µs | 255.0 | 13721.8 | 53.80 |
+| table title | p95 µs | 2044.4 | 50020.4 | 24.47 |
+| table cell | p50 µs | 19255.2 | 13650.5 | 0.71 |
+| table cell | p95 µs | 57084.5 | 45466.2 | 0.80 |
+| table cell | patch bytes | 111 | 99 | 0.89 |
+| table join | HTML bytes | 182041 | 163211 | 0.90 |
+| table join | render bytes | 158043 | 134266 | 0.85 |
+| table join | ms | 14.9 | 13.4 | 0.90 |
+| memory counter | bytes per page | 1311 | 2130 | 1.62 |
+| memory table | bytes per page | 616694 | 805929 | 1.31 |
+| fanout m=100 | to first page p50 ms | 1.5 | 4.8 | 3.22 |
+| fanout m=100 | to last page p50 ms | 3.6 | 10.7 | 3.00 |
+| fanout m=100 | to last page max ms | 19.3 | 30.2 | 1.57 |
+
+Outside the bar today: the counter click (the protocol round trip to the
+worker, 3.5x), the title change (Python renders every row again where full
+vuka keeps the guarded frame, 54x), memory per page and the broadcast
+fan-out (every page gets its own `info` call). Patch bytes are equal to
+within a few bytes (the Python page patches fewer: the fixtures' markup
+differs in the handler attributes) and the join is smaller. Not covered
+yet: the shared-nav-and-props memory scenario.
