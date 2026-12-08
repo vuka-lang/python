@@ -24,7 +24,7 @@ from ._pages import display_path
 
 class CliCompiler:
     """Compiles markup with the vuka CLI (``vuka ir -compact <file>``; a layout with ``-layout``,
-    a page's signals with ``-signals a,b``, a build's islands with ``-islands dir``).
+    a page's signals with ``-signals a,b``, the modules it may call with ``-imports name=path,…``,  a build's islands with ``-islands dir``).
     :meth:`texts` compiles title and crumb templates (``vuka ir -text``),
     :meth:`head` the document's head (``vuka ir -head``).
 
@@ -52,15 +52,23 @@ class CliCompiler:
         components: Path | None = None,
         templates: Path | None = None,
         signals: list[str] | None = None,
+        imports: dict[str, str] | None = None,
+        live: list[dict[str, Any]] | None = None,
+        component: Path | None = None,
         context: str | None = None,
         state: list[str] | None = None,
     ) -> Any:
         if templates is not None:
-            return self._templates(Path(templates), display)
+            return self._templates(Path(templates), display, live)
+        if component is not None:
+            return self._component(Path(component), Path(components), display, live)
         flags = ["-layout"] if layout else []
+        flags += ["-live", json.dumps(live, separators=(",", ":"))] if live else []
         flags += ["-components", str(components)] if components is not None else []
         if signals:
             flags += ["-signals", ",".join(signals)]
+        if imports:
+            flags += ["-imports", ",".join(f"{n}={p}" for n, p in imports.items())]
         if context is not None:
             flags += ["-context", context]
             if state is not None and not layout:
@@ -113,7 +121,7 @@ class CliCompiler:
             if "unknown command" in out.lower():
                 out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka with the `ir` command?)"
             else:
-                for flag in ("-layout", "-head", "-text", "-components", "-context", "-signals", "-islands"):
+                for flag in ("-layout", "-head", "-text", "-components", "-context", "-signals", "-islands", "-imports", "-live"):
                     if flag in args and f"flag provided but not defined: {flag}" in out:
                         out += f"\n(is VUKA_BIN={self.vuka_bin} a vuka whose `ir` takes {flag}?)"
             if "-text" in args:
@@ -124,11 +132,19 @@ class CliCompiler:
         except json.JSONDecodeError as e:
             raise VukaError(f"{display}: vuka ir printed something that isn't IR JSON: {e}") from e
 
-    def _templates(self, dir: Path, display: str) -> Any:
+    def _component(self, path: Path, dir: Path, display: str, live: list[dict[str, Any]] | None) -> Any:
+        """A live component's tree: its own file compiled in place (the header is the
+        compiler's to skip), ``vuka ir -compact -live <json> -components <dir> <file>``."""
+        flags = ["-live", json.dumps(live or [], separators=(",", ":"))]
+        out = self._run([*flags, "-components", str(dir), str(path)], display, lambda s: _relative(s, dir))
+        _rebase_at(out, str(dir), display_path(dir))
+        return out
+
+    def _templates(self, dir: Path, display: str, live: list[dict[str, Any]] | None = None) -> Any:
         """Every template component under ``dir``: ``vuka ir -compact -components <dir>``."""
         try:
             r = subprocess.run(
-                [self.vuka_bin, "ir", "-compact", "-components", str(dir)],
+                [self.vuka_bin, "ir", "-compact", *(["-live", json.dumps(live, separators=(",", ":"))] if live else []), "-components", str(dir)],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -234,6 +250,9 @@ def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield ("signal", x["sig"])
     for a in x.get("args") or []:
         yield from _expr(a, scope)
+    for st in x.get("then") or []:  # the steps over a call's result
+        for a in st.get("args") or [] if isinstance(st, dict) else []:
+            yield from _expr(a, scope)
     if "url" in x and isinstance(x.get("query"), dict):  # a link by route name (vuka._routes)
         for q in x["query"].values():
             yield from _expr(q, scope)

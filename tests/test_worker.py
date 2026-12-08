@@ -196,4 +196,5 @@ def test_ready_declares_the_caps():
         "cache",
         "stream",
         "raw",
+        "call",
     )

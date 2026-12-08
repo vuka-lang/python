@@ -70,6 +70,7 @@ def main() -> int:
         "cache",
         "stream",
         "raw",
+        "call",
     ], caps
     addr = os.environ.get("FAKE_ENGINE_ADDR") or f"127.0.0.1:{9000 + launch}"
     s.sendall(encode_frame({"id": ready["id"], "r": {"addr": addr}}))

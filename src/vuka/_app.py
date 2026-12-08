@@ -166,7 +166,9 @@ def load_app(
     templates = _templates.load_templates(
         _templates.components_dir(pages_dir), compile_ir, previous=previous.templates if previous is not None else None
     )
-    comp_kw = {"components": templates.dir} if templates.decls else {}
+    comp_kw: dict[str, Any] = {"components": templates.dir} if templates.decls or templates.live else {}
+    if templates.live:
+        comp_kw["live"] = templates.live_decls()
     # a kept page calling a component whose declaration changed compiles again
     stale = _templates.affected(previous.templates, templates) if previous is not None else set()
     pages: list[_pages.Page] = []
@@ -206,6 +208,8 @@ def load_app(
             kw = dict(comp_kw)
             if spec.signals:
                 kw["signals"] = sorted(spec.signals)
+            if spec.imports:
+                kw["imports"] = dict(spec.imports)
             if by_context:
                 kw.update(context=context, state=list(spec.fields))
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)
@@ -217,6 +221,12 @@ def load_app(
         components[spec.name] = spec
         routes[spec.route] = page
         pages.append(page)
+    for cname, spec in templates.live.items():
+        file = templates.files[cname]
+        shown = _pages.display_path(file)
+        _ir.check(spec, spec.ir, shown, getattr(spec, "markup", ""), variables)
+        _templates.check(spec, spec.ir, templates, shown, getattr(spec, "markup", ""))
+        components[cname] = spec
 
     layouts = _layouts.load_layouts(
         _layouts.layouts_dir(pages_dir),
@@ -268,6 +278,7 @@ def load_app(
             pages,
             layouts,
             chains,
+            live=[s.manifest() for s in templates.live.values()],
             css=css,
             processors=processors,
             errors=errors,
@@ -307,6 +318,7 @@ def manifest_of(
     crons: dict[str, _crons.CronSpec] | None = None,
     jobs: dict[str, _jobs.JobSpec] | None = None,
     assets: Path | str | None = None,
+    live: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The component manifest: the routes (with their layout chains and
     guards) and each component's IR, state, events and key, and the
@@ -341,7 +353,7 @@ def manifest_of(
         "v": MANIFEST_VERSION,
         "name": name,
         "routes": routes,
-        "components": [p.spec.manifest() for p in pages],
+        "components": [p.spec.manifest() for p in pages] + (live or []),
     }
     if layouts:
         m["layouts"] = [layouts[n].manifest() for n in sorted(layouts)]
