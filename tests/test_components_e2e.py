@@ -222,3 +222,17 @@ def test_pairing_errors_name_file_and_line(tmp_path, py, message):
     write_pair(tmp_path, py)
     with pytest.raises(vuka.VukaError, match=message):
         vuka.testing.start(tmp_path, name="pairs")
+
+
+def test_a_stray_class_file_is_an_error(tmp_path):
+    write_pair(tmp_path)
+    (tmp_path / "components" / "stray.py").write_text("import vuka\n")
+    with pytest.raises(vuka.VukaError, match=r"stray.py:1: no markup beside it"):
+        vuka.testing.start(tmp_path, name="pairs")
+
+
+def test_a_header_and_a_class_beside_it_are_an_error(tmp_path):
+    write_pair(tmp_path)
+    (tmp_path / "components" / "order-row.vuka.html").write_text(COUNTER)
+    with pytest.raises(vuka.VukaError, match=r"order-row.vuka.html:1: .*has its own Python header and .*order_row.py pairs"):
+        vuka.testing.start(tmp_path, name="pairs")

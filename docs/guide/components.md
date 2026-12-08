@@ -144,7 +144,9 @@ class Board(vuka.Live):
   `@vuka.component` class, named as the markup is (`OrderRow`); two classes,
   none, or a class of another name is a startup error naming the file and
   line. A markup file with a header of its own and a file beside it is an
-  error too: one place for the class.
+  error too: one place for the class. A `.py` file in `components/` with no
+  markup beside it is an error naming the file. Under `--dev`, saving the
+  class file reloads the component.
 - **What a component doesn't hold.** `vuka.Url`, `vuka.Bind`, deferred
   fields, uploads, streams, presence and forms belong to pages, and a
   component declaring one is a startup error; pass a page's value down as a

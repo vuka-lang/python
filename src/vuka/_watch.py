@@ -122,7 +122,7 @@ def project_modules(app_dir: Path) -> dict[str, Path]:
     app_dir = app_dir.resolve()
     out: dict[str, Path] = {}
     for name, mod in list(sys.modules.items()):
-        if name == "vuka" or name.startswith(("vuka.", "vuka_pages")):
+        if name == "vuka" or name.startswith(("vuka.", "vuka_pages", "vuka_components")):
             continue
         f = getattr(mod, "__file__", None)
         if not isinstance(f, str) or not f.endswith(".py"):
@@ -149,6 +149,7 @@ def watched(pages_dir: Path, app_dir: Path, extra: Iterable[Path] = ()) -> list[
     errors = [p.resolve() for p in discover(edir)] if edir.is_dir() else []
     cdir = pages_dir.parent / "components"
     components = [p.resolve() for p in discover(cdir)] if cdir.is_dir() else []
+    components += [p.resolve() for p in cdir.rglob("*.py")] if cdir.is_dir() else []  # a class beside its markup
     return (
         pages
         + layouts
@@ -258,9 +259,9 @@ def plan(
         # a layout, an error page or a template component rebuilds as a page
         # does: they compile again with the pages it rebuilds (a component's
         # callers too)
-        return p.name.endswith(SUFFIX) and any(
+        return (p.name.endswith(SUFFIX) and any(
             p.is_relative_to(d) for d in (pages_dir, layouts_dir, errors_dir, components_dir)
-        )
+        )) or (p.name.endswith(".py") and p.is_relative_to(components_dir))
 
     pages = frozenset(p for p in changes.added | changes.removed | changes.modified if is_page(p))
     modules = sorted(p for p in changes.removed | changes.modified if not is_page(p))

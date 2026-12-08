@@ -88,9 +88,18 @@ def load_templates(dir: Path, compile_ir: Any, *, previous: Templates | None = N
         return Templates()
     root = dir.resolve()
     sources = {p.resolve(): p.read_text(encoding="utf-8") for p in files}
+    for py in dir.rglob("*.py"):  # a class beside its markup: an edit or a stray file changes the folder
+        sources[py.resolve()] = py.read_text(encoding="utf-8")
     if previous is not None and previous.dir == root and previous.sources == sources:
         return previous
     out = Templates(dir=root, sources=sources)
+    markups = {_components.sibling(p): p for p in files if _components.sibling(p) is not None}
+    for py in sorted(dir.rglob("*.py")):
+        if py not in markups:
+            raise VukaError(
+                f"{display_path(py)}:1: no markup beside it: a component's class pairs with a {py.stem}.vuka.html "
+                "(hyphens in its name as underscores) in the same folder"
+            )
     for p in files:
         py = _components.sibling(p)
         if py is not None or _components.is_live(sources[p.resolve()]):
@@ -107,7 +116,7 @@ def load_templates(dir: Path, compile_ir: Any, *, previous: Templates | None = N
     decls = compile_ir("", "", display_path(dir), templates=root, **({"live": live} if live else {}))
     if not isinstance(decls, list):
         raise VukaError(f"{display_path(dir)}: vuka ir printed something that isn't a list of components")
-    by_file = {template_name(p): p for p in sources}
+    by_file = {template_name(p): p.resolve() for p in files}
     for spec in out.live.values():
         spec.ir = compile_ir("", out.files[spec.name].name, display_path(out.files[spec.name]), components=root, component=out.files[spec.name], live=live)
     for d in decls:

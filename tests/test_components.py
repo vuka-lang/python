@@ -59,3 +59,43 @@ def test_a_page_keeps_underscore_fields_out_of_its_state():
 
     assert list(P.__vuka__.fields) == ["a"]
     registry.remove(P.__vuka__)
+
+
+PAIR = """\
+import vuka
+
+
+@vuka.component
+class Row(vuka.Live):
+    a: int = 0
+    _n: int = {n}
+"""
+
+
+def test_an_edit_of_the_class_file_reloads_the_component(tmp_path):
+    from vuka import _templates, _watch
+
+    comps = tmp_path / "components"
+    comps.mkdir()
+    (tmp_path / "pages").mkdir()
+    md, py = comps / "row.vuka.html", comps / "row.py"
+    md.write_text("<p>{a}{_n}</p>\n")
+    py.write_text(PAIR.format(n=1))
+
+    def compile_ir(markup, filename, display, **kw):
+        return [] if "templates" in kw else {"s": ["<p></p>"], "d": []}
+
+    first = _templates.load_templates(comps, compile_ir)
+    assert first.live["components.Row"].fields["_n"].default == 1
+    assert _templates.load_templates(comps, compile_ir, previous=first) is first
+    py.write_text(PAIR.format(n=2))
+    second = _templates.load_templates(comps, compile_ir, previous=first)
+    assert second is not first and second.live["components.Row"].fields["_n"].default == 2
+
+    assert py.resolve() in _watch.watched(tmp_path / "pages", tmp_path)
+    ch = _watch.Changes(frozenset(), frozenset(), frozenset({py.resolve()}))
+    p = _watch.plan(ch, pages_dir=tmp_path / "pages", main_file=None)
+    assert p is not None and p.kind == "pages" and py.resolve() in p.pages
+    for spec in list(_components._live.registry):
+        if spec.embedded:
+            _components._live.registry.remove(spec)
