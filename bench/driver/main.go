@@ -49,6 +49,8 @@ func main() {
 		err = cmdHTTP(os.Args[2:]) // http.go
 	case "event":
 		err = cmdEvent(os.Args[2:])
+	case "parity":
+		err = cmdParity(os.Args[2:]) // parity.go
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
