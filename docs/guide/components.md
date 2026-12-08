@@ -137,6 +137,14 @@ class Board(vuka.Live):
   goes with its state. `info` and `subscribe` work as a page's:
   `@vuka.component(subscribe="news:{topic}")` expands over the fields, and a
   broadcast reaches the instances subscribed, each patched alone.
+- **The class beside its markup.** Instead of a header, a component's class
+  may live in a Python file beside the markup: `components/order_row.py`
+  (hyphens as underscores) pairs with `components/order-row.vuka.html`,
+  found by where it sits, with no list to keep. The file declares one
+  `@vuka.component` class, named as the markup is (`OrderRow`); two classes,
+  none, or a class of another name is a startup error naming the file and
+  line. A markup file with a header of its own and a file beside it is an
+  error too: one place for the class.
 - **What a component doesn't hold.** `vuka.Url`, `vuka.Bind`, deferred
   fields, uploads, streams, presence and forms belong to pages, and a
   component declaring one is a startup error; pass a page's value down as a

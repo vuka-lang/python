@@ -60,6 +60,55 @@ def load(path: Path, name: str) -> _live.ComponentSpec:
     return spec
 
 
+def sibling(path: Path) -> Path | None:
+    """The ``x.py`` beside ``x.vuka.html``, when there is one."""
+    py = path.with_name(path.name[: -len(".vuka.html")].replace("-", "_") + ".py")
+    return py if py.is_file() else None
+
+
+def load_pair(py: Path, markup: Path, name: str) -> _live.ComponentSpec:
+    """The class of ``components/x.py``, paired with ``components/x.vuka.html`` by where it sits:
+    one ``@vuka.component`` class, named as the file is (``order-row`` is ``OrderRow``)."""
+    py = py.resolve()
+    display = display_path(py)
+    if is_live(markup.read_text(encoding="utf-8")):
+        raise VukaError(
+            f"{display_path(markup)}:1: {display_path(markup)} has its own Python header and {display} pairs "
+            "with it: a component's class is in the header or in the file beside it, not both"
+        )
+    module = types.ModuleType("vuka_components." + name.replace(".", "_"))
+    module.__file__ = str(py)
+    sys.modules[module.__name__] = module
+    compiled = compile(py.read_text(encoding="utf-8"), str(py), "exec", dont_inherit=True)
+    before = len(_live.registry)
+    token = _live.current_page.set(py)
+    try:
+        exec(compiled, module.__dict__)
+    finally:
+        _live.current_page.reset(token)
+    specs = [s for s in _live.registry[before:] if s.page == py]
+    if any(not s.embedded for s in specs):
+        raise VukaError(f"{display}:{specs[0].source_line or 1}: a component's class is declared @vuka.component, not @vuka.live")
+    if not specs:
+        raise VukaError(f"{display}:1: pairs with {display_path(markup)} and declares no @vuka.component class")
+    if len(specs) > 1:
+        names = ", ".join(s.cls.__name__ for s in specs)
+        raise VukaError(
+            f"{display}:{specs[1].source_line or 1}: {len(specs)} component classes ({names}) pair with "
+            f"{display_path(markup)}: a file has one"
+        )
+    spec = specs[0]
+    want = name.rsplit(".", 1)[-1]
+    if spec.cls.__name__ != want:
+        raise VukaError(
+            f"{display}:{spec.source_line or 1}: the class {spec.cls.__name__} pairs with {display_path(markup)}, "
+            f"which is the component {want}: name the class {want}, or the file for the class"
+        )
+    spec.name = name
+    spec.markup = markup.read_text(encoding="utf-8")  # type: ignore[attr-defined]
+    return spec
+
+
 def param(f: _live.FieldSpec) -> str:
     """A prop's type as the compiler declares it: a literal given a tag is checked against it."""
     if f.kind in ("string", "int", "float", "bool"):

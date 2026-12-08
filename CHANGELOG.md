@@ -26,6 +26,10 @@ release may change the API while the SDK is in beta.
   `mount` runs when an instance appears and `update` when its props change;
   `subscribe=` and `info` work as a page's, so a broadcast reaches the
   instances subscribed and patches each alone. `vuka ir` takes `-live`.
+  The class may sit beside its markup instead of in a header:
+  `components/order_row.py` pairs with `components/order-row.vuka.html` with
+  no list to maintain; a class of another name, or two, is an error with
+  its file and line.
 
 ## [0.2.3] - 2026-12-06
 

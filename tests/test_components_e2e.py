@@ -162,3 +162,63 @@ def test_a_broadcast_reaches_the_instances_subscribed(tmp_path):
             ids = re.findall(r'data-vk-id="(c\d+)" data-vk-key="a"', live.html)
             live.click(f"{ids[0]}:clear")
             assert live.find_all("ul.a li") == []
+
+
+PAIR_PY = """\
+import vuka
+
+
+@vuka.component
+class OrderRow(vuka.Live):
+    total: int = 0
+    _open: bool = False
+
+    def toggle(self):
+        self._open = not self._open
+"""
+
+PAIR_MD = '<div class="r"><b>{total}</b> <button onClick={toggle}>{_open}</button></div>\n'
+
+PAIR_PAGE = """\
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Index(vuka.Live):
+    pass
+</script>
+<main><components.OrderRow total={7} key="a"/></main>
+"""
+
+
+def write_pair(tmp_path, py=PAIR_PY):
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "components").mkdir()
+    (tmp_path / "pages" / "index.vuka.html").write_text(PAIR_PAGE)
+    (tmp_path / "components" / "order-row.vuka.html").write_text(PAIR_MD)
+    (tmp_path / "components" / "order_row.py").write_text(py)
+
+
+def test_a_class_beside_its_markup_is_found(tmp_path):
+    write_pair(tmp_path)
+    with vuka.testing.start(tmp_path, name="pairs") as app:
+        with app.join("/") as live:
+            assert live.find("div.r b").text == "7"
+            cid = re.search(r'data-vk-id="(c\d+)" data-vk-key="a"', live.html).group(1)
+            live.click(f"{cid}:toggle")
+            assert live.find("div.r button").text == "true"
+
+
+@pytest.mark.parametrize(
+    "py, message",
+    [
+        (PAIR_PY.replace("class OrderRow", "class Row"), r"order_row.py:\d+: the class Row pairs with .*order-row.vuka.html, which is the component OrderRow"),
+        (PAIR_PY + "\n\n@vuka.component\nclass Other(vuka.Live):\n    pass\n", r"order_row.py:\d+: 2 component classes \(OrderRow, Other\) pair with"),
+        ("import vuka\n", r"order_row.py:1: pairs with .* and declares no @vuka.component class"),
+    ],
+)
+def test_pairing_errors_name_file_and_line(tmp_path, py, message):
+    write_pair(tmp_path, py)
+    with pytest.raises(vuka.VukaError, match=message):
+        vuka.testing.start(tmp_path, name="pairs")

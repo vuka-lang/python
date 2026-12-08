@@ -92,8 +92,13 @@ def load_templates(dir: Path, compile_ir: Any, *, previous: Templates | None = N
         return previous
     out = Templates(dir=root, sources=sources)
     for p in files:
-        if _components.is_live(sources[p.resolve()]):
-            spec = _components.load(p, template_name(p))
+        py = _components.sibling(p)
+        if py is not None or _components.is_live(sources[p.resolve()]):
+            spec = (
+                _components.load_pair(py, p, template_name(p))
+                if py is not None
+                else _components.load(p, template_name(p))
+            )
             if spec.name in out.live:
                 raise VukaError(f"{display_path(p)}: the component {spec.name} is declared twice")
             out.live[spec.name] = spec
