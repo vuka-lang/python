@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _ir
+from . import _components, _ir
 from ._errors import VukaError, did_you_mean
 from ._live import LIFECYCLE
 from ._pages import SUFFIX, discover, display_path
@@ -41,9 +41,18 @@ class Templates:
     files: dict[str, Path] = field(default_factory=dict)
     #: every component file's source, to tell whether the folder changed
     sources: dict[Path, str] = field(default_factory=dict)
+    #: the live components (a Python header, @vuka.component), by name; their trees are their specs' ir
+    live: dict[str, Any] = field(default_factory=dict)
 
     def manifest(self) -> list[dict[str, Any]]:
         return list(self.decls.values())
+
+    def live_decls(self) -> list[dict[str, Any]]:
+        """``vuka ir -live``'s list: each live component and its props."""
+        return [_components.declaration(s) for s in self.live.values()]
+
+    def known(self) -> set[str]:
+        return set(self.decls) | set(self.live)
 
 
 def components_dir(pages_dir: Path) -> Path:
@@ -81,11 +90,21 @@ def load_templates(dir: Path, compile_ir: Any, *, previous: Templates | None = N
     sources = {p.resolve(): p.read_text(encoding="utf-8") for p in files}
     if previous is not None and previous.dir == root and previous.sources == sources:
         return previous
-    decls = compile_ir("", "", display_path(dir), templates=root)
+    out = Templates(dir=root, sources=sources)
+    for p in files:
+        if _components.is_live(sources[p.resolve()]):
+            spec = _components.load(p, template_name(p))
+            if spec.name in out.live:
+                raise VukaError(f"{display_path(p)}: the component {spec.name} is declared twice")
+            out.live[spec.name] = spec
+            out.files[spec.name] = p.resolve()
+    live = out.live_decls()
+    decls = compile_ir("", "", display_path(dir), templates=root, **({"live": live} if live else {}))
     if not isinstance(decls, list):
         raise VukaError(f"{display_path(dir)}: vuka ir printed something that isn't a list of components")
     by_file = {template_name(p): p for p in sources}
-    out = Templates(dir=root, sources=sources)
+    for spec in out.live.values():
+        spec.ir = compile_ir("", out.files[spec.name].name, display_path(out.files[spec.name]), components=root, component=out.files[spec.name], live=live)
     for d in decls:
         if not isinstance(d, dict) or not isinstance(d.get("name"), str):
             raise VukaError(f"{display_path(dir)}: vuka ir printed a component without a name: {d!r}")
@@ -105,13 +124,16 @@ def calls(tree: Any) -> Iterator[str]:
 def affected(old: Templates | None, new: Templates) -> set[str]:
     """The components whose declaration changed between two builds (added and
     removed ones too), with every component calling one of them."""
-    before = old.decls if old is not None else {}
-    out = {n for n in before.keys() | new.decls.keys() if before.get(n) != new.decls.get(n)}
+    before = {**old.decls, **{n: s.ir for n, s in old.live.items()}} if old is not None else {}
+    after = {**new.decls, **{n: s.ir for n, s in new.live.items()}}
+    before_live = {d["name"]: d for d in old.live_decls()} if old is not None else {}
+    after_live = {d["name"]: d for d in new.live_decls()}
+    out = {n for n in before.keys() | after.keys() if before.get(n) != after.get(n) or before_live.get(n) != after_live.get(n)}
     grew = True
     while grew:
         grew = False
-        for n, d in new.decls.items():
-            if n not in out and any(c in out for c in calls(d.get("ir"))):
+        for n, ir in after.items():
+            if n not in out and any(c in out for c in calls(ir.get("ir") if n in new.decls else ir)):
                 out.add(n)
                 grew = True
     return out
@@ -121,7 +143,7 @@ def check(spec: Any, tree: Any, templates: Templates, display: str, markup: str)
     """Every component the page calls exists, and every event those
     components bind (through the components they call) is the page's."""
     for name in calls(tree):
-        if name not in templates.decls:
+        if name not in templates.decls and name not in templates.live:
             short = name.rsplit(".", 1)[-1]
             line = _ir._line_of(markup, rf"<(?:{re.escape(name)}|{re.escape(short)})\b")
             where = f"{display}:{line}" if line else display
@@ -135,7 +157,7 @@ def check(spec: Any, tree: Any, templates: Templates, display: str, markup: str)
     todo = list(calls(tree))
     while todo:
         name = todo.pop()
-        if name in seen or name not in templates.decls:
+        if name in seen or name not in templates.decls:  # a live component's events are its own
             continue
         seen.add(name)
         ir = templates.decls[name].get("ir")

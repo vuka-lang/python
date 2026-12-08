@@ -72,6 +72,77 @@ class Board(vuka.Live):
 There is nothing to import or register in Python. Under `--dev`, saving a
 component recompiles it and every page that uses it.
 
+## Live components
+
+A template component has no state. When a part of a page needs state of
+its own — a counter, a comment box, a row that edits in place — make it a
+**live component**: a file in `components/` whose first element is a Python
+header declaring a class with `@vuka.component`.
+
+<!-- docs:app live -->
+```vuka-html
+<!-- components/counter.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.component
+class Counter(vuka.Live):
+    start: int = 0
+    label: str = "Count"
+    _n: int = 0
+
+    def mount(self):
+        self._n = self.start
+
+    def inc(self, by: int = 1):
+        self._n += by
+</script>
+
+<span><b>{label}</b> {_n} <button onClick={inc(1)}>+1</button></span>
+```
+
+<!-- docs:app live -->
+```vuka-html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Board(vuka.Live):
+    names: list = ["a", "b"]
+</script>
+
+<main>
+  for _, n := range names {
+    <components.Counter label={n} start={5} key={n}/>
+  }
+</main>
+```
+
+- **Props are the public fields**, set by the tag (`start={5}`, `label={n}`);
+  a field the tag leaves out keeps its default. **Server state is the
+  underscore fields** (`_n`), kept for each instance between its events.
+  A page's underscore fields aren't state; a component's are.
+- **Every placement is an instance** with state of its own. Its events
+  (`inc`) run on that instance alone and patch only its part of the page.
+  `key` tells placements apart in a loop (`key={n}`), as it does for
+  elements; without one an instance is its position, and two placements
+  sharing a key is an error naming it.
+- **Lifecycle.** `mount` runs when an instance appears, with its props set.
+  When the page renders again with a prop that changed, the new values are
+  written over the instance's state and `update` runs once (a component
+  without it just takes the props). An instance whose placement is gone
+  goes with its state. `info` and `subscribe` work as a page's:
+  `@vuka.component(subscribe="news:{topic}")` expands over the fields, and a
+  broadcast reaches the instances subscribed, each patched alone.
+- **What a component doesn't hold.** `vuka.Url`, `vuka.Bind`, deferred
+  fields, uploads, streams, presence and forms belong to pages, and a
+  component declaring one is a startup error; pass a page's value down as a
+  prop. A component has no `imports=` yet: compute in
+  the page, or in `mount`.
+
 ## The ui kit
 
 The vuka ui kit's components — `<ui.Button>`, `<ui.Card>`, `<ui.Badge>`,

@@ -503,6 +503,57 @@ field declared this way, and the compiler refuses `innerHTML` of anything
 else ([E0385](https://vuka-lang.github.io/errors/E0385)). Never put what a
 visitor typed in a `vuka.Html` field unless your code sanitized it.
 
+## Calling Python from markup
+
+Markup shows state, and sometimes needs a value state doesn't hold: a
+price formatted for a currency, a label for a status. It calls Python where it renders, in any expression — a hole, an
+`if`, an attribute, a loop's body.
+
+<!-- docs:app calls -->
+```python
+# money.py
+def fmt(cents: int, code: str) -> str:
+    return f"{code} {cents / 100:,.2f}"
+
+
+DEFAULT = "TZS"
+```
+
+<!-- docs:app calls -->
+```vuka-html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+import money
+
+
+@vuka.live("/", imports=[money])
+class Order(vuka.Live):
+    fee: int = 150000
+</script>
+
+<main>
+  <p>{money.fmt(fee, money.DEFAULT)}</p>
+</main>
+```
+
+- **`imports=`** lists the modules markup may call, by module or dotted
+  name (`imports={"m": money}` renames one). It is the counterpart of a Go
+  page's imports-only `<script lang="go">`: every public function, class,
+  constant and variable of a listed module is callable as `module.name(…)`;
+  a name starting with `_` never is, and a module no page lists is never
+  reachable from markup.
+- **Data in, data out.** Arguments are the page's values as JSON, coerced
+  to the function's annotations when it has them. A result is data: JSON
+  values, dataclasses, dates, decimals, enums, sets. A constant or a
+  variable is a call without arguments, and the steps after a call — a
+  method called on its result or an attribute (or key, for a dict) read —
+  work: `{money.rate(n).label}`.
+- A call that raises fails the render, naming the function; a `vuka.UserError`
+  shows its message in development. A call is a render's work: it holds the
+  page's render while it waits, and a page using one is never shared
+  between visitors by a cached render.
+
 ## Titles and breadcrumbs
 
 `title=` titles the document and `crumbs=` gives its breadcrumbs, each a

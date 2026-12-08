@@ -56,7 +56,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _context, _crons, _di, _endpoints, _flash, _forms, _identity, _raw, _routes, _stream
+from . import _aio, _calls, _context, _crons, _di, _endpoints, _flash, _forms, _identity, _raw, _routes, _stream
 from . import jobs as _jobs
 from ._errors import HandlerError, Invalid, UserError, did_you_mean, site
 from ._guard import GuardSpec
@@ -82,6 +82,7 @@ CAPS = (
     "cache",
     "stream",
     "raw",
+    "call",
 )
 
 
@@ -184,6 +185,8 @@ class Worker:
             return self.job(params)
         if method == "load_user":
             return _identity.load_user(params, self.container)
+        if method == "call":
+            return self.call(params)
         if method == "choices":
             return _forms.choices(self, params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
@@ -304,6 +307,11 @@ class Worker:
         loader = spec.loader(group)
         inst = self._new(spec, self._state(params), "load")
         return self._call(spec, inst, loader.func, "load", params, lambda: {"state": spec.dump(inst)})
+
+    def call(self, params: dict[str, Any]) -> Reply:
+        """A call expression of a template, run as the page renders: a function of a
+        declared module (``imports=``) and the steps over its result (_calls). ``{"value": …}``."""
+        return _calls.run(params)
 
     def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""

@@ -276,10 +276,11 @@ def _run(job: Job) -> Any:
         return None
 
 
-#: The engine's calls that aren't ordered behind their session's: a deferred
+#: The engine's calls that aren't ordered behind their session's: a template's
+#: ``call`` (a function of markup, run as the page renders), a deferred
 #: group's ``load`` runs beside the session's events and its other loads
 #: (the engine applies the results in order under its session lock).
-UNORDERED = frozenset({"load"})
+UNORDERED = frozenset({"load", "call"})
 
 
 def session_key(params: Any, method: str | None = None) -> str | None:

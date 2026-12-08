@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Union
 
-from . import _di, _forms
+from . import _calls, _di, _forms
 from . import _reads, _routes, _writes
 from . import cache as _cache
 from ._errors import HandlerError, UserError, VukaError, did_you_mean
@@ -242,6 +242,8 @@ class FieldSpec:
     form: Any = None
     #: the query the engine fills it with (vuka.query); None: the app's
     query: Any = None
+    #: a live component's prop: set by the parent that places it (a public field)
+    prop: bool = False
 
     def manifest(self) -> dict[str, Any]:
         if self.upload is not None:
@@ -249,6 +251,8 @@ class FieldSpec:
         if self.form is not None:
             return {"kind": "form", "form": self.form.manifest()}
         out: dict[str, Any] = {"kind": self.kind}
+        if self.prop:
+            out["prop"] = True
         if self.url is not None:
             out["url"] = self.url
         if self.bind is not None:
@@ -389,6 +393,10 @@ class ComponentSpec:
     engine_mount: dict[str, Any] | None = None
     #: the writes the engine runs in their events' place (vuka.exec), as the manifest's writes
     writes: list[dict[str, Any]] = field(default_factory=list)
+    #: the modules markup may call (imports=): their markup names to dotted paths
+    imports: dict[str, str] = field(default_factory=dict)
+    #: a live component: placed by a tag, one instance per placement, never routed
+    embedded: bool = False
 
     @property
     def write_names(self) -> frozenset[str]:
@@ -502,6 +510,8 @@ class ComponentSpec:
             },
             "events": sorted(self.events),
         }
+        if self.embedded:
+            out["embedded"] = True
         if self.key is not None:
             out["key"] = {"const": self.key}
         if self.loaders:
@@ -574,6 +584,7 @@ def live(
     load: Any = None,
     name: str | None = None,
     limit: Any = None,
+    imports: Any = None,
 ):
     """Declare a live page: ``@vuka.live(path=None, *, key=None, subscribe=None, layout=…, guards=(), title=None, cache=None, name=None)``.
 
@@ -610,6 +621,10 @@ def live(
     ``name`` is the route's name, which links name it by (:func:`vuka.url`,
     ``route(…)`` in markup); without it, its path's (``/orders/{order}`` is
     ``orders.order`` beside ``/orders``, else ``orders``).
+    ``imports`` lists the modules the page's markup may call (modules, or
+    their dotted names; a dict of name: module renames them): every public
+    function, class, constant and variable of one is callable in any
+    expression, ``{money.format(fee, "TZS")}`` (:mod:`vuka._calls`).
     ``limit`` (a :class:`vuka.Limit`) rate-limits the page: the engine
     admits its ``rate`` (+ ``burst``) renders of one client per window and
     refuses the rest with 429; ``vuka.Limit(…, events=True)`` counts the
@@ -627,6 +642,7 @@ def live(
         spec.layouts, spec.guards = _layouts_arg(spec.name, layout), _guards_arg(spec.name, guards_)
         spec.title, spec.crumbs = _title_arg(cls, spec, title), _crumbs_arg(spec, crumbs)
         spec.cache = _cache.check(cache, f"@vuka.live on {spec.name}")
+        spec.imports = _calls.imports_of(imports, f"@vuka.live on {spec.name}")
         from ._limit import check as check_limit
 
         spec.limit = check_limit(limit, f"@vuka.live on {spec.name}", page=True)
@@ -649,7 +665,7 @@ def live(
     return decorate
 
 
-def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
+def build_spec(cls: type, path: Any, key: Any, subscribe: Any, embedded: bool = False) -> ComponentSpec:
     name = getattr(cls, "__name__", repr(cls))
     if not isinstance(cls, type) or not issubclass(cls, Live):
         raise VukaError(f"@vuka.live on {name}: the class must inherit vuka.Live (class {name}(vuka.Live): …)")
@@ -671,7 +687,9 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
     if key is not None and not isinstance(key, str):
         raise VukaError(f"@vuka.live on {name}: key must be a string constant, not {type(key).__name__} {key!r}")
 
-    fields = _fields_of(cls)
+    fields = _fields_of(cls, embedded)
+    if embedded:
+        _check_component_fields(name, fields)
     signals = _signals_of(cls)
     events = _events_of(cls, {**fields, **dict.fromkeys(signals)})
     loaders = _loaders_of(cls, fields)
@@ -730,7 +748,53 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any) -> ComponentSpec:
         has_on_change=has_on_change,
         signals=signals,
         has_presence_diff=has_presence_diff,
+        embedded=embedded,
     )
+
+
+def _check_component_fields(name: str, fields: dict[str, FieldSpec]) -> None:
+    """A live component holds props and server state: the URL, bound inputs, deferral, uploads,
+    streams, presence lists and forms belong to pages."""
+    for f in fields.values():
+        what = (
+            "a vuka.Url field (the URL is the page's: pass its value as a prop)"
+            if f.url is not None
+            else "a vuka.Bind field"
+            if f.bind is not None
+            else "a deferred field"
+            if f.group is not None
+            else f"a {f.kind} field"
+            if f.kind in ("upload", "stream", "presence", "form")
+            else None
+        )
+        if what is not None:
+            raise VukaError(f"@vuka.component {name}.{f.name} is {what}: a component holds props and server state; that belongs to pages")
+
+
+def component(cls: Any = None, *, subscribe: str | tuple[str, ...] | list[str] | None = None):
+    """Declare a live component, a class in ``components/<name>.vuka.html``'s header:
+    ``@vuka.component``, placed by a tag, ``<components.Counter start={3} key={id}/>``.
+
+    Each placement is an instance with state of its own: the class's public
+    annotated fields are its **props**, set by the tag; its underscore fields
+    are its **server state**, kept per instance between its events. Public
+    methods are its events (``<button onClick={inc}>``), ``mount`` runs when an
+    instance appears, ``update`` when its props change, ``info`` on a broadcast
+    to a topic it subscribed to (``subscribe=`` or ``self.subscribe``), and each
+    placement is a part of its page patched alone. A tag's ``key`` tells
+    placements apart in a loop; without one an instance is its position.
+    """
+    if cls is None:
+        return lambda c: component(c, subscribe=subscribe)
+    spec = build_spec(cls, None, None, subscribe, embedded=True)
+    spec.page = current_page.get()
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_filename != str(spec.page):
+        frame = frame.f_back
+    spec.source_line = frame.f_lineno if frame is not None else None
+    cls.__vuka__ = spec
+    registry.append(spec)
+    return cls
 
 
 def _title_arg(cls: type, spec: ComponentSpec, title: Any) -> str | None:
@@ -1008,11 +1072,20 @@ def kind_of(tp: Any) -> str:
     return KINDS.get(tp, "any")
 
 
-def _fields_of(cls: type) -> dict[str, FieldSpec]:
-    """The class's server state: its annotated fields but its signals."""
+def _private(fname: str) -> bool:
+    """Whether a name is outside a page's state: a leading underscore."""
+    return fname.startswith("_")
+
+
+def _fields_of(cls: type, embedded: bool = False) -> dict[str, FieldSpec]:
+    """The class's server state: its annotated fields but its signals. A live
+    component's public fields are its props and its underscore fields its
+    server state, both kept per instance."""
     out: dict[str, FieldSpec] = {}
     for fname, tp in _hints(cls).items():
-        if fname.startswith("_") or typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
+        if _private(fname) and not (embedded and not fname.startswith(("_vuka", "__"))):
+            continue
+        if typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
             continue
         base, binding, bind, optional, deferred = _unwrap_all(tp)
         if isinstance(binding, (StreamBinding, PresenceBinding)):
@@ -1074,6 +1147,7 @@ def _fields_of(cls: type) -> dict[str, FieldSpec]:
             group=(deferred.group or fname) if deferred is not None else None,
             bind=debounce,
             query=query,
+            prop=embedded and not _private(fname),
         )
     for f in out.values():
         if f.presence is not None and f.presence.field is not None:

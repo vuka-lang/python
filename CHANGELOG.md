@@ -7,6 +7,26 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+### Added
+
+- Calls from markup (vuka-lang/ui#203, vuka-lang/web#266): a page's markup
+  calls Python where it renders. `@vuka.live(imports=[money])` lists the
+  modules markup may call — every public function, class, constant and
+  variable, `{money.fmt(fee, "TZS")}`. Arguments and results are data (JSON values,
+  dataclasses, dates, decimals, enums, sets); the steps after a call (a
+  method, an attribute or a dict key of its result) work; `async def`
+  functions and methods are awaited; a failure fails the render naming the
+  function. The host declares the `call` cap, and `vuka ir` takes
+  `-imports`.
+- Live components: a file in `components/` with a Python header and a
+  `@vuka.component` class is a component with state per placement. Its
+  public annotated fields are props, set by the tag
+  (`<components.Counter start={5} key={n}/>`); its underscore fields are
+  its server state, kept per instance; its public methods are its events;
+  `mount` runs when an instance appears and `update` when its props change;
+  `subscribe=` and `info` work as a page's, so a broadcast reaches the
+  instances subscribed and patches each alone. `vuka ir` takes `-live`.
+
 ## [0.2.3] - 2026-12-06
 
 ### Changed
