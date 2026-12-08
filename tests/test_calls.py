@@ -9,6 +9,7 @@ import pytest
 import vuka
 from vuka import _calls
 from vuka._errors import HandlerError
+from vuka._worker import Worker
 
 
 @dataclasses.dataclass
@@ -112,3 +113,53 @@ def test_imports_names_modules(mod):
         _calls.imports_of(["no_such_module_x"], "w")
     with pytest.raises(vuka.VukaError, match="lists modules"):
         _calls.imports_of([3], "w")
+
+
+def test_computed_methods_are_no_events(mod):
+    @vuka.live("/x", imports=[mod])
+    class P(vuka.Live):
+        fee: int = 5
+
+        @vuka.computed
+        def total(self, extra: int = 0) -> int:
+            self.fee = 99  # dropped
+            return self.fee + extra
+
+        @vuka.computed
+        async def later(self) -> int:
+            return self.fee * 2
+
+        def go(self):
+            pass
+
+    spec = P.__vuka__
+    assert list(spec.events) == ["go"]
+    assert sorted(spec.computed) == ["later", "total"]
+    assert spec.imports == {"callmod": "callmod"}
+    w = Worker({"P": spec})
+
+    def call_self(name, args=(), then=()):
+        out = w.handle(
+            "call", {"self": True, "component": "P", "state": {"fee": 5}, "name": name, "args": list(args), "then": list(then)}
+        )
+        return (out.result(5) if hasattr(out, "result") else out)["value"]
+
+    assert call_self("total") == 99
+    assert call_self("total", [1]) == 100
+    assert call_self("later") == 10
+    with pytest.raises(HandlerError, match="no computed method"):
+        w.handle("call", {"self": True, "component": "P", "state": {}, "name": "go"})
+    with pytest.raises(HandlerError, match=r"call_failed|takes"):
+        call_self("total", [1, 2, 3])
+
+
+def test_a_computed_method_is_not_an_event_name_clash():
+    with pytest.raises(vuka.VukaError, match="both computed and a field"):
+
+        @vuka.live("/y")
+        class Q(vuka.Live):
+            total: int = 0
+
+            @vuka.computed
+            def total(self):  # noqa: F811
+                return 1

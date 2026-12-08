@@ -150,7 +150,7 @@ class Board(vuka.Live):
 - **What a component doesn't hold.** `vuka.Url`, `vuka.Bind`, deferred
   fields, uploads, streams, presence and forms belong to pages, and a
   component declaring one is a startup error; pass a page's value down as a
-  prop. A component has no `imports=` yet: compute in
+  prop. A component has no `imports=` or `@vuka.computed` yet: compute in
   the page, or in `mount`.
 
 ## The ui kit

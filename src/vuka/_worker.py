@@ -310,8 +310,45 @@ class Worker:
 
     def call(self, params: dict[str, Any]) -> Reply:
         """A call expression of a template, run as the page renders: a function of a
-        declared module (``imports=``) and the steps over its result (_calls). ``{"value": …}``."""
-        return _calls.run(params)
+        declared module (``imports=``), or with ``self`` a ``@vuka.computed`` method of
+        the component on an instance built from its state (_calls). ``{"value": …}``."""
+        if not params.get("self"):
+            return _calls.run(params)
+        spec = self._spec(params)
+        name = params.get("name")
+        c = spec.computed.get(name) if isinstance(name, str) else None
+        if c is None:
+            names = list(spec.computed)
+            raise HandlerError(
+                "unknown_function",
+                f"{spec.name} has no computed method {name!r}{did_you_mean(str(name), names)}: mark it @vuka.computed",
+            )
+        args, steps = params.get("args") or [], params.get("then") or []
+        if not isinstance(args, list) or not isinstance(steps, list):
+            raise HandlerError("bad_params", "call: args and then must be lists")
+        inst = self._new(spec, self._state(params), "call")
+        ctx = _di.context_of("call", params, name, dev=self.dev)
+        container = self.container
+        if not _aio.is_async(c.func):
+            try:
+                out = container.call(spec, inst, c.func, ctx, args)
+            except HandlerError as e:
+                raise _calls.failed(name, e.message) from None
+            return _calls.advance(name, out, steps, 0)
+
+        async def run() -> Any:
+            try:
+                out = await container.acall(spec, inst, c.func, ctx, args)
+            except HandlerError as e:
+                raise _calls.failed(name, e.message) from None
+            done = _calls.advance(name, out, steps, 0)
+            if hasattr(done, "result"):
+                import asyncio
+
+                return await asyncio.wrap_future(done)
+            return done
+
+        return _aio.submit(run())
 
     def guard(self, params: dict[str, Any]) -> Reply:
         """A guard's answer: ``{"ok": true}``, ``{"redirect"}`` or ``{"error"}`` (_guard.answer)."""

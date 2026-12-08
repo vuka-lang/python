@@ -393,6 +393,8 @@ class ComponentSpec:
     engine_mount: dict[str, Any] | None = None
     #: the writes the engine runs in their events' place (vuka.exec), as the manifest's writes
     writes: list[dict[str, Any]] = field(default_factory=list)
+    #: the @vuka.computed methods markup calls, by name
+    computed: dict[str, EventSpec] = field(default_factory=dict)
     #: the modules markup may call (imports=): their markup names to dotted paths
     imports: dict[str, str] = field(default_factory=dict)
     #: a live component: placed by a tag, one instance per placement, never routed
@@ -733,7 +735,9 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any, embedded: bool = 
 
     for sname in signals:
         setattr(cls, sname, SignalField(name, sname))
+    computed = _computed_of(cls, {**fields, **dict.fromkeys(signals)}, events)
     return ComponentSpec(
+        computed=computed,
         cls=cls,
         name=name,
         path=path,
@@ -1243,6 +1247,7 @@ def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
                 isinstance(obj, (staticmethod, classmethod, property))
                 or not isinstance(obj, types.FunctionType)
                 or hasattr(obj, "__vuka_loads__")  # a loader is never an event
+                or hasattr(obj, "__vuka_computed__")  # a computed method is markup's, never an event
             ):
                 out.pop(mname, None)
                 continue
@@ -1252,6 +1257,33 @@ def _events_of(cls: type, fields: dict[str, FieldSpec]) -> dict[str, EventSpec]:
                 raise VukaError(
                     f"{cls.__name__}.{mname} is an async generator; an event handler is a def or an async def"
                 )
+            out[mname] = EventSpec(mname, obj, _params_of(cls, obj))
+    return out
+
+
+def computed(func: Any) -> Any:
+    """Mark a method of a page a value markup calls: ``{crumbs()}``, ``if active("/users")``.
+
+    It is no event: markup reads what it returns, as data, on an instance
+    built from the page's state (its changes are dropped). It may take
+    arguments, services and ``vuka.Context``, and be ``async def``.
+    """
+    if not isinstance(func, types.FunctionType):
+        raise VukaError(f"@vuka.computed marks a method, not {type(func).__name__} {func!r}")
+    func.__vuka_computed__ = True
+    return func
+
+
+def _computed_of(cls: type, fields: dict[str, Any], events: dict[str, EventSpec]) -> dict[str, EventSpec]:
+    out: dict[str, EventSpec] = {}
+    for base in reversed(cls.__mro__):
+        for mname, obj in vars(base).items():
+            if not isinstance(obj, types.FunctionType) or not hasattr(obj, "__vuka_computed__"):
+                continue
+            if mname.startswith("_") or mname in LIFECYCLE or mname in PUSHES:
+                raise VukaError(f"{cls.__name__}.{mname}: a computed method has a public name that isn't vuka.Live's own")
+            if mname in fields or mname in events:
+                raise VukaError(f"{cls.__name__}.{mname} is both computed and a field or an event")
             out[mname] = EventSpec(mname, obj, _params_of(cls, obj))
     return out
 

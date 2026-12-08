@@ -421,6 +421,8 @@ class Graph:
                 g.plan(spec, ev.func)
             for ld in spec.loaders.values():
                 g.plan(spec, ld.func)
+            for c in spec.computed.values():
+                g.plan(spec, c.func)
         return g
 
     def _missing(self, tp: Any) -> str:
@@ -549,7 +551,7 @@ class Graph:
                     "plus any provided services and vuka.Context"
                 )
             return Plan(func, slots, None)
-        ev = spec.events.get(name)
+        ev = spec.events.get(name) or spec.computed.get(name)
         params = [p for p in ev.params if p.name in {w.name for w in wire}] if ev is not None else []
         return Plan(func, slots, _live.EventSpec(name, func, params))
 
