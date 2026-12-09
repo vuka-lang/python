@@ -202,7 +202,8 @@ def test_python_app_end_to_end(app):
     status, page = get(base + "/?step=7")
     assert status == 200
     assert '<p class="count">0</p>' in page and "<title>counter</title>" in page and "+7</button>" in page
-    assert '"h":"c1:add","args":[7]' in page.replace("&#34;", '"')
+    # arguments the markup writes whole ride the event's name (vuka-lang/vuka#828, event targets)
+    assert 'data-vk-on-click="c1:add:7"' in page, page
     log("GET /?step=7 ->", status, "count 0, +7 button bound to add(7)")
 
     # live: join, click +1, click +step (5, the default), a bad argument
@@ -238,11 +239,11 @@ def test_python_app_end_to_end(app):
     assert "Nothing yet." in a.html or "tick" in a.html
     a.event("post", event="submit", form={"text": ["hello from python"]})
     for name, page_ in (("A", a), ("B", b)):
-        m = page_.until("<li>hello from python</li>")
-        log(f"feed {name}: broadcast patch holds <li>hello from python</li>")
+        m = page_.until(">hello from python</li>")  # a keyed item carries data-vk-key
+        log(f"feed {name}: broadcast patch holds hello from python")
     # the ticker thread publishes too
     m = b.until("tick ", timeout=10)
-    log("feed B: ticker publish ->", re.search(r"<li>tick \d+</li>", _html(m)).group(0))
+    log("feed B: ticker publish ->", re.search(r"<li[^>]*>tick \d+</li>", _html(m)).group(0))
 
     # endpoints beside the pages (examples/counter/api.py): JSON out, a bad
     # query parameter 422, a webhook POST publishing to the live feed, a
@@ -254,7 +255,7 @@ def test_python_app_end_to_end(app):
     assert status == 422 and "times: 'many' isn't a int" in text, (status, text)
     status, _, text = call("POST", base + "/api/feed", json.dumps({"text": "from the api"}).encode(), "application/json")
     assert status == 201 and json.loads(text) == {"posted": "from the api"}, (status, text)
-    a.until("<li>from the api</li>")
+    a.until(">from the api</li>")
     status, _, text = call("POST", base + "/api/feed", json.dumps({}).encode(), "application/json")
     assert status == 422 and json.loads(text) == {"errors": {"text": "required"}}, (status, text)
     assert oversize_post(base, "/api/feed", (1 << 20) + 1) == 413

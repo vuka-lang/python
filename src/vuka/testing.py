@@ -176,16 +176,24 @@ def event_message(
     args: list[Any] | None = None,
     form: Mapping[str, Any] | None = None,
     value: str | None = None,
+    states: Mapping[str, Any] | None = None,
+    written: int = 0,
 ) -> dict[str, Any]:
     """An event, as the runtime sends a click or a submit: ``target`` is ``"<instance>:<handler>"``.
 
     A form's fields are lists of strings, as a browser form's are; a
     single value is wrapped. ``value`` is the element's value, as the
     runtime sends a bound field's write (``"<instance>:vkbind.<field>"``).
+    ``states`` are the browser's writes of synced signals since its last
+    event, by the signal's key (``"c1:tab:1"``, as the page renders it):
+    each the value written, numbered as the browser counts its writes, after
+    the ``written`` it sent before.
     """
     m: dict[str, Any] = {"type": "event", "ref": ref, "target": target, "event": event}
     if value is not None:
         m["value"] = value
+    if states:
+        m["states"] = {k: {"v": v, "n": written + i + 1} for i, (k, v) in enumerate(states.items())}
     if args is not None:
         m["args"] = list(args)
     if form is not None:
@@ -274,6 +282,7 @@ class LivePage(_Document):
         self._failure: BaseException | None = None
         self._closed = False
         self._ref = 1
+        self._written = 0  # the synced-state writes sent, as the browser numbers them
         #: every message the engine sent the page, in order
         self.messages: list[dict[str, Any]] = []
         base = app.url("")
@@ -372,17 +381,24 @@ class LivePage(_Document):
         *args: Any,
         event: str = "click",
         form: Mapping[str, Any] | None = None,
+        states: Mapping[str, Any] | None = None,
         timeout: float = TIMEOUT,
     ) -> dict[str, Any]:
         """Send an event to ``handler`` and wait for the engine's reply, its patch applied.
 
         ``handler`` is the method's name (``"add"``), sent to the page's
-        instance, or a whole target (``"c1:add"``). A reply carrying an
+        instance, or a whole target (``"c1:add"``). ``states`` are the
+        browser's writes of synced signals the event carries, by key or by
+        the page's field name (``{"sync": {"ID": 2}}``). A reply carrying an
         error raises :class:`EventError`. Returns the reply message.
         """
         target = handler if ":" in handler else f"{self.instance}:{handler}"
         ref = self._next_ref()
-        self._send(event_message(ref, target, event, list(args) if args else None, form))
+        written = self._written
+        if states:
+            states = {k if ":" in k else self.signal_key(k): v for k, v in states.items()}
+            self._written += len(states)
+        self._send(event_message(ref, target, event, list(args) if args else None, form, states=states, written=written))
         reply = self._wait_reply(ref, f"{event} {target}", timeout)
         if reply.get("type") == "error" or reply.get("error"):
             raise EventError(target, str(reply.get("error", "")), reply)
@@ -404,9 +420,19 @@ class LivePage(_Document):
                 elif name == "patch":
                     self.patch(str(args.get("href")), timeout=timeout)
 
-    def click(self, handler: str, *args: Any, timeout: float = TIMEOUT) -> dict[str, Any]:
-        """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``."""
-        return self.event(handler, *args, event="click", timeout=timeout)
+    def click(
+        self, handler: str, *args: Any, states: Mapping[str, Any] | None = None, timeout: float = TIMEOUT
+    ) -> dict[str, Any]:
+        """A click on an element bound to ``handler`` with ``args``: ``live.click("add", 1)``;
+        ``states`` the synced signals the browser wrote before it (see :meth:`event`)."""
+        return self.event(handler, *args, event="click", states=states, timeout=timeout)
+
+    def signal_key(self, name: str) -> str:
+        """The key the page renders its synced signal ``name`` under (``"c1:sync:1"``), as the browser sends its writes."""
+        m = re.search(rf"&#34;s&#34;:&#34;({re.escape(self.instance)}:{re.escape(name)}:\d+)&#34;", self.html)
+        if m is None:
+            raise AssertionError(f"the page renders no synced signal {name!r}: is it vuka.State(sync=True)[…] and bound in the markup?")
+        return m.group(1)
 
     def type(self, field: str, value: str, *, timeout: float = TIMEOUT) -> dict[str, Any]:
         """Type ``value`` into the input bound to ``field`` (``bind:value={q}``), as the

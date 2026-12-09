@@ -14,17 +14,22 @@ handler that raises keeps them, and the page still shows them.
 from __future__ import annotations
 
 import base64
+import contextvars
 import io
 from collections.abc import Callable, Iterator
 from typing import Any
 
 from ._errors import RemoteError
 
+#: read_upload(params) -> its result
+Reader = Callable[[dict[str, Any]], Any]
+
+#: the running event's read_upload (set by the worker around a handler): a form's file reads with it
+current_reader: contextvars.ContextVar[Reader | None] = contextvars.ContextVar("vuka_upload_reader", default=None)
+
 #: The most one read_upload call returns: the engine's cap.
 CHUNK = 1 << 20
 
-#: read_upload(params) -> its result
-Reader = Callable[[dict[str, Any]], Any]
 
 
 class UploadError(Exception):
@@ -115,3 +120,33 @@ def files_of(params: Any, read: Reader | None) -> dict[str, list[UploadedFile]]:
         for k, v in ups.items()
         if isinstance(k, str) and isinstance(v, list)
     }
+
+
+class FormFile(UploadedFile):
+    """A form's file field (Go's ``ui.File``): ``avatar: vuka.FormFile | None = vuka.field(accept="image/*")``.
+
+    The browser sends the file ahead, as it sends an upload field's, and the
+    form keeps a reference to it, so a submit failing elsewhere keeps the
+    file. In the submit's handler the field is the file — ``name``, ``size``,
+    ``type``, ``read()``, ``open()``, ``chunks()`` — read while that event
+    runs, and consumed when it succeeds; ``None`` when the form holds none.
+    A handler never sets one: it hands the form's value back, or clears it
+    with ``None``.
+    """
+
+    def __init__(self, entry: dict[str, Any], read: Reader | None = None):
+        super().__init__(entry, read if read is not None else current_reader.get())
+        self._entry = dict(entry)
+
+    def __repr__(self) -> str:
+        return f"<FormFile {self.name!r} {self.size} bytes {self.type}>"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FormFile) and other._entry == self._entry
+
+    def __hash__(self) -> int:
+        return hash((self.ref, self.name, self.size))
+
+    def json(self) -> dict[str, Any]:
+        """The value as the engine gave it, for the state."""
+        return dict(self._entry)

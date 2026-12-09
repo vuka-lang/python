@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import dataclasses
+import datetime
 import inspect
 import string
 import sys
@@ -34,10 +35,12 @@ from ._fields import (
     PresenceBinding,
     SignalBinding,
     SignalField,
+    SlotField,
     StreamBinding,
     StreamOps,
     Upload,
     UrlBinding,
+    slot_of,
 )
 from ._html import Html
 
@@ -399,6 +402,20 @@ class ComponentSpec:
     imports: dict[str, str] = field(default_factory=dict)
     #: a live component: placed by a tag, one instance per placement, never routed
     embedded: bool = False
+    #: a live component's slots (vuka.Slot), by name: how many values each passes (None: plain markup)
+    slots: dict[str, int | None] = field(default_factory=dict)
+    #: how each signal is kept (vuka.State(sync=True, …)), by name; absent: the browser's alone
+    signal_bindings: dict[str, SignalBinding] = field(default_factory=dict)
+    #: the forms of a stream's rows (vuka.RowForm[T]), by the name markup places them by
+    row_forms: dict[str, Any] = field(default_factory=dict)
+
+    def signal_binding(self, name: str) -> SignalBinding:
+        return self.signal_bindings.get(name) or SignalBinding()
+
+    @property
+    def synced(self) -> frozenset[str]:
+        """The signals the handlers share (sync): a call carries their values, a reply the handler's writes."""
+        return frozenset(n for n, b in self.signal_bindings.items() if b.sync)
 
     @property
     def write_names(self) -> frozenset[str]:
@@ -407,9 +424,16 @@ class ComponentSpec:
 
     # -- instances ----------------------------------------------------
 
-    def new(self, state: dict[str, Any] | None, phase: str, *, resubscribe: bool = False) -> Live:
-        """An instance with its fields from ``state``, defaults for the rest."""
+    def new(
+        self, state: dict[str, Any] | None, phase: str, *, resubscribe: bool = False, signals: Any = None
+    ) -> Live:
+        """An instance with its fields from ``state``, defaults for the rest; its synced
+        signals from ``signals`` (the call's, the engine's replica), their initial values for the rest."""
         inst = self.cls.__new__(self.cls)
+        if isinstance(signals, dict) and self.synced:
+            inst.__dict__["_vuka_signals"] = {
+                k: load_value(_signal_kind(self.signals.get(k)), v) for k, v in signals.items() if k in self.synced
+            }
         inst._vuka_topics = []
         inst._vuka_pushes = {}
         inst._vuka_phase = phase
@@ -459,6 +483,9 @@ class ComponentSpec:
             out["untrack"] = list(inst._vuka_untrack)
         if inst._vuka_track:
             out["track"] = list(inst._vuka_track)
+        writes = inst.__dict__.get("_vuka_signal_writes")
+        if writes:
+            out["signals"] = {k: to_json(v, f"{self.name}.{k}") for k, v in writes.items()}
         return out
 
     def topics(self, inst: Live) -> list[str]:
@@ -508,12 +535,16 @@ class ComponentSpec:
             "ir": self.ir,
             "state": {
                 **{f.name: f.manifest() for f in self.fields.values()},
-                **{name: {"kind": "signal", "initial": v} for name, v in self.signals.items()},
+                **{name: self.signal_binding(name).manifest(v) for name, v in self.signals.items()},
             },
             "events": sorted(self.events),
         }
         if self.embedded:
             out["embedded"] = True
+            if _has_children(self.ir):
+                out["children"] = True
+            if self.slots:
+                out["slots"] = list(self.slots)
         if self.key is not None:
             out["key"] = {"const": self.key}
         if self.loaders:
@@ -530,6 +561,11 @@ class ComponentSpec:
             out["mount"] = self.engine_mount
         if self.writes:
             out["writes"] = self.writes
+        if self.row_forms:
+            out["row_forms"] = {n: fs.manifest() for n, fs in self.row_forms.items()}
+        html = [n for n, c in self.computed.items() if returns_html(c.func)]
+        if html:
+            out["html_methods"] = html  # markup it may pass to a component's vuka.Html prop
         return out
 
     def texts(self) -> list[str]:
@@ -689,11 +725,19 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any, embedded: bool = 
     if key is not None and not isinstance(key, str):
         raise VukaError(f"@vuka.live on {name}: key must be a string constant, not {type(key).__name__} {key!r}")
 
+    slots = _slots_of(cls, embedded)
+    row_forms = _row_forms_of(cls)
     fields = _fields_of(cls, embedded)
     if embedded:
         _check_component_fields(name, fields)
-    signals = _signals_of(cls)
-    events = _events_of(cls, {**fields, **dict.fromkeys(signals)})
+    signals, signal_bindings = _signals_of(cls)
+    events = _events_of(cls, {**fields, **dict.fromkeys(signals), **dict.fromkeys(slots), **dict.fromkeys(row_forms)})
+    for sname, b in signal_bindings.items():
+        if b.notify is not None and b.notify not in events:
+            raise VukaError(
+                f"{name}.{sname}: notify={b.notify!r} names the event the browser calls with each value, and "
+                f"{name} has no such method{did_you_mean(b.notify, events)}"
+            )
     loaders = _loaders_of(cls, fields)
 
     if subscribe is None:
@@ -734,8 +778,14 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any, embedded: bool = 
         _check_arity(name, "presence_diff", diff, 3, "presence_diff(self, topic, joins, leaves)")
 
     for sname in signals:
-        setattr(cls, sname, SignalField(name, sname))
-    computed = _computed_of(cls, {**fields, **dict.fromkeys(signals)}, events)
+        setattr(cls, sname, SignalField(name, sname, sync=sname in signal_bindings and signal_bindings[sname].sync, initial=signals[sname]))
+    for sname in slots:
+        setattr(cls, sname, SlotField(name, sname))
+    for fname in row_forms:
+        setattr(cls, fname, _forms.RowFormField(name, fname))
+    computed = _computed_of(
+        cls, {**fields, **dict.fromkeys(signals), **dict.fromkeys(slots), **dict.fromkeys(row_forms)}, events
+    )
     return ComponentSpec(
         computed=computed,
         cls=cls,
@@ -753,7 +803,68 @@ def build_spec(cls: type, path: Any, key: Any, subscribe: Any, embedded: bool = 
         signals=signals,
         has_presence_diff=has_presence_diff,
         embedded=embedded,
+        slots=slots,
+        signal_bindings=signal_bindings,
+        row_forms=row_forms,
     )
+
+
+def _has_children(tree: Any) -> bool:
+    """Whether a component's tree renders the tag's content (a ``children`` node), outside the slots it is given."""
+    if isinstance(tree, list):
+        return any(_has_children(e) for e in tree)
+    if isinstance(tree, dict):
+        if tree.get("t") == "children":
+            return True
+        return any(_has_children(v) for k, v in tree.items() if k != "slot")
+    return False
+
+
+def _row_forms_of(cls: type) -> dict[str, Any]:
+    """The class's vuka.RowForm fields, by name: each a form the engine builds in a stream's rows."""
+    out: dict[str, Any] = {}
+    for fname, tp in _hints(cls).items():
+        b = _forms.row_form_of(tp)
+        if b is None:
+            continue
+        if fname.startswith("_"):
+            raise VukaError(f"{cls.__name__}.{fname}: markup names a row form, <ui.RowForm form=\"…\">: make it public")
+        if vars(cls).get(fname, None) is not None and not isinstance(vars(cls)[fname], _forms.RowFormField):
+            raise VukaError(f"{cls.__name__}.{fname}: a row form is the engine's, built from each row: it takes no default")
+        out[fname] = _forms.form_spec(cls.__name__, fname, b.tp)
+    types_ = {}
+    for fname, fs in out.items():
+        if fs.tp.__name__ in types_:
+            raise VukaError(
+                f"{cls.__name__}.{fname}: vuka.RowForm[{fs.tp.__name__}], as {types_[fs.tp.__name__]}'s: "
+                "a page's forms have a type each (their ids start with it)"
+            )
+        types_[fs.tp.__name__] = fname
+    return out
+
+
+def _slots_of(cls: type, embedded: bool) -> dict[str, int | None]:
+    """The class's vuka.Slot fields, by name: a live component's alone (a page has no caller)."""
+    out: dict[str, int | None] = {}
+    for fname, tp in _hints(cls).items():
+        b = slot_of(tp)
+        if b is None:
+            continue
+        if not embedded:
+            raise VukaError(
+                f"{cls.__name__}.{fname}: a vuka.Slot is markup a caller writes in a live component's tag; "
+                "a page has no caller (declare it on a @vuka.component)"
+            )
+        if fname.startswith("_"):
+            raise VukaError(f"{cls.__name__}.{fname}: a slot is filled by the tag, so it is public: name it {fname.lstrip('_')}")
+        if fname == "children":
+            raise VukaError(
+                f"{cls.__name__}.children: the tag's content is {{children}} in the markup, declared by nothing"
+            )
+        if vars(cls).get(fname, None) is not None and not isinstance(vars(cls)[fname], SlotField):
+            raise VukaError(f"{cls.__name__}.{fname}: a slot takes no default: a tag that leaves it out renders none")
+        out[fname] = b.args
+    return out
 
 
 def _check_component_fields(name: str, fields: dict[str, FieldSpec]) -> None:
@@ -1005,9 +1116,21 @@ def _hints(cls: type) -> dict[str, Any]:
         raise VukaError(f"{cls.__name__}: its field annotations don't evaluate: {e}") from e
 
 
-def _signals_of(cls: type) -> dict[str, Any]:
-    """The class's vuka.State fields, by name: their defaults, as JSON."""
+def _signal_kind(initial: Any) -> str:
+    """The kind a synced signal's value loads as: its initial value's."""
+    if isinstance(initial, bool):
+        return "bool"
+    if isinstance(initial, int):
+        return "int"
+    if isinstance(initial, float):
+        return "float"
+    return "any"
+
+
+def _signals_of(cls: type) -> tuple[dict[str, Any], dict[str, SignalBinding]]:
+    """The class's vuka.State fields, by name: their defaults, as JSON; and how each is kept."""
     out: dict[str, Any] = {}
+    bindings: dict[str, SignalBinding] = {}
     for fname, tp in _hints(cls).items():
         if fname.startswith("_") or not _signal(tp):
             continue
@@ -1018,7 +1141,7 @@ def _signals_of(cls: type) -> dict[str, Any]:
             )
         default = vars(cls).get(fname, getattr(cls, fname, None))
         if isinstance(default, SignalField):  # the class was decorated before
-            default = None
+            default = default.initial
         if isinstance(default, types.FunctionType):
             raise VukaError(f"{cls.__name__}.{fname} is both a field and a method")
         try:
@@ -1028,7 +1151,16 @@ def _signals_of(cls: type) -> dict[str, Any]:
                 f"{cls.__name__}.{fname}: a vuka.State signal's default is its initial value in the browser, "
                 f"so it is JSON: {e}"
             ) from e
-    return out
+        b = next(m for m in typing.get_args(tp)[1:] if isinstance(m, SignalBinding))
+        if b != SignalBinding():
+            bindings[fname] = b
+    keeps: dict[str, str] = {}
+    for fname, b in bindings.items():
+        if b.keep is not None and b.keep in keeps:
+            raise VukaError(f"{cls.__name__}.{fname}: keep={b.keep!r} is {keeps[b.keep]}'s key already: each names one field")
+        if b.keep is not None:
+            keeps[b.keep] = fname
+    return out, bindings
 
 
 def _unwrap(tp: Any) -> tuple[Any, Any, bool]:
@@ -1089,7 +1221,13 @@ def _fields_of(cls: type, embedded: bool = False) -> dict[str, FieldSpec]:
     for fname, tp in _hints(cls).items():
         if _private(fname) and not (embedded and not fname.startswith(("_vuka", "__"))):
             continue
-        if typing.get_origin(tp) is ClassVar or tp is ClassVar or _signal(tp):
+        if (
+            typing.get_origin(tp) is ClassVar
+            or tp is ClassVar
+            or _signal(tp)
+            or slot_of(tp) is not None
+            or _forms.row_form_of(tp) is not None
+        ):
             continue
         base, binding, bind, optional, deferred = _unwrap_all(tp)
         if isinstance(binding, (StreamBinding, PresenceBinding)):
@@ -1288,6 +1426,15 @@ def _computed_of(cls: type, fields: dict[str, Any], events: dict[str, EventSpec]
     return out
 
 
+def returns_html(func: Any) -> bool:
+    """Whether a computed method declares its result markup the app trusts (``-> vuka.Html``)."""
+    try:
+        ret = typing.get_type_hints(func).get("return")
+    except Exception:  # noqa: BLE001 — an annotation that doesn't evaluate is no promise of markup
+        return False
+    return ret is Html
+
+
 def _params_of(cls: type, func: Any) -> list[ParamSpec]:
     try:
         hints = typing.get_type_hints(func, include_extras=True)
@@ -1398,6 +1545,10 @@ def to_json(v: Any, where: str) -> Any:
         return out
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
         return to_json({f.name: getattr(v, f.name) for f in dataclasses.fields(v)}, where)
+    from ._uploads import FormFile
+
+    if isinstance(v, FormFile):
+        return v.json()
     raise UserError(f"{where} holds {type(v).__name__} {v!r}, which has no JSON form")
 
 
@@ -1462,6 +1613,10 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
                 continue
         raise bad()
     if value is None:
+        from ._uploads import FormFile
+
+        if tp is FormFile or tp in _DATES:
+            return None  # a form's file or date field holding none yet: its rules ask for one
         raise bad()
     if tp is str:
         if isinstance(value, str):
@@ -1515,6 +1670,14 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
         targs = typing.get_args(tp)
         item = targs[1] if len(targs) == 2 else Any
         return {k: coerce(x, item, f"{where}.{k}") for k, x in value.items()}
+    from ._uploads import FormFile
+
+    if tp is FormFile:
+        if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+            raise bad()
+        return FormFile(value)
+    if tp in _DATES:
+        return _parse_date(tp, value, bad)
     if dataclasses.is_dataclass(tp) and isinstance(tp, type):
         if not isinstance(value, dict):
             raise bad()
@@ -1527,6 +1690,26 @@ def coerce(value: Any, tp: Any, where: str) -> Any:
                 raise HandlerError("bad_args", f"{where}: the field {f.name!r} is missing")
         return tp(**kwargs)
     return value
+
+
+_DATES = (datetime.date, datetime.datetime, datetime.time)
+
+
+def _parse_date(tp: Any, value: Any, bad: Any) -> Any:
+    """A form's date field as the engine holds it: "2026-12-08", "2026-12-08T14:30" or "15:04" text."""
+    if isinstance(value, tp):
+        return value
+    if not isinstance(value, str):
+        raise bad()
+    text = value.strip()
+    try:
+        if tp is datetime.time:
+            return datetime.time.fromisoformat(text)
+        if tp is datetime.datetime:
+            return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return datetime.date.fromisoformat(text[:10])
+    except ValueError:
+        raise bad(": a date reads YYYY-MM-DD (and THH:MM for a time of day)") from None
 
 
 #: a bound field's default when vuka.Bind(...) gives none: its type's zero value

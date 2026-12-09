@@ -374,6 +374,51 @@ class Panel(vuka.Live):
 - Its default is its initial value in the browser, so it is JSON. When
   the server patches the page, the browser's current value wins.
 
+### Signals the handlers share
+
+`vuka.State(sync=True)[T]` is a signal the server keeps a copy of. The
+browser still writes it with no round trip; the writes ride its next event,
+so a handler reads `self.tab` as the browser last wrote it, and a value the
+handler sets is the browser's too, whatever the browser wrote since.
+
+```vuka-html
+<script lang="python">
+import vuka
+
+
+@vuka.live()
+class Reports(vuka.Live):
+    tab: vuka.State(sync=True)[str] = "all"
+    shown: str = ""
+
+    def refresh(self):
+        self.shown = self.tab
+
+    def reset(self):
+        self.tab = "all"
+</script>
+
+<main>
+  <button onClick={tab = "env"}>env</button>
+  <button onClick={refresh}>refresh</button>
+  <button onClick={reset}>reset</button>
+  <p>{tab} / {shown}</p>
+</main>
+```
+
+The other options are the browser's: `keep="tab"` stores the value in
+the browser (`localStorage`, under `vuka:tab`) and starts from it,
+`shared=True` sends its writes to the page's other tabs, `scope="page"`
+makes it one value every component of the page shares by name, and
+`notify="on_tab"` calls that event with each value the browser writes,
+paced by `debounce=` or `throttle=` (milliseconds).
+
+`<ui.ModalOf for={repo} let={r}>` opens while a synced signal holds a
+value and renders its content on the server from that value: a row's
+`onClick={repo = &Repo{ID: r.id, Name: r.name}}` opens it with no round
+trip, the content arrives as the modal shows, and its close button writes
+`nil` back.
+
 ## Bound inputs: `vuka.Bind`
 
 A search box or a filter writes server state as the visitor types. A

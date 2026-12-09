@@ -166,8 +166,9 @@ def test_stream_patch_carries_one_row(served):
 
 
 def _online(m):
+    """The online list's items, the keys the engine writes on keyed items (data-vk-key) dropped."""
     found = re.findall(r'<ul class="online">(.*?)</ul>', _html(m))
-    return found[-1] if found else None
+    return re.sub(r' data-vk-key="[^"]*"', "", found[-1]) if found else None
 
 
 def test_presence_two_pages(served):
@@ -175,9 +176,9 @@ def test_presence_two_pages(served):
     ada = Live(base, "/room/lobby?user=ada")
     bob = Live(base, "/room/lobby?user=bob")
     # ada's page sees bob join; bob's own render already lists both
-    m = ada.until("<li>bob</li>")
+    m = ada.until(">bob</li>")
     assert _online(m) == "<li>ada</li><li>bob</li>", _html(m)
-    assert "<li>ada</li><li>bob</li>" in bob.html or _online(bob.until("<li>ada</li>")) == "<li>ada</li><li>bob</li>"
+    assert _online({"html": bob.html}) == "<li>ada</li><li>bob</li>" or _online(bob.until(">ada</li>")) == "<li>ada</li><li>bob</li>"
     log("two pages joined: ada sees", _online(m))
 
     # bob's page closes: his membership ends, ada's list drops him

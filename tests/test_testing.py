@@ -75,7 +75,8 @@ def test_feed_submit_reaches_every_page(app):
     a, b = app.join("/feed"), app.join("/feed")
     a.submit({"text": "hello from a test"})
     a.expect("hello from a test")
-    b.expect("<li>hello from a test</li>")
+    b.expect("hello from a test")
+    assert [li.text for li in b.find_all("ul li")] == ["hello from a test"]
 
 
 def test_publish(app):

@@ -168,7 +168,7 @@ def test_choices_call():
     r = w.handle("choices", {"component": "Join", "form": "signup", "field": "city", "values": {"country": "xx"}})
     assert r == {"choices": []}
     for params, match in [
-        ({"form": "count", "field": "city", "values": {}}, "no form field 'count'"),
+        ({"form": "count", "field": "city", "values": {}}, "no form 'count'"),
         ({"form": "signup", "field": "plan", "values": {}}, "gives no choices of its own"),
         ({"form": "signup", "field": "city", "values": []}, "values must be an object"),
     ]:
@@ -179,7 +179,7 @@ def test_choices_call():
 @pytest.mark.parametrize(
     "decl, match",
     [
-        ("when: object = vuka.field()", "a str, int, float, bool or list"),
+        ("when: object = vuka.field()", "a str, int, float, bool, list"),
         ("ok: bool | None = vuka.field()", "a bool is never optional"),
         ("tags: list[str] | None = vuka.field()", "a list is optional already"),
         ("a: str = vuka.field(depends='b')", "depends on 'b'"),

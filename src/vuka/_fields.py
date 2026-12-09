@@ -9,7 +9,9 @@ an editor and a type checker see.
 
 from __future__ import annotations
 
+import copy
 import re
+import typing
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any
@@ -94,7 +96,40 @@ class Deferred:
 
 @dataclass(frozen=True)
 class SignalBinding:
-    """The ``Annotated`` metadata of a browser signal."""
+    """The ``Annotated`` metadata of a browser signal: how the engine and the browser keep it
+    (Go's ``ui.State`` options; the manifest's signal keys)."""
+
+    #: the host reads and writes it: the engine keeps a replica, sent with each call (the signals cap)
+    sync: bool = False
+    #: the browser keeps it in localStorage under vuka:<keep>
+    keep: str | None = None
+    #: its writes reach the page's other tabs
+    shared: bool = False
+    #: "page": one value every component of the page shares by the field's name
+    scope: str | None = None
+    #: an event the browser calls with each value it writes, and its pace (ms)
+    notify: str | None = None
+    debounce: int | None = None
+    throttle: int | None = None
+
+    def manifest(self, initial: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"kind": "signal", "initial": initial}
+        if self.sync:
+            out["sync"] = True
+        if self.keep is not None:
+            out["keep"] = self.keep
+        if self.shared:
+            out["shared"] = True
+        if self.scope is not None:
+            out["scope"] = self.scope
+        if self.notify is not None:
+            n: dict[str, Any] = {"event": self.notify}
+            if self.debounce is not None:
+                n["debounce"] = self.debounce
+            if self.throttle is not None:
+                n["throttle"] = self.throttle
+            out["notify"] = n
+        return out
 
 
 @dataclass(frozen=True)
@@ -266,35 +301,144 @@ class State:
     and writes it in an on… attribute (``onClick={open = !open}``) with no
     round trip. It is never in the state the handlers see: reading or
     writing ``self.open`` in a handler raises.
+
+    ``vuka.State(sync=True)[T]`` is one the handlers share: the engine keeps a
+    replica of the browser's value, a handler reads it as ``self.tab`` (the
+    value as of the event) and a write is the browser's too, whatever it wrote
+    since. ``<ui.ModalOf for={repo}>`` takes such a signal. The other options
+    are Go's ``ui.State`` ones: ``keep="tab"`` stores the value in the browser
+    (``localStorage``, ``vuka:tab``), ``shared=True`` sends its writes to the
+    page's other tabs, ``scope="page"`` makes it one value every component of
+    the page shares by name (the browser's alone), and ``notify="on_tab"``
+    calls that event with each value the browser writes, paced by
+    ``debounce=`` or ``throttle=`` (milliseconds).
     """
+
+    def __init__(
+        self,
+        *,
+        sync: bool = False,
+        keep: str | None = None,
+        shared: bool = False,
+        scope: str | None = None,
+        notify: str | None = None,
+        debounce: int | None = None,
+        throttle: int | None = None,
+    ):
+        where = "vuka.State(…)"
+        if keep is not None and (not isinstance(keep, str) or not keep):
+            raise VukaError(f"{where}: keep is the key the browser stores the value under, a non-empty string, not {keep!r}")
+        if scope not in (None, "page"):
+            raise VukaError(f'{where}: scope is "page" (one value the page\'s components share) or none, not {scope!r}')
+        if scope is not None and (sync or notify is not None):
+            raise VukaError(f"{where}: a page-scoped signal is the browser's alone: no sync, no notify")
+        if notify is not None and (not isinstance(notify, str) or not notify.isidentifier()):
+            raise VukaError(f"{where}: notify names the event the browser calls, a method's name, not {notify!r}")
+        for k, v in (("debounce", debounce), ("throttle", throttle)):
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v <= 0):
+                raise VukaError(f"{where}: {k} is milliseconds, a positive int, not {v!r}")
+            if v is not None and notify is None:
+                raise VukaError(f"{where}: {k} paces notify=: name the event it calls")
+        if debounce is not None and throttle is not None:
+            raise VukaError(f"{where}: debounce or throttle, not both")
+        self._binding = SignalBinding(bool(sync), keep, bool(shared), scope, notify, debounce, throttle)
 
     def __class_getitem__(cls, tp: Any) -> Any:
         return Annotated[tp, SignalBinding()]
 
+    def __getitem__(self, tp: Any) -> Any:
+        return Annotated[tp, self._binding]
+
 
 class SignalField:
     """A signal's class attribute: the browser keeps its value, so an
-    instance has none to read or write."""
+    instance has none to read or write — but a synced one's, which a call
+    carries (the engine's replica) and a handler may write."""
 
-    def __init__(self, owner: str, name: str):
-        self.owner, self.name = owner, name
+    def __init__(self, owner: str, name: str, sync: bool = False, initial: Any = None):
+        self.owner, self.name, self.sync, self.initial = owner, name, sync, initial
 
     def _refuse(self, what: str) -> VukaError:
         return VukaError(
             f"{self.owner}.{self.name} is a vuka.State signal: the browser keeps it, so a handler can't {what} it. "
-            "Keep what the handler needs in a plain field, or pass it as the event's argument."
+            "Keep what the handler needs in a plain field, pass it as the event's argument, or sync it "
+            "(vuka.State(sync=True)[T]) for the handlers to share it."
         )
 
     def __get__(self, inst: Any, owner: Any = None) -> Any:
         if inst is None:
             return self
+        if self.sync:
+            values = inst.__dict__.get("_vuka_signals") or {}
+            return values[self.name] if self.name in values else copy.deepcopy(self.initial)
         raise self._refuse("read")
 
     def __set__(self, inst: Any, value: Any) -> None:
+        if self.sync:
+            inst.__dict__.setdefault("_vuka_signals", {})[self.name] = value
+            inst.__dict__.setdefault("_vuka_signal_writes", {})[self.name] = value
+            return
         raise self._refuse("write")
 
     def __delete__(self, inst: Any) -> None:
         raise self._refuse("delete")
+
+
+@dataclass(frozen=True)
+class SlotBinding:
+    """The ``Annotated`` metadata of a slot: how many values a scoped slot passes (None: plain markup)."""
+
+    args: int | None = None
+
+
+class Slot:
+    """Markup a caller writes inside a live component's tag (Go's ``vuka.Node`` field).
+
+    ``actions: vuka.Slot`` is filled by ``<slot:actions>…</slot:actions>`` in the
+    tag, and the component's markup renders it where it writes ``{actions}``
+    (``{actions}`` renders nothing when the tag left it out; ``ui.Has(actions)``
+    tells). ``row: vuka.Slot[Task, int]`` is a scoped slot: the component
+    passes it values, ``{row(t, i)}``, which the caller names with
+    ``<slot:row let={t, i}>``. A slot is no state: it is the caller's markup, in
+    the caller's scope, so a handler never reads it. The tag's own content is
+    ``{children}``, as a template component's.
+    """
+
+    def __class_getitem__(cls, tps: Any) -> Any:
+        n = len(tps) if isinstance(tps, tuple) else 1
+        return Annotated[None, SlotBinding(n)]
+
+
+class SlotField:
+    """A slot's class attribute: the caller's markup, which the engine renders and no handler reads."""
+
+    def __init__(self, owner: str, name: str):
+        self.owner, self.name = owner, name
+
+    def _refuse(self) -> VukaError:
+        return VukaError(
+            f"{self.owner}.{self.name} is a vuka.Slot: the caller's markup, which the engine renders where the "
+            f"component's markup writes {{{self.name}}}; a handler neither reads nor writes it"
+        )
+
+    def __get__(self, inst: Any, owner: Any = None) -> Any:
+        if inst is None:
+            return self
+        raise self._refuse()
+
+    def __set__(self, inst: Any, value: Any) -> None:
+        raise self._refuse()
+
+
+def slot_of(tp: Any) -> SlotBinding | None:
+    """A field annotation's slot: ``vuka.Slot`` (plain markup) or ``vuka.Slot[T, …]`` (scoped); None for state."""
+    if tp is Slot:
+        return SlotBinding()
+    if typing.get_origin(tp) is Annotated:
+        for m in typing.get_args(tp)[1:]:
+            if isinstance(m, SlotBinding):
+                return m
+    return None
 
 
 class Prop:
