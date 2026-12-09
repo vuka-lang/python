@@ -31,6 +31,7 @@ engine asks for them, as a Go form calls ``<Field>Choices``).
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import re
 import types
 import typing
@@ -59,6 +60,9 @@ class FieldDecl:
     msg: tuple[tuple[str, str], ...] = ()
     choices: tuple[tuple[str, str, str], ...] | None = None
     depends: tuple[str, ...] = ()
+    #: a file field's: the types it takes (the HTML attribute's list) and its largest size in bytes
+    accept: str | None = None
+    max_size: int | None = None
 
 
 def _choices(where: str, choices: Any) -> tuple[tuple[str, str, str], ...]:
@@ -93,6 +97,8 @@ def field(
     msg: dict[str, str] | None = None,
     choices: Any = None,
     depends: Any = None,
+    accept: str | None = None,
+    max_size: int | None = None,
 ) -> Any:
     """A form's field (a dataclass field): how it shows and what it checks, as a Go form's tags say.
 
@@ -101,7 +107,14 @@ def field(
     rules (``"required,max=80"``, ``"email"``, ``"len=5"``, ``"min=1"``) and ``msg`` a rule's own message
     (``{"required": "Accept the terms"}``); ``choices`` its values (a list, ``(value, label)`` pairs or a dict);
     ``depends`` the fields its ``<field>_choices`` follows, for a browser without script.
+    A file field (``vuka.FormFile``) takes ``accept`` (``"image/*,.pdf"``) and ``max_size`` (bytes;
+    10 MiB when left out). A date field (``datetime.date``, ``datetime.datetime`` or
+    ``datetime.time``) takes ``widget`` ``"date"``, ``"datetime-local"`` or ``"time"`` (its type's by default).
     """
+    if accept is not None and not isinstance(accept, str):
+        raise VukaError(f"vuka.field(accept=…): the types a file field takes, a string (\"image/*,.pdf\"), not {accept!r}")
+    if max_size is not None and (not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0):
+        raise VukaError(f"vuka.field(max_size=…): a file's largest size in bytes, a positive int, not {max_size!r}")
     if msg is not None and (
         not isinstance(msg, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in msg.items())
     ):
@@ -124,6 +137,8 @@ def field(
         msg=tuple(sorted((msg or {}).items())),
         choices=_choices("vuka.field(choices=…)", choices) if choices is not None else None,
         depends=tuple(depends or ()),
+        accept=accept,
+        max_size=max_size,
     )
     return dataclasses.field(default=default, default_factory=default_factory, metadata={"vuka": decl})
 
@@ -148,6 +163,55 @@ class Form:
         return Annotated[FormState, FormBinding(tp)]
 
 
+@dataclass(frozen=True)
+class RowFormBinding:
+    """The ``Annotated`` metadata of a row form: its dataclass."""
+
+    tp: type
+
+
+class RowForm:
+    """A form in a stream's rows (Go's form in stream rows): ``rename: vuka.RowForm[Rename]``.
+
+    A stream's rows are forgotten once sent, and so is a form in one: the page
+    keeps no state for it. The row's markup places it from the row's record,
+    ``<ui.RowForm form="rename" values={t} key={t.id} onSubmit={save_name(t.id)}/>``,
+    and the engine builds it at each render, checks it as it is submitted
+    (the fields' rules, the dataclass's ``clean`` methods) and, when it passes,
+    calls the event with its arguments and the checked values last
+    (``def save_name(self, id: int, form: Rename)``). The field errors it
+    raises (``vuka.Invalid``) come back to the row's form.
+    """
+
+    def __class_getitem__(cls, tp: Any) -> Any:
+        if not (isinstance(tp, type) and dataclasses.is_dataclass(tp)):
+            raise VukaError(f"vuka.RowForm[T]: T is a dataclass, the form's fields, not {tp!r}")
+        return Annotated[None, RowFormBinding(tp)]
+
+
+class RowFormField:
+    """A row form's class attribute: the engine builds the form in each row, so no instance holds one."""
+
+    def __init__(self, owner: str, name: str):
+        self.owner, self.name = owner, name
+
+    def __get__(self, inst: Any, owner: Any = None) -> Any:
+        if inst is None:
+            return self
+        raise VukaError(
+            f"{self.owner}.{self.name} is a vuka.RowForm: the engine builds it in each stream row from the row's "
+            "record, so a handler reads its values as the submit event's last argument"
+        )
+
+
+def row_form_of(tp: Any) -> RowFormBinding | None:
+    if typing.get_origin(tp) is Annotated:
+        for m in typing.get_args(tp)[1:]:
+            if isinstance(m, RowFormBinding):
+                return m
+    return None
+
+
 @dataclass
 class FormSpec:
     """A form field's form: its dataclass and its declaration, as the manifest takes it."""
@@ -159,9 +223,15 @@ class FormSpec:
     decl: list[dict[str, Any]]
     #: the fields whose choices the dataclass's <field>_choices gives
     dynamic: tuple[str, ...] = ()
+    #: the fields the dataclass's clean_<field> checks, and whether its clean checks the whole form
+    cleaned: tuple[str, ...] = ()
+    clean: bool = False
 
     def manifest(self) -> dict[str, Any]:
-        return {"type": self.tp.__name__, "fields": self.decl}
+        out: dict[str, Any] = {"type": self.tp.__name__, "fields": self.decl}
+        if self.clean:
+            out["clean"] = True
+        return out
 
     def zero(self) -> Any:
         """A form with its fields empty (their defaults where they have them)."""
@@ -172,8 +242,14 @@ class FormSpec:
         return self.tp(**kwargs)
 
 
-_ZERO = {"string": str, "int": int, "float": float, "bool": bool, "list": list}
+def _none() -> None:
+    return None
+
+
+_ZERO = {"string": str, "int": int, "float": float, "bool": bool, "list": list, "file": _none, "date": _none}
 _BASE = {str: "string", int: "int", float: "float", bool: "bool"}
+#: a date field's control by its type: the engine's widget for it
+_DATE_WIDGET = {datetime.date: "date", datetime.datetime: "datetime-local", datetime.time: "time"}
 
 
 def _kind(where: str, tp: Any) -> tuple[str, bool]:
@@ -184,6 +260,12 @@ def _kind(where: str, tp: Any) -> tuple[str, bool]:
         args = [a for a in typing.get_args(tp) if a is not type(None)]
         if len(args) == 1 and len(args) < len(typing.get_args(tp)):
             tp, optional = args[0], True
+    from ._uploads import FormFile
+
+    if tp is FormFile:
+        return "file", False  # no file is None, whatever the annotation: validate="required" asks for one
+    if tp in _DATE_WIDGET:
+        return "date", optional
     if tp in _BASE:
         kind = _BASE[tp]
         if optional and kind == "bool":
@@ -194,7 +276,10 @@ def _kind(where: str, tp: Any) -> tuple[str, bool]:
             raise VukaError(f"{where}: a list is optional already — none chosen is []; declare it list[str]")
         return "list", False
     tn = getattr(tp, "__name__", str(tp))
-    raise VukaError(f"{where}: a form's field is a str, int, float, bool or list[str] (or T | None), not {tn}")
+    raise VukaError(
+        f"{where}: a form's field is a str, int, float, bool, list[str], a date (datetime.date, datetime.datetime, "
+        f"datetime.time) or a file (vuka.FormFile), or T | None, not {tn}"
+    )
 
 
 def form_spec(owner: str, fname: str, tp: type) -> FormSpec:
@@ -203,7 +288,7 @@ def form_spec(owner: str, fname: str, tp: type) -> FormSpec:
     if not _NAME.match(tp.__name__):
         raise VukaError(f"{where}: the form's type name is its identity: letters, digits and _")
     hints = typing.get_type_hints(tp)
-    names, kinds, optional, decl, dynamic = [], {}, set(), [], []
+    names, kinds, optional, decl, dynamic, cleaned = [], {}, set(), [], [], []
     for f in dataclasses.fields(tp):
         fw = f"{where}.{f.name}"
         if not _NAME.match(f.name):
@@ -220,6 +305,22 @@ def form_spec(owner: str, fname: str, tp: type) -> FormSpec:
         for k in ("label", "help", "placeholder", "widget", "autocomplete", "validate"):
             if getattr(d, k):
                 out[k] = getattr(d, k)
+        if kind == "date" and "widget" not in out:
+            out["widget"] = _DATE_WIDGET[_bare(hints.get(f.name, Any))]
+        if kind == "date" and out["widget"] not in ("date", "datetime-local", "time"):
+            raise VukaError(f"{fw}: a date's widget is date, datetime-local or time, not {out['widget']!r}")
+        if (d.accept is not None or d.max_size is not None) and kind != "file":
+            raise VukaError(f"{fw}: accept and max_size are a file field's (vuka.FormFile)")
+        if d.accept:
+            out["accept"] = d.accept
+        if d.max_size:
+            out["max_size"] = d.max_size
+        cleaner = getattr(tp, f"clean_{f.name}", None)
+        if cleaner is not None:
+            if not callable(cleaner):
+                raise VukaError(f"{fw}: {tp.__name__}.clean_{f.name} checks the field: a method")
+            out["clean"] = True
+            cleaned.append(f.name)
         if d.msg:
             out["msg"] = dict(d.msg)
         method = getattr(tp, f"{f.name}_choices", None)
@@ -248,7 +349,20 @@ def form_spec(owner: str, fname: str, tp: type) -> FormSpec:
                     f"{where}.{d['name']}: depends on {dep!r}, which is no other field of the form"
                     f"{did_you_mean(dep, kinds)}"
                 )
-    return FormSpec(tp, tuple(names), kinds, frozenset(optional), decl, tuple(dynamic))
+    whole = getattr(tp, "clean", None)
+    if whole is not None and not callable(whole):
+        raise VukaError(f"{where}: {tp.__name__}.clean checks the form as a whole: a method")
+    return FormSpec(tp, tuple(names), kinds, frozenset(optional), decl, tuple(dynamic), tuple(cleaned), whole is not None)
+
+
+def _bare(tp: Any) -> Any:
+    """``T`` of ``T | None``."""
+    origin = typing.get_origin(tp)
+    if origin is Union or origin is types.UnionType:
+        args = [a for a in typing.get_args(tp) if a is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return tp
 
 
 def _record_values(spec: FormSpec, record: Any) -> dict[str, Any]:
@@ -350,7 +464,7 @@ class FormState:
         """The form's state for a reply: its values, and what the handler did (load, reset)."""
         from ._live import to_json
 
-        out: dict[str, Any] = {"values": to_json(self.values, self._name)}
+        out: dict[str, Any] = {"values": to_json(date_text(self._spec, self.values), self._name)}
         if self._op is not None:
             out["op"] = self._op
         return out
@@ -376,6 +490,23 @@ class FormState:
         return f"<vuka.Form {self._name}: {self.values!r}>"
 
 
+def date_text(spec: FormSpec, values: Any) -> Any:
+    """The form's values with its dates as the engine holds them: ``2026-12-08``, ``2026-12-08T14:30``, ``15:04``."""
+    dates = [n for n in spec.names if spec.kinds[n] == "date"]
+    if not dates:
+        return values
+    out = {f.name: getattr(values, f.name) for f in dataclasses.fields(values)}
+    for n in dates:
+        v = out.get(n)
+        if isinstance(v, datetime.datetime):
+            out[n] = v.strftime("%Y-%m-%dT%H:%M" if not v.second else "%Y-%m-%dT%H:%M:%S")
+        elif isinstance(v, datetime.date):
+            out[n] = v.isoformat()
+        elif isinstance(v, datetime.time):
+            out[n] = v.strftime("%H:%M" if not v.second else "%H:%M:%S")
+    return out
+
+
 def _complete(spec: FormSpec, vals: dict[str, Any]) -> dict[str, Any]:
     """The engine's values with every field: one it left out empty."""
     out = dict(vals)
@@ -394,12 +525,8 @@ def choices(worker: Any, params: dict[str, Any]) -> dict[str, Any]:
     """The choices call: a form's field's choices, its dataclass's ``<field>_choices`` run on the form's values."""
     from ._live import coerce
 
-    spec = worker._spec(params)
-    form, name = params.get("form"), params.get("field")
-    f = spec.fields.get(form) if isinstance(form, str) else None
-    fs = getattr(f, "form", None)
-    if fs is None:
-        raise HandlerError("bad_params", f"{spec.name} has no form field {form!r}")
+    spec, fs, form = _form_of(worker, params)
+    name = params.get("field")
     if name not in fs.dynamic:
         raise HandlerError("bad_params", f"{spec.name}.{form}: the field {name!r} gives no choices of its own")
     vals = params.get("values")
@@ -411,6 +538,84 @@ def choices(worker: Any, params: dict[str, Any]) -> dict[str, Any]:
         f"{fs.tp.__name__}.{name}_choices()", got if got is not None else []
     )]  # fmt: skip
     return {"choices": out}
+
+
+def _form_of(worker: Any, params: dict[str, Any]) -> tuple[Any, FormSpec, str]:
+    """The call's form: a form field's, or a row form's, by the name the call gives."""
+    spec = worker._spec(params)
+    form = params.get("form")
+    f = spec.fields.get(form) if isinstance(form, str) else None
+    fs = getattr(f, "form", None) or (spec.row_forms.get(form) if isinstance(form, str) else None)
+    if fs is None:
+        raise HandlerError("bad_params", f"{spec.name} has no form {form!r}")
+    return spec, fs, str(form)
+
+
+def clean(worker: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """The clean call: a field's check (its dataclass's ``clean_<field>``) or the form's
+    (``clean``, field ``""``), run on the form's values: ``{"errors": {field: [messages]}}``.
+
+    A check returns nothing (it passes), a message, or messages; the form's own
+    may return ``{field: message}`` (``""`` the form's summary); one raising
+    ``vuka.Invalid`` answers its errors. ``live`` is true while the visitor is
+    still typing: a slow check, or one reaching outside, may pass then and
+    answer on submit.
+    """
+    from ._errors import Invalid
+    from ._live import coerce
+
+    _, fs, form = _form_of(worker, params)
+    name = params.get("field") or ""  # "" (or none): the form's own check
+    vals = params.get("values") or {}
+    if not isinstance(name, str) or not isinstance(vals, dict):
+        raise HandlerError("bad_params", "clean: field is a string and values an object")
+    if name and name not in fs.cleaned:
+        raise HandlerError("bad_params", f"{fs.tp.__name__}: the field {name!r} has no clean_{name}")
+    if not name and not fs.clean:
+        raise HandlerError("bad_params", f"{fs.tp.__name__} has no clean method")
+    values = coerce(_complete(fs, vals), fs.tp, form)
+    method = getattr(values, f"clean_{name}" if name else "clean")
+    live = bool(params.get("live"))
+    try:
+        got = method(live=live) if _takes_live(method) else method()
+    except Invalid as e:
+        return {"errors": {k: list(v) if isinstance(v, (list, tuple)) else [str(v)] for k, v in e.errors.items()}}
+    return {"errors": _clean_errors(fs, name, got)}
+
+
+def _takes_live(method: Any) -> bool:
+    import inspect
+
+    try:
+        return "live" in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _clean_errors(fs: FormSpec, name: str, got: Any) -> dict[str, list[str]]:
+    where = f"{fs.tp.__name__}.{'clean_' + name if name else 'clean'}()"
+    if got is None or got == "" or got == [] or got == {}:
+        return {}
+    if isinstance(got, str):
+        return {name: [got]}
+    if isinstance(got, (list, tuple)) and all(isinstance(m, str) and m for m in got):
+        return {name: list(got)}
+    if isinstance(got, dict) and not name:
+        out: dict[str, list[str]] = {}
+        for k, v in got.items():
+            if not isinstance(k, str) or (k and k not in fs.kinds):
+                raise HandlerError("bad_result", f"{where}: {k!r} is no field of the form{did_you_mean(str(k), fs.kinds)}")
+            msgs = [v] if isinstance(v, str) else list(v) if isinstance(v, (list, tuple)) else None
+            if not msgs or not all(isinstance(m, str) and m for m in msgs):
+                raise HandlerError("bad_result", f"{where}: {k!r}: a message or messages, not {v!r}")
+            out[k] = msgs
+        return out
+    raise HandlerError(
+        "bad_result",
+        f"{where}: a check returns nothing (it passes), a message or messages"
+        + (", or {field: message} for the form" if not name else "")
+        + f", not {got!r}",
+    )
 
 
 #: the app's forms config (vuka.configure_forms), the manifest's "forms"; None: the engine's defaults

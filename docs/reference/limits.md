@@ -15,11 +15,13 @@ serving.
   give the key in the decorator, `@vuka.live(key="…")`. Pages with the
   same key and URL may share one render of a broadcast; pages with
   query-bound `Url` fields never share.
-- **Handlers can't read signals.** A `vuka.State[T]` field is the
+- **Handlers read synced signals only.** A `vuka.State[T]` field is the
   browser's: reading or writing `self.<signal>` in a handler raises at
-  the call, and the markup can't read a signal where the server decides
-  what renders (an `if`, a loop, an event's argument: error
-  [E0377](https://vuka-lang.github.io/errors/E0377)).
+  the call unless it is synced (`vuka.State(sync=True)[T]`), and the
+  markup can't read a signal where the server decides what renders (an
+  `if`, a loop, an event's argument: error
+  [E0377](https://vuka-lang.github.io/errors/E0377)). A derived signal
+  (Go's `ui.Derived`) has no Python spelling yet.
 - **The markup language for Python pages is a subset**: state paths and
   literals in holes, expressions over them, `if`/`else`,
   `for _, it := range items` loops, event bindings, form submits, JS

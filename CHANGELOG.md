@@ -7,6 +7,12 @@ release may change the API while the SDK is in beta.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+Parity with the vuka v2.29.0 host protocol and IR (vuka-lang/vuka#800,
+#807, #814, #821, #825, #826, #827, #828, #829). Needs the vuka v2.29.0
+engine and compiler.
+
 ### Added
 
 - Calls from markup (vuka-lang/ui#203, vuka-lang/web#266): a page's markup
@@ -32,6 +38,61 @@ release may change the API while the SDK is in beta.
   `components/order_row.py` pairs with `components/order-row.vuka.html` with
   no list to maintain; a class of another name, or two, is an error with
   its file and line.
+- Slots on live components: a `vuka.Slot` field is a place the tag fills
+  with `<slot:name>`, rendered where the markup writes `{name}`;
+  `vuka.Slot[T, int]` is a scoped slot the markup calls, `{row(r, i)}`, the
+  caller naming its values with `let`. `{children}` renders the tag's
+  content. A slot's markup is the caller's: its reads and events are the
+  page's. `ui.Has(name)` tells whether the tag filled it, a fallback inside
+  the component's own `<slot:name>` shows when it didn't, and a quoted
+  attribute sets it to its text. The manifest declares `slots` and
+  `children`; `vuka ir -live` takes params of type `slot`, with `args` for
+  a scoped one.
+- Markup props: a live component's `vuka.Html` prop is declared as the
+  compiler's `html` param, and takes only markup the caller trusts — a
+  `vuka.Html` field, a literal, a `+` of those, or a `@vuka.computed` method
+  declared `-> vuka.Html` (the manifest's `html_methods`, `vuka ir -methods
+  name:html`).
+- Synced signals and the `signals` cap: `vuka.State(sync=True)[T]` is read
+  and written by the handlers (a call carries the browser's writes, a reply
+  the handler's), with `keep=`, `shared=`, `scope="page"` and `notify=` with
+  `debounce=` or `throttle=`. `<ui.ModalOf for={sig}>` renders its content
+  from such a signal (`sigval`). A live component's signals are its own.
+- Forms: file fields (`vuka.FormFile | None`, `vuka.field(accept=…,
+  max_size=…)`), read in the submit's handler; date fields
+  (`datetime.date`, `datetime.datetime`, `datetime.time`); `clean_<field>`
+  and `clean` methods on the form's dataclass, answering the engine's
+  `clean` call; forms in stream rows (`vuka.RowForm[T]` and
+  `<ui.RowForm form="…" values={row} key={row.id} onSubmit={ev(row.id)}/>`,
+  the manifest's `row_forms`); a form's `onSuccess`, `onError` and
+  `onInvalid` chains.
+- `vuka.testing`: an event carries the browser's writes of synced signals,
+  `live.click("look", states={"tab": "env"})`, and `live.signal_key(name)`
+  names a signal's key.
+- The startup check reads the v2.29.0 IR: loops over a count (`for i :=
+  range n`), a loop's index, statements (`n := x`, `switch`), markup funcs,
+  slots and their `cslot`, `act` and `has`, `icon`, `show`, `bclass`,
+  `lazy` (its `init`), `temporary`, forwarded attributes and `asChild`, and
+  `sigval`. A loop's index and a statement's name were read as missing
+  fields.
+
+### Changed
+
+- Arguments the markup writes whole ride the event's name
+  (`data-vk-on-click="c1:add:7"`), and a keyed loop's items carry their
+  key (`data-vk-key`), as a Go page's do (vuka-lang/vuka#828).
+- `vuka.State` signals the page doesn't sync still raise when a handler
+  reads them; the message names `sync=True`.
+
+### Not yet
+
+- A live component's `<slot:children>` fallback (the engine tells a
+  template component's call alone whether it has content): a startup error
+  says so. Repeated slots (a list of slot structs), required slots and
+  slots on template components without a class. Layouts with state or
+  signals (a Python layout is markup). A count loop over an untyped field
+  keyed by its number (`for i := range items { <li key={i}> }`). Derived
+  signals.
 
 ## [0.2.3] - 2026-12-06
 
@@ -315,7 +376,8 @@ The first release on PyPI.
   platform), the SDK finds `go install`ed binaries on `PATH` or in the Go bin
   directories, and says how to get them when it finds none.
 
-[Unreleased]: https://github.com/vuka-lang/python/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/vuka-lang/python/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/vuka-lang/python/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/vuka-lang/python/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/vuka-lang/python/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vuka-lang/python/compare/v0.2.0...v0.2.1

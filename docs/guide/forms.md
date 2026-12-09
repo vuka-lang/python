@@ -106,7 +106,27 @@ it a must. A `list[str]` is a checkbox per choice.
 | `msg` | a rule's own message: `{"required": "Accept the terms to continue"}` |
 | `choices` | the values: a list, `(value, label)` pairs, `(value, label, group)` triples, or a dict |
 | `depends` | the fields a `<field>_choices` method follows (see below) |
+| `accept`, `max_size` | a file field's: the types it takes (`"image/*,.pdf"`) and its largest size in bytes (10 MiB by default) |
 | `default`, `default_factory` | as on a dataclass field |
+
+**Dates** are `datetime.date`, `datetime.datetime` or `datetime.time`
+fields: a date control, a date and time (`datetime-local`), or a time,
+holding `2026-12-08`, `2026-12-08T14:30` or `14:30`; `widget=` picks another
+of the three. `T | None` may stay empty.
+
+**Files** are `vuka.FormFile | None` fields. The browser sends the file
+ahead, with a progress bar, or posts it with the form without script; the
+form keeps it while the visitor fixes other fields. The submit's handler
+reads it — `f.avatar.name`, `.size`, `.type`, `.read()`, `.open()` — and
+the file is consumed when the handler succeeds. `validate="required"` asks
+for one; with none the field is `None`.
+
+```python
+@dataclass
+class Photo:
+    caption: str = vuka.field()
+    avatar: vuka.FormFile | None = vuka.field(accept="image/*", max_size=2_000_000, validate="required")
+```
 
 ### Choices that depend on other fields
 
@@ -211,6 +231,32 @@ errors: whatever it set on `self` before raising is dropped. Only a
 form's submit handler takes field errors; from any other handler,
 `vuka.Invalid` fails the call with the code `invalid`.
 
+### Checks of the form's own: `clean`
+
+A check that belongs to the form rather than to one submit lives on the
+dataclass. `clean_<field>(self, live=False)` checks a field once its rules
+passed; `clean(self)` checks the form as a whole, after every field's. Each
+returns nothing when the form passes, a message (or a list of them) when it
+doesn't, and `clean` may return `{field: message}`, `""` for the form's
+summary. They run on every submit, and as the visitor goes: `live` is
+`True` then, so a check that is slow or reaches outside may pass and answer
+on submit.
+
+```python
+@dataclass
+class Account:
+    email: str = vuka.field(widget="email", validate="email")
+    password: str = vuka.field(widget="password")
+
+    def clean_email(self, live=False):
+        if not live and self.email in TAKEN:
+            return "That email address is already registered"
+
+    def clean(self):
+        if self.password == self.email:
+            return {"password": "Choose a password that isn't your email"}
+```
+
 ### On a plain form
 
 `vuka.Invalid` works on an ordinary `<form>` too, with no `vuka.Form`
@@ -249,6 +295,71 @@ class RegisterPage(vuka.Live):
 
 The errors stay until the form is submitted again; the next submit
 without errors clears them.
+
+## Forms in stream rows
+
+A stream's rows are forgotten once sent, and so is a form in one: no state
+holds it. `vuka.RowForm[T]` declares the form, and each row's markup places
+it from the row's record:
+
+<!-- docs:app rows -->
+<!-- docs:nobuild -->
+```vuka-html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+from dataclasses import dataclass
+
+import vuka
+
+
+@dataclass
+class Task:
+    id: int
+    name: str
+
+
+@dataclass
+class Rename:
+    name: str = vuka.field(validate="required")
+
+
+@vuka.live("/")
+class Tasks(vuka.Live):
+    tasks: vuka.Stream[Task]
+    rename: vuka.RowForm[Rename]
+
+    def mount(self):
+        self.tasks.insert(Task(1, "one"), Task(2, "two"))
+
+    def save_name(self, id: int, form: Rename):
+        if form.name == "taken":
+            raise vuka.Invalid(name="That name is taken")
+        self.tasks.insert(Task(id, form.name))
+</script>
+
+<ul>
+  for _, t := range tasks.Rows() {
+    <li key={t.id}>
+      <ui.RowForm form="rename" values={t} key={t.id} onSubmit={save_name(t.id)} submitLabel="Save"/>
+    </li>
+  }
+</ul>
+```
+
+The engine builds the form from `values` at each render, checks it as it is
+submitted (its rules, its `clean` methods) and calls the event with its
+arguments and the checked values last. Its errors, and the handler's
+`vuka.Invalid`, come back to that row's form without rendering the row.
+
+## After a submit: `onSuccess`, `onError`, `onInvalid`
+
+A `<ui.Form>` runs a chain of browser commands after a submit: on success,
+on an error, or when its checks fail.
+
+<!-- docs:nobuild -->
+```vuka-html
+<ui.Form for={signup} onSubmit={save} onSuccess={ui.JS.Hide(ui.Sel("#dialog"))} onError={ui.JS.Show(ui.Sel("#help"))}/>
+```
 
 ## Without script
 

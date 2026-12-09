@@ -56,7 +56,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _aio, _calls, _context, _crons, _di, _endpoints, _flash, _forms, _identity, _raw, _routes, _stream
+from . import _aio, _calls, _context, _crons, _di, _endpoints, _flash, _forms, _identity, _raw, _routes, _stream, _uploads
 from . import jobs as _jobs
 from ._errors import HandlerError, Invalid, UserError, did_you_mean, site
 from ._guard import GuardSpec
@@ -189,6 +189,8 @@ class Worker:
             return self.call(params)
         if method == "choices":
             return _forms.choices(self, params)
+        if method == "clean":
+            return _forms.clean(self, params)
         raise HandlerError("unknown_method", f"the host has no method {method!r}")
 
     def _spec(self, params: dict[str, Any]) -> ComponentSpec:
@@ -209,7 +211,7 @@ class Worker:
 
     def mount(self, params: dict[str, Any]) -> Reply:
         spec = self._spec(params)
-        inst = spec.new(self._state(params), "mount")
+        inst = spec.new(self._state(params), "mount", signals=params.get("signals"))
 
         def reply() -> dict[str, Any]:
             return {"state": spec.dump(inst), "subscribe": spec.topics(inst), **spec.extras(inst)}
@@ -228,7 +230,7 @@ class Worker:
             raise HandlerError("bad_params", "args must be a list")
         state = self._state(params)
         func = spec.event(event)
-        inst = self._new(spec, state, "event")
+        inst = self._new(spec, state, "event", params)
         return self._call(spec, inst, func, "event", params, lambda: self._result(spec, inst, state), args, event)
 
     def info(self, params: dict[str, Any]) -> Reply:
@@ -241,7 +243,7 @@ class Worker:
                 return {"state": state}
             if not isinstance(diff, dict):
                 raise HandlerError("bad_params", "presence must be an object")
-            inst = self._new(spec, state, "info")
+            inst = self._new(spec, state, "info", params)
             return self._call(
                 spec,
                 inst,
@@ -253,7 +255,7 @@ class Worker:
             )
         if not spec.has_info:
             return {"state": state}
-        inst = self._new(spec, state, "info")
+        inst = self._new(spec, state, "info", params)
         return self._call(
             spec,
             inst,
@@ -269,7 +271,7 @@ class Worker:
         rebinds them into the state it sends), so without an ``update(self)``
         hook the state passes through."""
         spec = self._spec(params)
-        inst = self._new(spec, self._state(params), "update")
+        inst = self._new(spec, self._state(params), "update", params)
         if spec.has_update:
             return self._call(
                 spec, inst, spec.method("update"), "update", params, lambda: self._result(spec, inst, None)
@@ -286,7 +288,7 @@ class Worker:
             raise HandlerError("bad_params", "changed must be a list of field names")
         if not spec.has_on_change:
             return {"state": state}
-        inst = self._new(spec, state, "change")
+        inst = self._new(spec, state, "change", params)
         return self._call(
             spec,
             inst,
@@ -305,7 +307,7 @@ class Worker:
         if not isinstance(group, str):
             raise HandlerError("bad_params", "group must be a string")
         loader = spec.loader(group)
-        inst = self._new(spec, self._state(params), "load")
+        inst = self._new(spec, self._state(params), "load", params)
         return self._call(spec, inst, loader.func, "load", params, lambda: {"state": spec.dump(inst)})
 
     def call(self, params: dict[str, Any]) -> Reply:
@@ -326,7 +328,7 @@ class Worker:
         args, steps = params.get("args") or [], params.get("then") or []
         if not isinstance(args, list) or not isinstance(steps, list):
             raise HandlerError("bad_params", "call: args and then must be lists")
-        inst = self._new(spec, self._state(params), "call")
+        inst = self._new(spec, self._state(params), "call", params)
         ctx = _di.context_of("call", params, name, dev=self.dev)
         container = self.container
         if not _aio.is_async(c.func):
@@ -419,6 +421,7 @@ class Worker:
 
         if not _aio.is_async(func):
             token = _context.begin()
+            reading = _uploads.current_reader.set(self.read_upload)  # a form's files read with this event
             try:
                 try:
                     result = container.call(spec, inst, func, ctx, args)
@@ -426,6 +429,7 @@ class Worker:
                     return self._invalid(call, params, e)
             finally:
                 names = _context.end(token)
+                _uploads.current_reader.reset(reading)
             if isinstance(result, Invalid):
                 return self._invalid(call, params, result)
             inst._vuka_result = result
@@ -433,6 +437,7 @@ class Worker:
 
         async def run() -> dict[str, Any]:
             token = _context.begin()
+            _uploads.current_reader.set(self.read_upload)
             try:
                 try:
                     result = await container.acall(spec, inst, func, ctx, args)
@@ -474,8 +479,9 @@ class Worker:
             return
         out.update(pushes)
 
-    def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str) -> Any:
-        return spec.new(state, phase, resubscribe=self.resubscribe)
+    def _new(self, spec: ComponentSpec, state: dict[str, Any], phase: str, params: dict[str, Any] | None = None) -> Any:
+        """An instance for a call: its state, and its synced signals' values as the call carries them."""
+        return spec.new(state, phase, resubscribe=self.resubscribe, signals=(params or {}).get("signals"))
 
     def _result(self, spec: ComponentSpec, inst: Any, before: dict[str, Any] | None) -> dict[str, Any]:
         """A call's reply: the new state, and the topics when they changed

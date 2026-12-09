@@ -151,7 +151,104 @@ class Board(vuka.Live):
   fields, uploads, streams, presence and forms belong to pages, and a
   component declaring one is a startup error; pass a page's value down as a
   prop. A component has no `imports=` or `@vuka.computed` yet: compute in
-  the page, or in `mount`.
+  the page, or in `mount`. A tag passes a component its props, slots and
+  content alone: no other attributes, and no action props (`onPick={…}`).
+
+### Slots and content
+
+A live component takes markup from the tag that places it. `{children}`
+in its markup is the tag's content; a `vuka.Slot` field is a named place
+the tag fills with `<slot:name>`; `vuka.Slot[T, int]` is a **scoped slot**,
+which the component calls with values (`{row(r, i)}`) that the caller names
+with `let`.
+
+<!-- docs:app slots -->
+<!-- docs:nobuild -->
+```vuka-html
+<!-- components/panel.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.component
+class Panel(vuka.Live):
+    title: str = ""
+    rows: list = []
+    actions: vuka.Slot
+    row: vuka.Slot[dict, int]
+    _opened: int = 0
+
+    def open(self):
+        self._opened += 1
+</script>
+
+<section class="panel">
+  <h1>{title}</h1>
+  if ui.Has(actions) {
+    <nav>{actions}</nav>
+  }
+  <ul>
+    for i, r := range rows {
+      <li>{row(r, i)}</li>
+    }
+  </ul>
+  <div>{children}</div>
+  <button onClick={open}>opened {_opened}</button>
+</section>
+```
+
+<!-- docs:app slots -->
+<!-- docs:nobuild -->
+```vuka-html
+<!-- pages/index.vuka.html -->
+<script lang="python">
+import vuka
+
+
+@vuka.live("/")
+class Orders(vuka.Live):
+    count: int = 2
+    items: list = [{"name": "a"}, {"name": "b"}]
+
+    def add(self):
+        self.count += 1
+</script>
+
+<main>
+  <components.Panel title="Orders" rows={items}>
+    <slot:actions><button onClick={add}>New</button></slot:actions>
+    <slot:row let={r, i}><b>{i + 1}.</b> {r.name}</slot:row>
+    <p>{count} orders</p>
+  </components.Panel>
+</main>
+```
+
+- **The markup is the caller's.** A slot's content reads the page's state
+  and binds the page's events (`add` above is the page's), wherever the
+  component renders it; the component's own events (`open`) are its own.
+- **A slot left out renders nothing**, or the markup inside the component's
+  own `<slot:actions>…</slot:actions>` as a fallback; `ui.Has(actions)`
+  tells whether the tag filled it. A quoted attribute sets a slot to its
+  text (`actions="Save"`). The tag's content has no fallback in a live
+  component (`<slot:children>` is a template component's).
+- **A slot is no state.** It isn't a prop and no handler reads it: reading
+  `self.actions` raises. A component passes a slot on to another as an
+  attribute (`actions={actions}`) or inside a slot of its own.
+
+### Markup props
+
+A `vuka.Html` prop takes markup and writes it as is (`innerHTML={body}`, or
+a hole). It takes only what the caller trusts: a `vuka.Html` field, a
+string literal, a `+` of those, or a `@vuka.computed` method declared
+`-> vuka.Html`. A plain string field, or a method returning `str`, is a
+startup error naming the argument.
+
+### Signals in a component
+
+A component's `vuka.State` fields are its own browser state, each placement
+its own: `open: vuka.State[bool] = False` and `onClick={open = !open}` in
+its markup work as on a page, and a synced one
+(`vuka.State(sync=True)[T]`) is read by the instance's handlers.
 
 ## The ui kit
 

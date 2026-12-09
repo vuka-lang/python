@@ -110,8 +110,9 @@ def load_pair(py: Path, markup: Path, name: str) -> _live.ComponentSpec:
 
 
 def param(f: _live.FieldSpec) -> str:
-    """A prop's type as the compiler declares it: a literal given a tag is checked against it."""
-    if f.kind in ("string", "int", "float", "bool"):
+    """A prop's type as the compiler declares it: a literal given a tag is checked against it,
+    and a vuka.Html prop takes only markup the caller trusts."""
+    if f.kind in ("string", "int", "float", "bool", "html"):
         return f.kind
     if isinstance(f.default, (list, tuple)):
         return "list"
@@ -122,7 +123,10 @@ def param(f: _live.FieldSpec) -> str:
 
 def declaration(spec: _live.ComponentSpec) -> dict[str, object]:
     """``vuka ir -live``'s entry for the component: its name and props."""
-    return {
-        "name": spec.name,
-        "params": [{"name": f.name, "type": param(f)} for f in spec.fields.values() if f.prop],
-    }
+    params: list[dict[str, object]] = [{"name": f.name, "type": param(f)} for f in spec.fields.values() if f.prop]
+    for name, args in spec.slots.items():
+        params.append({"name": name, "type": "slot", **({"args": args} if args is not None else {})})
+    out: dict[str, object] = {"name": spec.name, "params": params}
+    if spec.signals:
+        out["signals"] = sorted(spec.signals)  # its own browser state, as a page's -signals
+    return out

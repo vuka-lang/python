@@ -21,6 +21,7 @@ from . import (
     _identity,
     _ir,
     _layouts,
+    _live,
     _pages,
     _raw,
     _reads,
@@ -95,12 +96,14 @@ class App:
             out.append("presence")
         if any(p.spec.has_on_change for p in self.pages):
             out.append("bind")
-        if "form" in kinds:
-            out.append("forms")
+        if "form" in kinds or any(p.spec.row_forms for p in self.pages):
+            out.append("forms")  # the choices and clean calls
         if _ir.uses_kit([p.spec.ir for p in self.pages] + [lay.ir for lay in self.layouts.values()]):
             out.append("kit")
         if any(p.spec.loaders for p in self.pages):
             out.append("deferred")
+        if any(c.synced for c in self.components.values()):
+            out.append("signals")  # synced signals: calls carry their values, replies the handlers' writes
         if self.crons:
             out.append("crons")
         if self.jobs:
@@ -211,7 +214,8 @@ def load_app(
             if spec.imports:
                 kw["imports"] = dict(spec.imports)
             if spec.computed:
-                kw["methods"] = sorted(spec.computed)
+                # name:html: a method returning vuka.Html, markup a component's vuka.Html prop takes
+                kw["methods"] = [n + (":html" if _live.returns_html(spec.computed[n].func) else "") for n in sorted(spec.computed)]
             if by_context:
                 kw.update(context=context, state=list(spec.fields))
             spec.ir = compile_ir(page.header.markup, page.path.name, page.display, **kw)

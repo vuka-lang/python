@@ -226,11 +226,21 @@ def signal_paths(tree: Any) -> Iterator[list[str]]:
             yield value
 
 
+def sigvals(tree: Any) -> Iterator[list[str]]:
+    """Every synced signal a tree reads where the server renders (``{"sigval": [...]}``, ``ui.ModalOf``'s value)."""
+    for kind, value in _walk(tree, ()):
+        if kind == "sigval":
+            yield value
+
+
 def _walk(tree: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
     if not isinstance(tree, dict):
         return
     for d in tree.get("d") or []:
         yield from _dyn(d, scope)
+        if isinstance(d, dict) and d.get("t") == "let" and not d.get("set") and isinstance(d.get("name"), str):
+            # a statement's name (n := x) is bound for the rest of its tree and the trees inside it
+            scope = scope + (d["name"],)
 
 
 def _operand(op: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
@@ -251,6 +261,13 @@ def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield from _path(x["p"], scope)
     if "sig" in x:
         yield ("signal", x["sig"])
+    if "sigval" in x:
+        yield ("sigval", x["sigval"])
+    slot = x.get("slot")
+    if isinstance(slot, dict):
+        # markup handed to a component (a slot, an action, a markup func): the caller's scope, with its let names
+        lets = tuple(n for n in slot.get("let") or () if isinstance(n, str))
+        yield from _walk(slot.get("tree"), scope + lets)
     for a in x.get("args") or []:
         yield from _expr(a, scope)
     for st in x.get("then") or []:  # the steps over a call's result
@@ -265,8 +282,14 @@ def _expr(x: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
 PAGE_ROOT = "$page"
 
 
+#: The engine's own names a compiled tree reads: whether the tag gave the component content
+#: (``<slot:children>``'s fallback); the page's title and crumbs.
+CHILDREN = "__children"
+_ENGINE = frozenset((PAGE_ROOT, CHILDREN))
+
+
 def _path(p: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
-    if isinstance(p, list) and p and p[0] not in scope and p[0] != PAGE_ROOT:
+    if isinstance(p, list) and p and p[0] not in scope and p[0] not in _ENGINE:
         yield ("path", p)
 
 
@@ -299,8 +322,51 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield from _walk(d.get("then"), scope)
         yield from _walk(d.get("else"), scope)
     elif t == "for":
+        # over a list (over) or a count (count: a path, a literal or an expression);
+        # as names the item (or the number), index the item's position
         yield from _path(d.get("over"), scope)
-        yield from _walk(d.get("tree"), scope + (d.get("as"),))
+        if "count" in d:
+            yield from _operand(d.get("count"), scope)
+        bound = tuple(n for n in (d.get("as"), d.get("index")) if isinstance(n, str) and n != "_")
+        yield from _walk(d.get("tree"), scope + bound)
+    elif t == "let":
+        # n := x (or, with set, n = x): the value read where it stands; _walk binds the name after it.
+        # A markup func (a slot bound to a name) sees its own name, so it may call itself.
+        x = d.get("x")
+        name = d.get("name")
+        own = (name,) if isinstance(x, dict) and "slot" in x and isinstance(name, str) else ()
+        yield from _expr(x, scope + own)
+    elif t == "cslot":
+        # a component renders a slot it was given ({actions}, {row(r, i)}): the slot's path, its let values
+        yield from _path(d.get("p"), scope)
+        for a in d.get("args") or []:
+            yield from _operand(a, scope)
+        yield from _walk(d.get("fallback"), scope)
+    elif t in ("act", "spread"):
+        # an action prop forwarded to an element, a param's attributes spread on one: the prop's path
+        yield from _path(d.get("p"), scope)
+    elif t == "icon":
+        return  # ui.Icon(name, class): constants
+    elif t == "show":
+        yield from _expr(d.get("x"), scope)
+    elif t == "bclass":
+        for part in d.get("parts") or []:
+            yield from _operand(part, scope)
+        on = d.get("on")
+        for x in on.values() if isinstance(on, dict) else ():
+            yield from _expr(x, scope)
+    elif t == "temporary":
+        yield from _operand(d.get("of"), scope)
+        yield from _walk(d.get("tree"), scope)
+    elif t == "lazy":
+        yield from _expr(d.get("when"), scope)
+        for k in ("tree", "loading", "init"):
+            yield from _walk(d.get(k), scope)
+    elif t == "fwdel":
+        # a component's forward element: its own attributes and content
+        for a in d.get("attrs") or []:
+            yield from _fwd_attr(a, scope)
+        yield from _walk(d.get("kids"), scope)
     elif t == "await":
         # then and the fallback read the page's state; the error tree also
         # its let variable (the error's message), which isn't a field
@@ -331,6 +397,16 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         for a in args.values() if isinstance(args, dict) else ():
             yield from _operand(a, scope)
         yield from _walk(d.get("children"), scope)
+        if "key" in d:
+            yield from _operand(d.get("key"), scope)
+        # what the tag passes on to the forward element, and its asChild
+        for a in d.get("fwd") or []:
+            yield from _fwd_attr(a, scope)
+        child = d.get("aschild")
+        if isinstance(child, dict):
+            for a in child.get("attrs") or []:
+                yield from _fwd_attr(a, scope)
+            yield from _walk(child.get("kids"), scope)
     elif t == "island":
         for op in (d.get("props") or {}).values():
             yield from _operand(op, scope)
@@ -346,6 +422,17 @@ def _dyn(d: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
         yield from _ops(d.get("ops"), scope)
     else:
         yield from _node(d, scope)
+
+
+def _fwd_attr(a: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+    """An attribute a tag passes on, or a forward element's own: a value, the parts of a text, or a tree."""
+    if not isinstance(a, dict):
+        return
+    if "x" in a:
+        yield from _operand(a["x"], scope)
+    for part in a.get("parts") or []:
+        yield from _operand(part, scope)
+    yield from _walk(a.get("tree"), scope)
 
 
 def _ops(ops: Any, scope: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
@@ -424,6 +511,14 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
             "(did you mean to read the signed-in user, ctx.user?)"
         )
     _check_awaits(spec, tree, display, markup)
+    if getattr(spec, "embedded", False) and _reads_children_flag(tree):
+        line = _line_of(markup, r"<slot:children\b")
+        where = f"{display}:{line}" if line else display
+        raise VukaError(
+            f"{where}: <slot:children> gives a fallback for the tag's content, and {spec.name} is a live component, "
+            "whose content the engine renders without telling it whether there is any: write {children} alone "
+            "(a template component, with no Python class, takes the fallback)"
+        )
     for ev in events(tree):
         if ev in spec.events or ev in spec.write_names:
             continue
@@ -459,6 +554,16 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
                 f"{where}: the markup ranges over {name}.Rows(), but {name} {what} of {spec.name}: "
                 f"declare it a stream, {name}: vuka.Stream[Row]"
             )
+    for p in sigvals(tree):
+        root = p[0] if isinstance(p, list) and p else p
+        if root in getattr(spec, "synced", ()):
+            continue
+        why = (
+            f"{root} is the browser's alone: sync it, {root}: vuka.State(sync=True)[…]"
+            if root in spec.signals
+            else f"{root} isn't a vuka.State field of {spec.name}"
+        )
+        raise VukaError(f"{display}: the markup reads the signal {root}'s value where the server renders (ui.ModalOf), but {why}")
     for p in signal_paths(tree):
         root = p[0] if isinstance(p, list) and p else p
         if root in spec.signals:
@@ -486,7 +591,7 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
                 f"{where}: the markup reads {'.'.join(map(str, p))}, but {root} is a stream, whose rows the page "
                 f"keeps: range over {root}.Rows() as its element's only content"
             )
-        if root in spec.fields or root in variables:
+        if root in spec.fields or root in variables or root in getattr(spec, "slots", ()):
             continue
         if root in spec.signals:
             raise VukaError(
@@ -517,6 +622,15 @@ def check(spec: ComponentSpec, tree: Any, display: str, markup: str, variables: 
             f"{where}: innerHTML={{{root}}} writes markup as is, so {root} must be a vuka.Html field "
             f"({root}: vuka.Html), the app's mark that it trusts the markup; {what}"
         )
+
+
+def _reads_children_flag(x: Any) -> bool:
+    """Whether a tree reads the engine's flag for content given (``<slot:children>``'s fallback)."""
+    if isinstance(x, list):
+        return x == [CHILDREN] or any(_reads_children_flag(e) for e in x)
+    if isinstance(x, dict):
+        return any(_reads_children_flag(v) for v in x.values())
+    return False
 
 
 def check_vars(tree: Any, variables: Any, display: str, markup: str, *, shadow: Any = ()) -> None:

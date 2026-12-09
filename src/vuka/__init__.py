@@ -73,9 +73,9 @@ from ._crons import cron
 from ._di import Context, override, provide
 from ._endpoints import Request, Response, delete, get, patch, post, put, route
 from ._errors import Invalid, UserError, VukaError
-from ._fields import Bind, Deferred, Presence, State, Stream, Upload, Url, defer
+from ._fields import Bind, Deferred, Presence, Slot, State, Stream, Upload, Url, defer
 from ._flash import flash
-from ._forms import Form, FormState, configure_forms, field
+from ._forms import Form, FormState, RowForm, configure_forms, field
 from ._guard import Redirect, Refuse, guard
 from ._html import Html
 from ._identity import (
@@ -99,7 +99,7 @@ from ._reads import From, query
 from ._routes import url, url_path
 from ._run import publish, run
 from ._stream import Event, sse, stream
-from ._uploads import UploadedFile, UploadError
+from ._uploads import FormFile, UploadedFile, UploadError
 from ._visitor import Visitor
 from ._writes import exec  # vuka.exec, a declared write
 from .cache import Cache
@@ -115,6 +115,7 @@ __all__ = [
     "ErrorContext",
     "Event",
     "Form",
+    "FormFile",
     "FormState",
     "From",
     "Gate",
@@ -128,7 +129,9 @@ __all__ = [
     "Redirect",
     "Refuse",
     "Request",
+    "RowForm",
     "Response",
+    "Slot",
     "State",
     "Stream",
     "Throttled",
@@ -186,7 +189,7 @@ __all__ = [
     "users",
 ]
 
-__version__ = "0.2.3"
+__version__ = "0.3.0"
 
 
 def __getattr__(name: str) -> Any:

@@ -80,8 +80,9 @@ def app(tmp_path):
         a.proc.wait()
 
 
-ADD = '<button class="add" disabled data-vk-js-click='
-ADD_ON = '<button class="add" data-vk-js-click='
+# add("x") renders its argument in the event's name (vuka-lang/vuka#828, event targets)
+ADD = '<button class="add" disabled data-vk-on-click='
+ADD_ON = '<button class="add" data-vk-on-click='
 
 
 def test_expressions_end_to_end(app):
